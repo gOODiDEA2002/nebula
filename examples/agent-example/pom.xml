@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.nebula-projects</groupId>
+        <artifactId>nebula-parent</artifactId>
+        <version>${revision}</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <groupId>com.nebula-projects.examples</groupId>
+    <artifactId>agent-example</artifactId>
+    <name>Nebula Agent Example</name>
+    <description>Agent example demonstrating the application ports required by nebula-ai-agent</description>
+
+    <dependencies>
+        <!-- 最小启动器：带来 nebula-autoconfigure（含 AgentAutoConfiguration）与 Spring Boot 基础依赖 -->
+        <dependency>
+            <groupId>com.nebula-projects</groupId>
+            <artifactId>nebula-starter-minimal</artifactId>
+            <version>${revision}</version>
+        </dependency>
+        <!-- Agent 契约与治理：端口接口、值类型、工具执行器 -->
+        <dependency>
+            <groupId>com.nebula-projects</groupId>
+            <artifactId>nebula-ai-agent</artifactId>
+            <version>${revision}</version>
+        </dependency>
+        <!-- Agent 运行时实现：SpringAiAgentRuntime -->
+        <dependency>
+            <groupId>com.nebula-projects</groupId>
+            <artifactId>nebula-ai-spring</artifactId>
+            <version>${revision}</version>
+        </dependency>
+        <!-- nebula-ai-spring 把它标为 optional，消费方启用 Agent 时必须自己引入 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-client-chat</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
