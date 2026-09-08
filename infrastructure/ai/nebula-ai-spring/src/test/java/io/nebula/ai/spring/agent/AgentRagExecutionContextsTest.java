@@ -87,9 +87,14 @@ class AgentRagExecutionContextsTest {
         var closed = new CountDownLatch(1); var stopped = new CountDownLatch(1);
         try (var h = new Harness(2, 2); var permit = h.budget.tool(new ExecutionBudget.Cost(2, 0, 0));
              var child = h.root.forTool(permit, h.root.cancellation())) {
+            // 同上：来源忽略中断，让「超时关闭资源」由取消回调唯一决定，不与来源自身的注销抢跑。
             var slow = source("slow", 150, (q, k, s, c) -> {
                 try (var registration = c.onCancel(closed::countDown)) {
-                    c.beforeRemote(); new CountDownLatch(1).await(); return List.of(hit("late"));
+                    c.beforeRemote();
+                    while (closed.getCount() != 0) {
+                        try { closed.await(); } catch (InterruptedException ignored) { /* 明确故障注入：来源忽略中断。 */ }
+                    }
+                    return List.of(hit("late"));
                 } finally { stopped.countDown(); }
             });
             var healthy = source("healthy", 1_000, (q, k, s, c) -> { c.beforeRemote(); return List.of(hit("healthy")); });
@@ -100,6 +105,7 @@ class AgentRagExecutionContextsTest {
             assertThat(result.references()).extracting(RagEvidence::id).containsExactly("healthy");
             assertThat(h.root.cancellation().isCancelled()).isFalse();
         } catch (InterruptedException failure) { Thread.currentThread().interrupt(); throw new AssertionError(failure); }
+        finally { closed.countDown(); }
     }
 
     @Test void uncooperativeTimedOutSourceDoesNotCauseUnboundedReplacementThreads() throws Exception {
@@ -133,9 +139,16 @@ class AgentRagExecutionContextsTest {
         try (var h = new Harness(); var permit = h.budget.tool(new ExecutionBudget.Cost(2, 0, 0));
              var child = h.root.forTool(permit, h.root.cancellation())) {
             var context = AgentRagExecutionContexts.create(child, SCOPE, LIMITS, h.pool);
+            // 来源故意忽略中断：取消会先让 BoundedCallScope 中断执行线程，若来源被中断唤醒并退出
+            // try-with-resources，它自己的 close() 会注销回调（那是另一条合法清理路径，观测不到框架保证）。
+            // 只有不合作的来源才能让「取消回调关闭资源」成为唯一且稳定的可观测事实。
             var source = source("waiting", 2_000, (q, k, s, c) -> {
                 try (var registration = c.onCancel(closed::countDown)) {
-                    c.beforeRemote(); entered.countDown(); closed.await(); return List.of(hit("late"));
+                    c.beforeRemote(); entered.countDown();
+                    while (closed.getCount() != 0) {
+                        try { closed.await(); } catch (InterruptedException ignored) { /* 明确故障注入：来源忽略中断。 */ }
+                    }
+                    return List.of(hit("late"));
                 }
             });
             var next = source("next", 1_000, (q, k, s, c) -> { throw new AssertionError(); });
@@ -147,7 +160,7 @@ class AgentRagExecutionContextsTest {
                 assertThat(closed.await(2, TimeUnit.SECONDS)).isTrue();
                 assertThat(result.traces()).extracting(RetrievalTrace::status).containsExactly(CANCELLED, CANCELLED);
                 assertThat(result.references()).isEmpty(); assertThat(h.budget.snapshot().remote()).isEqualTo(1);
-            } finally { h.root.cancellation().cancel(); task.cancel(true); }
+            } finally { closed.countDown(); h.root.cancellation().cancel(); task.cancel(true); }
         }
     }
 
@@ -164,7 +177,10 @@ class AgentRagExecutionContextsTest {
     }
 
     @Test void nestedRagUsesDedicatedBoundedPoolWhileOuterToolIsOccupied() throws Exception {
-        try (var h = new Harness(1, 0); var outer = new SourceExecutionPool(1, 0);
+        // 内层池给 1 个排队位：来源与融合共用同一个内层池，队列为 0 时融合提交会撞上刚跑完的来源线程
+        // 归位前的 SynchronousQueue 交接窗口，被 AbortPolicy 拒成 FUSION_FAILURE（有界池的既定行为，
+        // 见模块已知限制）。本例验的是内外两层池互不占用，并发上限仍是 1，不放宽被测约束。
+        try (var h = new Harness(1, 1); var outer = new SourceExecutionPool(1, 0);
              var permit = h.budget.tool(new ExecutionBudget.Cost(1, 0, 0))) {
             var scope = new BoundedCallScope(outer, System::nanoTime);
             // 本例验的是内外两层线程池互不占用，不是时限本身；截止时间放宽到 30 秒，免得机器繁忙时被测成超时。
