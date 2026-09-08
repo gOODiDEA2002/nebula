@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "messageId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "taskDefinitionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "taskDefinitionVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "input": {
+      "type": "object"
+    },
+    "inputHash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "previousSnapshotRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "runId",
+    "sessionId",
+    "messageId",
+    "taskDefinitionId",
+    "taskDefinitionVersion",
+    "input",
+    "inputHash"
+  ],
+  "additionalProperties": false
+}

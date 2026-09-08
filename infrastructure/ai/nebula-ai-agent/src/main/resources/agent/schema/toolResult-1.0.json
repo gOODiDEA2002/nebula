@@ -1,0 +1,346 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "invocationId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "toolId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "enum": [
+        "OK",
+        "EMPTY",
+        "PARTIAL",
+        "DENIED",
+        "SCOPE_REJECTED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED"
+      ]
+    },
+    "modelView": {
+      "type": "object"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifactId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "schemaVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "payload": {
+            "type": "object"
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 2000,
+            "uniqueItems": true
+          },
+          "completeness": {
+            "enum": [
+              "COMPLETE",
+              "PARTIAL"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "artifactId",
+          "type",
+          "schemaVersion",
+          "payload",
+          "evidenceRefs",
+          "completeness",
+          "createdAt"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "requested": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "returned": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "modelReturned": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "subjectRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "state": {
+                "enum": [
+                  "FOUND",
+                  "EMPTY",
+                  "FAILED",
+                  "DENIED",
+                  "DEFERRED",
+                  "SCOPE_REJECTED",
+                  "TIMED_OUT",
+                  "CANCELLED"
+                ]
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "returned": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "nextCursor": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "subjectRef",
+              "state",
+              "complete",
+              "returned",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 2000,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "requested",
+        "returned",
+        "modelReturned",
+        "complete",
+        "reason",
+        "subjects"
+      ],
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "remoteRequests": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "modelCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "chargedTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "estimatedAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "remoteRequests",
+        "modelCalls",
+        "chargedTokens",
+        "estimatedAttempts"
+      ],
+      "additionalProperties": false
+    },
+    "sourceTrace": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "traceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "sourceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "bindingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "scopeCheck": {
+            "enum": [
+              "PASSED",
+              "REJECTED",
+              "NOT_CHECKED"
+            ]
+          },
+          "dispatched": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "OK",
+              "EMPTY",
+              "PARTIAL",
+              "DENIED",
+              "SCOPE_REJECTED",
+              "FAILED",
+              "TIMED_OUT",
+              "CANCELLED"
+            ]
+          },
+          "returnedCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "elapsedMillis": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "versionState": {
+            "enum": [
+              "KNOWN",
+              "UNKNOWN"
+            ]
+          },
+          "sourceVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "partition": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "errorCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reusedFromInvocationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "traceId",
+          "sourceId",
+          "bindingId",
+          "scopeCheck",
+          "dispatched",
+          "status",
+          "returnedCount",
+          "elapsedMillis",
+          "versionState"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "retryable"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "runId",
+    "invocationId",
+    "toolId",
+    "status",
+    "modelView",
+    "artifacts",
+    "coverage",
+    "usage",
+    "sourceTrace"
+  ],
+  "additionalProperties": false
+}

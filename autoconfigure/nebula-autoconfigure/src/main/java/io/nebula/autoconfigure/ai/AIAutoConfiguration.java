@@ -11,6 +11,8 @@ import io.nebula.ai.spring.chat.SpringAIChatService;
 import io.nebula.ai.spring.config.AIProperties;
 import io.nebula.ai.spring.config.McpProperties;
 import io.nebula.ai.spring.embedding.SpringAIEmbeddingService;
+import io.nebula.ai.spring.mcp.McpCredentialProvider;
+import io.nebula.ai.spring.mcp.McpServerRegistration;
 import io.nebula.ai.spring.mcp.SpringAIMcpServerService;
 import io.nebula.ai.spring.mcp.SpringAIMcpClientService;
 import io.nebula.ai.spring.vectorstore.QdrantIdMappingVectorStore;
@@ -33,6 +35,9 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiEmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.OpenAiEmbeddingOptions;
+import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -41,9 +46,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Nebula AI 自动配置类
@@ -58,6 +65,9 @@ import java.time.Duration;
 public class AIAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(AIAutoConfiguration.class);
+
+    /** MCP SDK 同步客户端类名：类路径缺失时 MCP 客户端 Bean 不装配。 */
+    private static final String MCP_SYNC_CLIENT = "io.modelcontextprotocol.client.McpSyncClient";
 
     public AIAutoConfiguration() {
         log.info("Nebula AI 模块自动配置已启用");
@@ -286,14 +296,49 @@ public class AIAutoConfiguration {
     }
 
     /**
-     * 配置MCP客户端服务
+     * 配置 MCP 客户端服务（NB-07）
+     * <p>
+     * 默认关闭。开启后仍要求应用显式提供唯一一个已登记的 {@link McpServerRegistration}：
+     * 服务器地址、获准状态与工具清单由应用装配提供，不从框架配置文件读取，凭证由
+     * {@link McpCredentialProvider} 解析（缺省为显式无凭证）。
+     * <p>
+     * 构造只做登记校验，不建立连接；连接由应用在获准后显式调用 {@code connect()} 发起。
+     * 类路径缺少 MCP SDK 时本 Bean 不装配，上下文照常启动。
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "nebula.ai.mcp.client", name = "enabled", havingValue = "true")
+    @ConditionalOnClass(name = MCP_SYNC_CLIENT)
+    @ConditionalOnMissingBean(McpClientService.class)
+    public McpClientService mcpClientService(AIProperties aiProperties,
+                                             ObjectProvider<McpServerRegistration> registrations,
+                                             ObjectProvider<McpCredentialProvider> credentials) {
+        // 配置文件里的服务器地址在真实实现下不再生效，静默忽略会让运维以为已连到该地址，因此显式拒绝。
+        if (StringUtils.hasText(aiProperties.getMcp().getClient().getServerUrl())) {
+            throw new IllegalStateException("MCP_CLIENT_URL_NOT_SUPPORTED");
+        }
+        List<McpServerRegistration> approved = registrations.orderedStream().toList();
+        if (approved.size() != 1) {
+            throw new IllegalStateException("MCP_SINGLE_REGISTRATION_REQUIRED: count=" + approved.size());
+        }
+        McpServerRegistration registration = approved.get(0);
+        log.info("配置 Nebula McpClientService: server={}, tools={}",
+                registration.serverId(), registration.tools().size());
+        return new SpringAIMcpClientService(registration, credentials.getIfAvailable(McpCredentialProvider::none));
+    }
+
+    /**
+     * MCP 客户端装配检查：多个实现并存时启动失败，不留由容器随机挑一个的余地。
+     * 缺类降级（零实现）仍允许启动，此时应用不具备 MCP 工具来源。
      */
     @Bean
     @ConditionalOnProperty(prefix = "nebula.ai.mcp.client", name = "enabled", havingValue = "true")
-    @ConditionalOnMissingBean(McpClientService.class)
-    public McpClientService mcpClientService(AIProperties aiProperties) {
-        log.info("配置 Nebula McpClientService");
-        return new SpringAIMcpClientService(aiProperties.getMcp().getClient());
+    public SmartInitializingSingleton nebulaMcpClientWiringCheck(ListableBeanFactory beans) {
+        return () -> {
+            var candidates = beans.getBeansOfType(McpClientService.class);
+            if (candidates.size() > 1) {
+                throw new IllegalStateException("MCP_SINGLE_CLIENT_REQUIRED: count=" + candidates.size());
+            }
+        };
     }
 
     /**

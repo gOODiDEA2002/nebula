@@ -2,6 +2,10 @@
 
 本文件为编码类大模型（如 Claude Code）在本仓库中协作提供准确指引，内容与当前实现严格对齐。
 
+## 分支、工作树与交付流程
+
+执行前读取并遵守根 [AGENTS.md](AGENTS.md) 的「分支、工作树与交付流程（用户确认，2026-09-08）」及「框架制品发布」。每个独立任务使用短期分支和独立 worktree，开发授权包含必要本地隔离；单目录单写入，经 MR/PR 合并 main 后按授权发布。保留全部既有工作，实验制品不得覆盖共享 SNAPSHOT。
+
 ## 项目概述
 
 Nebula 是一个现代化的 Java 后端框架，基于 Spring Boot 4.1 与 Java 21 构建，提供企业级应用开发的完整解决方案。
@@ -211,7 +215,7 @@ mvn clean deploy -P central -DskipTests -Drevision=<版本号>
 ```
 - 坐标：`com.nebula-projects`（命名空间经 nebula-projects.com 域名验证）；Java 包名保持 `io.nebula.*` 不变
 - `central` profile 附带 javadoc/sources/GPG 签名与 central-publishing-maven-plugin
-- `autoPublish=false`：上传后需在 central.sonatype.com 手动点击 Publish 才正式上线
+- `autoPublish=false`：上传后必须由用户本人在 central.sonatype.com 点击 Publish 才正式上线；Portal 点击与账号操作不可代办，上传成功不等于正式发布
 - Central 发布不可撤回，正式点击 Publish 前务必核对 bundle 内容
 
 ### 发布到私服 Nexus

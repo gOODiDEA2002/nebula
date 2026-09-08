@@ -34,6 +34,7 @@
         <module>crawler-example</module>
         <module>websocket-example/backend</module>
         <module>rag-example</module>
+        <module>agent-example</module>
     </modules>
 
     <properties>

@@ -48,6 +48,12 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- 受控取证的内部 JSON 字节计量；公共端口不暴露 Jackson 类型。 -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
         <!-- SLF4J Logging -->
         <dependency>
             <groupId>org.slf4j</groupId>

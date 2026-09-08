@@ -24,8 +24,8 @@
         </dependency>
 
         <!--
-            Nebula AI RAG（可选）: 仅查询改写适配器（SpringAiQueryTransformerAdapter）用它的
-            QueryTransformer/QueryVariant 抽象。optional 表示不传递给消费方。
+            Nebula AI RAG（可选）: 查询改写适配器使用 QueryTransformer/QueryVariant，
+            AgentRagExecutionContexts 适配受控取证上下文。optional 表示不传递给消费方。
         -->
         <dependency>
             <groupId>com.nebula-projects</groupId>
@@ -41,6 +41,19 @@
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-rag</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- Agent 扩展可选；消费方显式引入，普通 AI 服务不自动启用。 -->
+        <dependency>
+            <groupId>com.nebula-projects</groupId>
+            <artifactId>nebula-ai-agent</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-client-chat</artifactId>
             <optional>true</optional>
         </dependency>
 
@@ -60,6 +73,13 @@
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-vector-store-qdrant</artifactId>
+        </dependency>
+
+        <!-- MCP 客户端（可选，NB-07）：只取协议与传输，不引入自动装配的客户端自动暴露远端工具 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-mcp</artifactId>
+            <optional>true</optional>
         </dependency>
 
         <!-- Spring AI MCP Server (可选，用于构建 MCP 服务器) -->
@@ -105,6 +125,13 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
+        </dependency>
+
+        <!-- 测试用真实 MCP 服务器容器（NB-07）：契约测试跑真实 JSON-RPC over HTTP，不用纯 mock -->
+        <dependency>
+            <groupId>org.apache.tomcat.embed</groupId>
+            <artifactId>tomcat-embed-core</artifactId>
+            <scope>test</scope>
         </dependency>
 
         <!-- JSR 305 for nullable annotations -->

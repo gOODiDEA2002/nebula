@@ -219,6 +219,14 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- Agent 通用协议可选；默认不启用，不传递给未接入 Agent 的消费方。 -->
+        <dependency>
+            <groupId>com.nebula-projects</groupId>
+            <artifactId>nebula-ai-agent</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
+        </dependency>
+
         <!-- AI RAG (可选) -->
         <dependency>
             <groupId>com.nebula-projects</groupId>
@@ -300,6 +308,13 @@
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-vector-store-qdrant</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- MCP 客户端协议与传输 (可选，NB-07)：只取协议实现，不引入自动暴露远端工具的客户端自动装配 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-mcp</artifactId>
             <optional>true</optional>
         </dependency>
 

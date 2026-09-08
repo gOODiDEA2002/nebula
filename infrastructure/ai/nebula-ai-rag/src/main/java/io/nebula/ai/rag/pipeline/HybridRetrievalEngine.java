@@ -1,6 +1,11 @@
 package io.nebula.ai.rag.pipeline;
 
 import io.nebula.ai.rag.fusion.FusionStrategy;
+import io.nebula.ai.rag.evidence.ControlledEvidenceRetrieval;
+import io.nebula.ai.rag.evidence.RagEvidenceQuery;
+import io.nebula.ai.rag.evidence.RagEvidenceResult;
+import io.nebula.ai.rag.evidence.RagExecutionContext;
+import io.nebula.ai.rag.evidence.RagSourceBinding;
 import io.nebula.ai.rag.retriever.RetrievalResult;
 import io.nebula.ai.rag.retriever.Retriever;
 import io.nebula.ai.rag.transform.QueryVariant;
@@ -40,6 +45,7 @@ public class HybridRetrievalEngine {
     private final FusionStrategy fusionStrategy;
     private final int candidateMultiplier;
     private final long defaultTimeoutMillis;
+    private final ControlledEvidenceRetrieval controlled;
 
     /**
      * @param retrievers           有序检索器列表，第一个同时充当整体失败时的降级路径
@@ -66,6 +72,21 @@ public class HybridRetrievalEngine {
         this.fusionStrategy = fusionStrategy;
         this.candidateMultiplier = candidateMultiplier;
         this.defaultTimeoutMillis = defaultTimeoutMillis;
+        this.controlled = null;
+    }
+
+    /** 显式受控绑定；不自动把旧 Retriever 包装成满足必需范围的来源。 */
+    public HybridRetrievalEngine(List<RagSourceBinding> bindings, FusionStrategy fusionStrategy) {
+        this.controlled = new ControlledEvidenceRetrieval(bindings, fusionStrategy);
+        this.fusionStrategy = fusionStrategy;
+        this.retrievers = List.of();
+        this.candidateMultiplier = 1;
+        this.defaultTimeoutMillis = 0;
+    }
+
+    public RagEvidenceResult retrieveEvidence(RagEvidenceQuery query, RagExecutionContext context) {
+        if (controlled == null) throw new UnsupportedOperationException("CONTROLLED_RETRIEVAL_UNSUPPORTED");
+        return controlled.retrieve(query, context);
     }
 
     public List<Retriever> getRetrievers() {
@@ -102,6 +123,7 @@ public class HybridRetrievalEngine {
      */
     public List<RetrievalResult> retrieve(List<QueryVariant> variants, int topK,
                                           Map<String, Object> filter) {
+        if (controlled != null) throw new UnsupportedOperationException("LEGACY_RETRIEVAL_UNBOUND");
         if (variants == null || variants.isEmpty()) {
             throw new IllegalArgumentException("查询变体列表不能为空");
         }

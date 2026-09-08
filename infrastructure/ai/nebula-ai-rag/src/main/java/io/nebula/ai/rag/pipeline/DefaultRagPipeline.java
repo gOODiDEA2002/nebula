@@ -1,5 +1,9 @@
 package io.nebula.ai.rag.pipeline;
 
+import io.nebula.ai.rag.evidence.RagEvidenceQuery;
+import io.nebula.ai.rag.evidence.RagEvidenceResult;
+import io.nebula.ai.rag.evidence.RagExecutionContext;
+
 import io.nebula.ai.rag.config.RagProperties;
 import io.nebula.ai.rag.guard.NoopRetrievedContentSanitizer;
 import io.nebula.ai.rag.guard.RetrievedContentSanitizer;
@@ -136,6 +140,12 @@ public class DefaultRagPipeline implements RagPipeline {
         // streamingGenerator 允许为 null：未装配时 queryStream 返回「暂不支持」
         this.streamingGenerator = streamingGenerator;
         this.metrics = metrics != null ? metrics : new NoopRagMetrics();
+    }
+
+    /** 直接进入受控检索，不调用普通改写、重排、清洗、提示或生成协作者。 */
+    @Override
+    public RagEvidenceResult retrieveEvidence(RagEvidenceQuery query, RagExecutionContext context) {
+        return retrievalEngine.retrieveEvidence(query, context);
     }
 
     @Override
