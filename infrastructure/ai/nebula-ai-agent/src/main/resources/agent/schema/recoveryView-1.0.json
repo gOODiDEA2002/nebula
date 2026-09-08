@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "snapshot": {"type": "object"},
+    "observedAt": {"type": "string", "format": "date-time", "maxLength": 40}
+  },
+  "required": ["schemaVersion", "snapshot", "observedAt"],
+  "additionalProperties": false
+}
