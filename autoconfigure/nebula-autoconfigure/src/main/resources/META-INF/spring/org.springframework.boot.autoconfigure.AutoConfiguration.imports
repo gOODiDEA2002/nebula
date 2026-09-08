@@ -81,6 +81,8 @@ io.nebula.autoconfigure.gateway.GatewayLoadBalancerAutoConfiguration
 io.nebula.autoconfigure.ai.AIAutoConfiguration
 # RAG 检索增强(默认关闭, 需 nebula.ai.rag.enabled=true)
 io.nebula.autoconfigure.ai.RagAutoConfiguration
+# Agent 受控执行（默认关闭，需 nebula.ai.agent.enabled=true）
+io.nebula.autoconfigure.ai.AgentAutoConfiguration
 
 # ========================================
 # Crawler Layer - 爬虫层
