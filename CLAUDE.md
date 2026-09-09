@@ -202,8 +202,10 @@ mvn spring-boot:run -Dlogging.level.io.nebula=DEBUG
 ## 部署与发布
 
 ### 版本管理
-- 版本格式：`2.1.1-SNAPSHOT`（开发版；正式版本发布时由 `-Drevision` 注入）
-- 发布时移除 `-SNAPSHOT`
+- 当前版本：`2.1.1`（正式发行版，已冻结为不可变坐标，发布在 Nexus `maven-releases`）
+- 版本号只在根 `pom.xml` 的 `<revision>` 一处维护
+- `main` 上带 `-SNAPSHOT` 的版本发到 `maven-snapshots`，不带的发到 `maven-releases`；
+  `maven-releases` 禁止重复发布，因此正式版发布后必须立即把 `<revision>` 抬到下一个开发版
 - 遵循语义化版本
 
 ### 发布到 Maven Central

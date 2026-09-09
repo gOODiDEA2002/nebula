@@ -33,13 +33,13 @@
         <dependency>
             <groupId>com.nebula-projects</groupId>
             <artifactId>nebula-ai-core</artifactId>
-            <version>2.1.1-SNAPSHOT</version>
+            <version>2.1.1</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.nebula-projects</groupId>
             <artifactId>nebula-ai-rag</artifactId>
-            <version>2.1.1-SNAPSHOT</version>
+            <version>2.1.1</version>
             <scope>test</scope>
         </dependency>
         <dependency>
