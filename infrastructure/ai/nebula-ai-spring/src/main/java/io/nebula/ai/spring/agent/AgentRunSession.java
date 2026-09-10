@@ -16,6 +16,7 @@ import io.nebula.ai.agent.model.*;
 import io.nebula.ai.agent.schema.ProtocolCodec;
 import io.nebula.ai.agent.schema.ProtocolJson;
 import io.nebula.ai.agent.tool.*;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -27,6 +28,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeoutException;
 
 /** 每次 execute 独占的串行状态；只有 SDK 回调推进轮次。 */
+@Slf4j
 final class AgentRunSession {
     private final AgentTaskBinding binding;
     private final AgentExecutionContext context;
@@ -213,7 +215,10 @@ final class AgentRunSession {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof AgentStorageException storage) throw storage;
         }
-        finish(reason(failure));
+        StopReason reason = reason(failure);
+        // 终止原因只保留映射后的枚举，原始异常栈只进日志，否则失败根因在状态与模型两侧都不可见。
+        log.error("agent run {} stopped, reason={}", context.identity().runId(), reason, failure);
+        finish(reason);
     }
 
     private StopReason reason(Throwable failure) {
@@ -239,6 +244,7 @@ final class AgentRunSession {
             decision.artifacts().forEach(artifact -> SpringAiAgentRuntime.validateBusinessArtifact(binding, artifact));
             if (reason != StopReason.CANCELLED && decision.outcome().equals("CANCELLED")) throw new IllegalArgumentException("INVALID_TERMINAL_DECISION");
         } catch (RuntimeException invalidPolicy) {
+            log.error("agent run {} terminal decision rejected, reason={}", context.identity().runId(), reason, invalidPolicy);
             decision = new TerminalDecision("1.0", reason == StopReason.CANCELLED ? "CANCELLED" : "FAILED",
                     SnapshotCapacity.isCapacityFailure(invalidPolicy) ? "SNAPSHOT_LIMIT" : "INVALID_TERMINAL_DECISION", List.of(), List.of());
         }
