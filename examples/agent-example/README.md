@@ -18,6 +18,17 @@ mvn -pl examples/agent-example -am test
 `-am` 是必需的：示例依赖同仓库的 `nebula-ai-agent`、`nebula-ai-spring`、`nebula-autoconfigure`
 等 SNAPSHOT 模块，不先构建它们无法解析依赖。
 
+## 历史策略与兼容
+
+`DocQaTask` 显式配置 `historyRetainedRounds=0`，沿用完整工具与修复历史。原五参数
+`AgentModelProfile` 构造器仍可调用，默认值也是 0。需要控制多轮输入的应用可在末尾传入正整数 N：
+最近 N 个完整工具轮或修复轮保留原文，旧轮保留调用配对、参数、覆盖与安全原因码，省略结果正文。
+负数在创建档案时拒绝。`inputSchema.description` 提供模型可见的工具职责说明。
+
+启用折叠时，应用的 `AgentPromptFactory` 必须持续提供当前所需的已接受事实和引用；旧制品存在
+不代表模型仍能读取其全文。折叠不改变状态、制品、收据或预算；投影后的完整请求仍需通过上下文校验。
+新增 record component 会改变反射组件列表以及 `equals/hashCode/toString`，旧构造器兼容不覆盖这些用途。
+
 ## 目录
 
 | 路径 | 内容 |

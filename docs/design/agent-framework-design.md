@@ -1,5 +1,7 @@
 # Nebula Agent 模块总体与详细设计
 
+> 2026-09-12 H1 历史折叠及兼容性增量见[本地验收](../verification/agent-runtime/2026-09-12-local-implementation.md)；本页保留原设计基线。
+
 > 实现分册：[Nebula Agent 模块详细实现文档](agent-framework-implementation.md)，按 2026-09-06 已确认的顺序推进；分册展开模块、接口、迁移和工作包，不把实施授权当作验收通过。
 
 > 状态：设计 v1.2，2026-09-06 实施时点修订；按用户要求基于实现分册进入正式模块，剩余验证同步迁入，F0 与发布门槛未通过。采用 A 作为唯一实现方向；现有基础代码不等于完整 Runtime。既有证据见 [F0 执行探针](../verification/agent-runtime/2026-09-05-f0-runtime-probe.md)。

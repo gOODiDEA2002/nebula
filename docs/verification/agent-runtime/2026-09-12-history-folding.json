@@ -1,0 +1,447 @@
+{
+  "capturedAt": "2026-09-12T07:10:03.051085+00:00",
+  "environment": "local scripted gateway with formal Spring AI runtime; no provider traffic",
+  "meter": "UTF-8 bytes of serialized complete ChatRequest + 256 envelope allowance + maxTokens",
+  "cases": [
+    {
+      "historyRetainedRounds": 0,
+      "lastRequestBytes": 9829,
+      "meterUpperBounds": [
+        1098,
+        3838,
+        6579,
+        7011,
+        9753,
+        10185
+      ],
+      "lastRequest": {
+        "messages": [
+          {
+            "id": null,
+            "role": "SYSTEM",
+            "content": "Use only registered evidence.",
+            "timestamp": "2026-09-12T15:08:08.734016",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "USER",
+            "content": "test",
+            "timestamp": "2026-09-12T15:08:08.734022",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "reasoning 0 details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details ",
+            "timestamp": "2026-09-12T15:08:08.734027",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": [
+              {
+                "id": "a0",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              },
+              {
+                "id": "b0",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              }
+            ]
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.734031",
+            "metadata": null,
+            "toolCallId": "a0",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.734032",
+            "metadata": null,
+            "toolCallId": "b0",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "reasoning 1 details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details ",
+            "timestamp": "2026-09-12T15:08:08.734034",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": [
+              {
+                "id": "a1",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              },
+              {
+                "id": "b1",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              }
+            ]
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.734037",
+            "metadata": null,
+            "toolCallId": "a1",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.734038",
+            "metadata": null,
+            "toolCallId": "b1",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "{\"decision\":\"reject\"}",
+            "timestamp": "2026-09-12T15:08:08.73404",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": []
+          },
+          {
+            "id": null,
+            "role": "USER",
+            "content": "The proposal was rejected. Return a corrected proposal using only accepted evidence. Reason codes: MISSING_FACT",
+            "timestamp": "2026-09-12T15:08:08.734047",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "reasoning 2 details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details ",
+            "timestamp": "2026-09-12T15:08:08.73405",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": [
+              {
+                "id": "a2",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              },
+              {
+                "id": "b2",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              }
+            ]
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.734052",
+            "metadata": null,
+            "toolCallId": "a2",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.734053",
+            "metadata": null,
+            "toolCallId": "b2",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "{\"decision\":\"reject\"}",
+            "timestamp": "2026-09-12T15:08:08.734055",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": []
+          },
+          {
+            "id": null,
+            "role": "USER",
+            "content": "The proposal was rejected. Return a corrected proposal using only accepted evidence. Reason codes: MISSING_FACT",
+            "timestamp": "2026-09-12T15:08:08.734057",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          }
+        ],
+        "model": "model",
+        "temperature": null,
+        "maxTokens": 100,
+        "topP": null,
+        "frequencyPenalty": null,
+        "presencePenalty": null,
+        "stop": null,
+        "stream": false,
+        "options": null,
+        "tools": [
+          {
+            "name": "lookup_wire",
+            "description": "Look up accepted evidence for the current task.",
+            "parametersSchema": {
+              "type": "object",
+              "description": "Look up accepted evidence for the current task.",
+              "additionalProperties": false
+            }
+          }
+        ],
+        "toolChoice": "auto"
+      }
+    },
+    {
+      "historyRetainedRounds": 2,
+      "lastRequestBytes": 6546,
+      "meterUpperBounds": [
+        1097,
+        3839,
+        6580,
+        5415,
+        6556,
+        6902
+      ],
+      "lastRequest": {
+        "messages": [
+          {
+            "id": null,
+            "role": "SYSTEM",
+            "content": "Use only registered evidence.",
+            "timestamp": "2026-09-12T15:08:08.773225",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "USER",
+            "content": "test",
+            "timestamp": "2026-09-12T15:08:08.77323",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "",
+            "timestamp": "2026-09-12T15:08:08.773235",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": [
+              {
+                "id": "a0",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              },
+              {
+                "id": "b0",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              }
+            ]
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"status\":\"OK\",\"toolId\":\"lookup\",\"omitted\":true}",
+            "timestamp": "2026-09-12T15:08:08.773238",
+            "metadata": null,
+            "toolCallId": "a0",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"status\":\"OK\",\"toolId\":\"lookup\",\"omitted\":true}",
+            "timestamp": "2026-09-12T15:08:08.773239",
+            "metadata": null,
+            "toolCallId": "b0",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "",
+            "timestamp": "2026-09-12T15:08:08.773242",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": [
+              {
+                "id": "a1",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              },
+              {
+                "id": "b1",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              }
+            ]
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"status\":\"OK\",\"toolId\":\"lookup\",\"omitted\":true}",
+            "timestamp": "2026-09-12T15:08:08.773244",
+            "metadata": null,
+            "toolCallId": "a1",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"status\":\"OK\",\"toolId\":\"lookup\",\"omitted\":true}",
+            "timestamp": "2026-09-12T15:08:08.773245",
+            "metadata": null,
+            "toolCallId": "b1",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "",
+            "timestamp": "2026-09-12T15:08:08.773247",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": []
+          },
+          {
+            "id": null,
+            "role": "USER",
+            "content": "Proposal rejected. Reason codes: MISSING_FACT",
+            "timestamp": "2026-09-12T15:08:08.773248",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "reasoning 2 details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details details ",
+            "timestamp": "2026-09-12T15:08:08.77325",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": [
+              {
+                "id": "a2",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              },
+              {
+                "id": "b2",
+                "name": "lookup_wire",
+                "argumentsJson": "{}"
+              }
+            ]
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.773253",
+            "metadata": null,
+            "toolCallId": "a2",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "TOOL_RESPONSE",
+            "content": "{\"status\":\"OK\",\"coverage\":{\"requested\":1,\"returned\":1,\"modelReturned\":1,\"complete\":true,\"reason\":\"NONE\",\"subjects\":[{\"subjectRef\":\"subject\",\"state\":\"FOUND\",\"complete\":true,\"returned\":1,\"reason\":\"NONE\"}]},\"data\":{\"value\":\"known\"}}",
+            "timestamp": "2026-09-12T15:08:08.773253",
+            "metadata": null,
+            "toolCallId": "b2",
+            "toolName": "lookup_wire",
+            "toolCalls": null
+          },
+          {
+            "id": null,
+            "role": "ASSISTANT",
+            "content": "{\"decision\":\"reject\"}",
+            "timestamp": "2026-09-12T15:08:08.773255",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": []
+          },
+          {
+            "id": null,
+            "role": "USER",
+            "content": "The proposal was rejected. Return a corrected proposal using only accepted evidence. Reason codes: MISSING_FACT",
+            "timestamp": "2026-09-12T15:08:08.773257",
+            "metadata": null,
+            "toolCallId": null,
+            "toolName": null,
+            "toolCalls": null
+          }
+        ],
+        "model": "model",
+        "temperature": null,
+        "maxTokens": 100,
+        "topP": null,
+        "frequencyPenalty": null,
+        "presencePenalty": null,
+        "stop": null,
+        "stream": false,
+        "options": null,
+        "tools": [
+          {
+            "name": "lookup_wire",
+            "description": "Look up accepted evidence for the current task.",
+            "parametersSchema": {
+              "type": "object",
+              "description": "Look up accepted evidence for the current task.",
+              "additionalProperties": false
+            }
+          }
+        ],
+        "toolChoice": "auto"
+      }
+    }
+  ]
+}

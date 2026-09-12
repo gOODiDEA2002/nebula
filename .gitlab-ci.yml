@@ -17,6 +17,7 @@ variables:
 verify:
   stage: verify
   script:
+    - bash scripts/ci/test_publish_ref.sh
     - >
       mvn --settings "$MAVEN_VERIFY_SETTINGS_XML"
       -B
@@ -27,17 +28,30 @@ verify:
       -Dmaven.wagon.rto=60000
       -pl '!examples'
       verify
+    - >
+      mvn --settings "$MAVEN_VERIFY_SETTINGS_XML"
+      -B
+      -U
+      -fae
+      -Dmaven.wagon.http.pool=false
+      -Dmaven.wagon.http.retryHandler.count=5
+      -Dmaven.wagon.rto=60000
+      -pl examples/agent-example -am
+      verify
   rules:
+    - if: '$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"'
     - if: '$CI_COMMIT_TAG'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
 
 publish:
   stage: publish
+  needs: [verify]
+  variables:
+    GIT_DEPTH: "0"
   script:
+    - bash scripts/ci/verify_publish_ref.sh
     - >
       mvn --settings "$MAVEN_DEPLOY_SETTINGS_XML"
       -B
@@ -52,5 +66,7 @@ publish:
       -pl '!examples'
       deploy
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
     - if: '$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
