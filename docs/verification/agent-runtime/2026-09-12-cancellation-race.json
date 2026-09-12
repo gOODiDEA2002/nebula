@@ -1,0 +1,43 @@
+{
+  "observedAt": "2026-09-12T11:06:23.043890+00:00",
+  "failedMain": {
+    "commit": "a007e25aaf2039e54b76c8a15c32214a66cec9d5",
+    "pipeline": 5815,
+    "verifyJob": 30610,
+    "publishStatus": "skipped",
+    "assertion": "late settlement accepted=true after transport interruption; expected false",
+    "traceSha256": "7fad73fce4afbf079fa4eb59dc304ec7f4237fcb1053c01ce259b9d61a3cc60c"
+  },
+  "cause": "The local Future cancellation callback is registered before the model permit close callback, allowing the interrupted transport to settle before conservative close.",
+  "change": "Register model permit closure on the parent cancellation signal before entering the bounded call; keep local closure for timeout and interruption.",
+  "localBeforeFix": {
+    "repetitions": 100,
+    "failures": 0,
+    "statement": "The original CI failure was not reproduced in this local repeat."
+  },
+  "localAfterFix": {
+    "testClasses": [
+      "AgentModelExecutorTest",
+      "ExecutionBudgetTest",
+      "BoundedCallScopeTest"
+    ],
+    "tests": 146,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "logSha256": "8c231626709781961a53f4fbcaa73849a30d1f04d4f2597116c98097c028d416"
+  },
+  "fullAffectedReactor": {
+    "status": "PASS",
+    "totals": {
+      "tests": 3432,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 3
+    },
+    "reportFiles": 225,
+    "logSha256": "55c0c1fd19441ecb7c1c2019e0d8ffe8ecb0fea5a7e5f60fce6c8ec77cce441c",
+    "command": "mvn -B -Pdev -Dmaven.repo.local=<isolated> -pl :nebula-ai-agent,:nebula-ai-spring,:nebula-ai-rag,:nebula-autoconfigure,:agent-example -am -DskipTests=false -Dmaven.test.skip=false install"
+  },
+  "fixedVersionPublished": false
+}
