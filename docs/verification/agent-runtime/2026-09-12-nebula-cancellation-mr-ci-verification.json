@@ -1,0 +1,12 @@
+{
+  "capturedAt": "2026-09-12T11:33:13.741094+00:00",
+  "pipeline": 5817,
+  "job": 30613,
+  "sourceCommit": "aa6309b2e66a189f416e3ef9e27e863d96d5e486",
+  "status": "success",
+  "durationSeconds": 1460.098855,
+  "buildSuccessCount": 2,
+  "logSha256": "9045ea681a8d7107a0e745f150e0d5b7587871149c1debbbd8ed4acc33263079",
+  "cancelledAttemptRepeats": 100,
+  "runner": "qa-runner"
+}

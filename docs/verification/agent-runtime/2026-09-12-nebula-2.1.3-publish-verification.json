@@ -1,0 +1,13 @@
+{
+  "capturedAt": "2026-09-12T12:58:08.698240+00:00",
+  "version": "2.1.3",
+  "pipeline": 5818,
+  "job": 30615,
+  "sourceCommit": "e97a3f68d8e4187b07d4aaefadd79c76edb5d3da",
+  "status": "success",
+  "durationSeconds": 1958.192372,
+  "buildSuccessCount": 1,
+  "uploadedFiles": 284,
+  "logSha256": "eafe73a1ed8fe88d922e7985c69d3496f7fdaba477f498b264162117d82f2663",
+  "runner": "dev-127-02"
+}
