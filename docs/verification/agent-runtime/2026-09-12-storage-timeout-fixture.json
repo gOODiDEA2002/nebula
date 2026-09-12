@@ -1,0 +1,307 @@
+{
+  "observedAt": "2026-09-12T15:20:46.196121+00:00",
+  "status": "PASS",
+  "baseSha": "f007f256648982370b0237ca88af85a6f2f48919",
+  "version": "2.1.4-SNAPSHOT",
+  "changeBoundary": "Only BoundedRunStoreTest changes; production source and timeout configuration unchanged",
+  "originalCiFailure": {
+    "pipeline": 5831,
+    "job": 30661,
+    "assertion": "interrupted latch remained false after 2 seconds",
+    "ciSchedulingCauseIndependentlyReproduced": false
+  },
+  "controlledReproduction": {
+    "queueOccupancyMillis": 400,
+    "originalCommitBudgetMillis": 250,
+    "oldTest": "FAIL same interrupted latch assertion",
+    "correctedCommitBudgetMillis": 5000,
+    "correctedTest": "PASS",
+    "diagnosticDelayRetained": false
+  },
+  "finalCoverage": [
+    "Started storage call times out, is interrupted, is called once, and charges no model usage",
+    "Queued storage call times out without executing or retrying and is removed from the queue"
+  ],
+  "testTotals": {
+    "tests": 761,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "classes": [
+    {
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.result.PageResultTest"
+    },
+    {
+      "tests": 17,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.result.ResultTest"
+    },
+    {
+      "tests": 20,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.result.ResultFullTest"
+    },
+    {
+      "tests": 13,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.util.StringsTest"
+    },
+    {
+      "tests": 45,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.util.DateUtilsTest"
+    },
+    {
+      "tests": 35,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.util.JsonUtilsTest"
+    },
+    {
+      "tests": 30,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.util.IdGeneratorTest"
+    },
+    {
+      "tests": 36,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.security.CryptoUtilsTest"
+    },
+    {
+      "tests": 23,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.security.JwtUtilsTest"
+    },
+    {
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.enums.ResultCodeTest"
+    },
+    {
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.FoundationHardeningTest"
+    },
+    {
+      "tests": 13,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.exception.ValidationExceptionTest"
+    },
+    {
+      "tests": 24,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.core.common.exception.ExceptionFullTest"
+    },
+    {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.core.model.ChatToolModelSerializationTest"
+    },
+    {
+      "tests": 16,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.metrics.MicrometerAgentMetricsTest"
+    },
+    {
+      "tests": 115,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.context.AgentModelExecutorTest"
+    },
+    {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.context.SourceExecutionPoolTest"
+    },
+    {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.context.ContextProjectorTest"
+    },
+    {
+      "tests": 16,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.recovery.RecoveryProtocolTest"
+    },
+    {
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.recovery.SnapshotCapacityTest"
+    },
+    {
+      "tests": 33,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.recovery.DefaultAgentRunRecoveryTest"
+    },
+    {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.internal.BoundedRunStoreTest"
+    },
+    {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.internal.BoundedCallScopeTest"
+    },
+    {
+      "tests": 12,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.SchemaPublicBoundaryTest"
+    },
+    {
+      "tests": 17,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.ProtocolJsonTest"
+    },
+    {
+      "tests": 25,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.ProtocolCodecTest"
+    },
+    {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.FrameworkBoundaryTest"
+    },
+    {
+      "tests": 42,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.ExecutionCodecTest"
+    },
+    {
+      "tests": 16,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.SchemaCompatibilityTest"
+    },
+    {
+      "tests": 44,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.schema.SchemaRegistryTest"
+    },
+    {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.model.AgentModelProfileTest"
+    },
+    {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.event.AgentEventCodecTest"
+    },
+    {
+      "tests": 13,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.event.RunEventChannelTest"
+    },
+    {
+      "tests": 17,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.tool.ToolCatalogSnapshotTest"
+    },
+    {
+      "tests": 45,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.tool.ToolExecutorTest"
+    },
+    {
+      "tests": 21,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.budget.ExecutionBudgetTest"
+    },
+    {
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "name": "io.nebula.ai.agent.budget.ToolPermitAccountingTest"
+    }
+  ],
+  "logs": [
+    {
+      "file": "nebula-store-queued-red.log",
+      "sha256": "6d39bd4fbc758eb4d8fafff249859658d2c82fdfae26b61cf0a6cdf097080114"
+    },
+    {
+      "file": "nebula-store-queued-green.log",
+      "sha256": "15e2808043e29ff151c4dab0a1296ca095ae951e282d65d38c4b6fddc1ed9283"
+    },
+    {
+      "file": "nebula-store-fixture-full.log",
+      "sha256": "0c0ff6429ed7180e65efb9da4e6cc1213ce89205cac4f0f178d49ecdb48b6dfe"
+    }
+  ],
+  "command": "JAVA_HOME=<OpenJDK 21.0.7> mvn -B -Dmaven.repo.local=<isolated repository> -pl :nebula-ai-agent -am verify"
+}
