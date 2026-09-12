@@ -11,6 +11,7 @@ import io.nebula.ai.core.model.ChatMessage;
 import io.nebula.ai.core.model.ChatRequest;
 import io.nebula.ai.core.model.ChatResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.RepeatedTest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -210,7 +211,7 @@ class AgentModelExecutorTest {
         }
     }
 
-    @Test void cancelledAttemptKeepsItsConservativeChargeAndALateReceiptIsIgnoredWithoutRetry() throws Exception {
+    @RepeatedTest(100) void cancelledAttemptKeepsItsConservativeChargeAndALateReceiptIsIgnoredWithoutRetry() throws Exception {
         try (var f = new Fixture()) {
             var entered = new CountDownLatch(1); var sent = new AtomicInteger();
             var late = new CompletableFuture<ExecutionBudget.Settlement>();

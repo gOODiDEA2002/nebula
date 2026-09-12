@@ -94,18 +94,22 @@ public final class AgentModelExecutor {
             throw new IllegalStateException("ATTEMPT_LEDGER_UNAVAILABLE", ledgerDown);
         }
         long remaining = Math.min(TimeUnit.MILLISECONDS.toNanos(context.budget().remainingMillis(purpose)), profile.timeout().toNanos());
-        ChatResponse response = calls.call(context.cancellation(), System.nanoTime() + remaining, local -> {
-            try (var modelContext = context.forModel(permit, local); var cancellation = local.register(permit::close)) {
-                modelContext.requireActive();
-                try { return gateway.nextTurn(request, modelContext); }
-                catch (java.util.concurrent.CancellationException cancelled) { throw cancelled; }
-                catch (RuntimeException providerFailure) {
-                    // 预算/取消优先；供应商的运行时异常不能被误判为业务策略失败。
+        ChatResponse response;
+        // 先关闭许可，再让调用域中断传输；否则中断回调可能抢先结算迟到收据。
+        try (var parentCancellation = context.cancellation().register(permit::close)) {
+            response = calls.call(context.cancellation(), System.nanoTime() + remaining, local -> {
+                try (var modelContext = context.forModel(permit, local); var cancellation = local.register(permit::close)) {
                     modelContext.requireActive();
-                    throw new IllegalStateException("MODEL_FAILED", providerFailure);
+                    try { return gateway.nextTurn(request, modelContext); }
+                    catch (java.util.concurrent.CancellationException cancelled) { throw cancelled; }
+                    catch (RuntimeException providerFailure) {
+                        // 预算/取消优先；供应商的运行时异常不能被误判为业务策略失败。
+                        modelContext.requireActive();
+                        throw new IllegalStateException("MODEL_FAILED", providerFailure);
+                    }
                 }
-            }
-        });
+            });
+        }
         if (!permit.isStarted()) throw new IllegalStateException("MODEL_NOT_DISPATCHED");
         if (response == null) throw new IllegalStateException("INVALID_MODEL_RESPONSE");
         var usage = response.getUsage();
