@@ -197,6 +197,17 @@ public final class ProtocolCodec {
         return raw;
     }
 
+    /** 从已经通过执行器验证的收据生成旧轮引用；工具 ID 不表示可重新读取全文的唯一结果地址。 */
+    public static String modelReference(AgentToolResult result) {
+        ObjectNode tree = JSON.valueToTree(Map.of("toolId", result.toolId(), "status", result.status(),
+                "coverage", result.coverage(), "omitted", true));
+        omitCoverageCursors(tree.get("coverage"));
+        if (result.error() != null) tree.set("error", JSON.valueToTree(result.error()));
+        String raw = tree.toString();
+        requireBytes(raw, ProtocolJson.MAX_ENVELOPE_BYTES);
+        return raw;
+    }
+
     private static void omitCoverageCursors(JsonNode coverage) {
         coverage.get("subjects").forEach(subject -> omitNull((ObjectNode) subject, "nextCursor"));
     }

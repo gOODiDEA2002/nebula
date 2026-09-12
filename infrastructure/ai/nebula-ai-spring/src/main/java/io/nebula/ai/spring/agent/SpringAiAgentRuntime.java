@@ -13,6 +13,7 @@ import io.nebula.ai.agent.metrics.AgentMetrics;
 import io.nebula.ai.agent.metrics.NoopAgentMetrics;
 import io.nebula.ai.agent.model.*;
 import io.nebula.ai.agent.schema.ProtocolCodec;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import java.time.Duration;
@@ -22,6 +23,7 @@ import java.util.function.BiConsumer;
 import io.nebula.ai.agent.event.AgentEvent;
 
 /** 唯一 SDK 驱动入口；业务策略不执行外部调用，持久确认先于结果返回。 */
+@Slf4j
 public final class SpringAiAgentRuntime implements AgentRuntime {
     private final AgentTaskResolver resolver;
     private final AgentModelExecutor models;
@@ -65,6 +67,7 @@ public final class SpringAiAgentRuntime implements AgentRuntime {
             return result;
         } catch (AgentStorageException unconfirmed) {
             metrics.recordRun("UNCONFIRMED", false, System.nanoTime() - started);
+            log.error("agent run {} storage confirmation failed", context.identity().runId());
             throw unconfirmed;
         } catch (RuntimeException rejected) {
             metrics.recordRun("REJECTED", false, System.nanoTime() - started);

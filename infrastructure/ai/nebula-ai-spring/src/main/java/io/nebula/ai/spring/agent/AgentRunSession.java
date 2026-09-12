@@ -36,7 +36,7 @@ final class AgentRunSession {
     private final ToolCatalogSnapshot catalog;
     private final ToolExecutor executor;
     private final RunEventChannel events;
-    private final List<Message> history = new ArrayList<>();
+    private final AgentHistory history = new AgentHistory();
     private Map<String, Object> state;
     private List<Artifact> artifacts;
     private List<EntityRef> entities;
@@ -83,7 +83,7 @@ final class AgentRunSession {
         if (base.isEmpty() || base.stream().anyMatch(message -> !(message instanceof SystemMessage || message instanceof UserMessage))) {
             throw new IllegalArgumentException("INVALID_PROMPT_BASE");
         }
-        var messages = new ArrayList<>(base); messages.addAll(history);
+        var messages = new ArrayList<>(base); messages.addAll(history.project(binding.model().historyRetainedRounds()));
         var options = ToolCallingChatOptions.builder().model(binding.model().model()).maxTokens(binding.model().maxOutputTokens())
                 .toolCallbacks(assessment.allowedToolIds().stream().map(this::callback).toList()).build();
         events.hint("MODEL_TURN");
@@ -94,7 +94,9 @@ final class AgentRunSession {
         var descriptor = catalog.descriptor(toolId);
         return new ToolCallback() {
             @Override public ToolDefinition getToolDefinition() {
-                return ToolDefinition.builder().name(descriptor.wireName()).description(descriptor.toolId())
+                Object description = descriptor.inputSchema().get("description");
+                return ToolDefinition.builder().name(descriptor.wireName())
+                        .description(description instanceof String text && !text.isBlank() ? text : descriptor.toolId())
                         .inputSchema(ProtocolJson.write(descriptor.inputSchema())).build();
             }
             @Override public String call(String input) { throw new IllegalStateException("RAW_TOOL_BYPASS"); }
@@ -141,12 +143,11 @@ final class AgentRunSession {
     List<Message> tools(Prompt prompt, ChatResponse response) {
         if (!again || SpringAiAgentRuntime.terminal(confirmed())) throw new IllegalStateException("TOOL_LOOP_STATE");
         var output = response.getResult().getOutput();
-        history.add(output);
         var round = new ArrayList<Message>(); round.add(output);
         if (!response.hasToolCalls()) {
             var repair = new UserMessage("The proposal was rejected. Return a corrected proposal using only accepted evidence. Reason codes: "
                     + String.join(",", rejectionReasons));
-            history.add(repair); round.add(repair);
+            history.repair(output, repair, rejectionReasons); round.add(repair);
         } else {
             executeTools(output, round);
         }
@@ -187,7 +188,7 @@ final class AgentRunSession {
                     ProtocolCodec.modelReply(result, RuntimeArtifacts.limits(result.toolId(), binding.tools()))));
         }
         var message = ToolResponseMessage.builder().responses(replies).build();
-        history.add(message); round.add(message);
+        history.tools(output, message, results); round.add(message);
         commit("RUNNING", null);
         if (context.cancellation().isCancelled()) { finish(StopReason.CANCELLED); throw new Finished(); }
     }
@@ -216,8 +217,8 @@ final class AgentRunSession {
             if (cause instanceof AgentStorageException storage) throw storage;
         }
         StopReason reason = reason(failure);
-        // 终止原因只保留映射后的枚举，原始异常栈只进日志，否则失败根因在状态与模型两侧都不可见。
-        log.error("agent run {} stopped, reason={}", context.identity().runId(), reason, failure);
+        // 只记录受控原因和异常类别；供应商异常正文可能包含提示、响应或凭据。
+        log.error("agent run {} stopped, reason={}, failureType={}", context.identity().runId(), reason, failure.getClass().getSimpleName());
         finish(reason);
     }
 
@@ -244,7 +245,8 @@ final class AgentRunSession {
             decision.artifacts().forEach(artifact -> SpringAiAgentRuntime.validateBusinessArtifact(binding, artifact));
             if (reason != StopReason.CANCELLED && decision.outcome().equals("CANCELLED")) throw new IllegalArgumentException("INVALID_TERMINAL_DECISION");
         } catch (RuntimeException invalidPolicy) {
-            log.error("agent run {} terminal decision rejected, reason={}", context.identity().runId(), reason, invalidPolicy);
+            log.error("agent run {} terminal decision rejected, reason={}, failureType={}",
+                    context.identity().runId(), reason, invalidPolicy.getClass().getSimpleName());
             decision = new TerminalDecision("1.0", reason == StopReason.CANCELLED ? "CANCELLED" : "FAILED",
                     SnapshotCapacity.isCapacityFailure(invalidPolicy) ? "SNAPSHOT_LIMIT" : "INVALID_TERMINAL_DECISION", List.of(), List.of());
         }

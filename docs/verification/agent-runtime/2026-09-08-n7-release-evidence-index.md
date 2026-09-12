@@ -1,5 +1,7 @@
 # Nebula Agent 发布证据索引（R01–R09）
 
+> 当前增量见[2026-09-12 本地验收](2026-09-12-local-implementation.md)；下文为历史测试与发布记录。
+
 2026-09-08，源码基线 `58ebd3f0` + 未提交工作区变更。依据：[总体设计](../../design/agent-framework-design.md) 的 R01–R09 门槛表、[实现文档](../../design/agent-framework-implementation.md)。
 
 本文只做一件事：把 R01–R09 每一项的**要求**、**已有证据**、**覆盖到什么程度**、**明确没有覆盖什么**逐条列出来，供发布决策使用。

@@ -100,6 +100,83 @@ class ToolExecutorTest {
         assertThat(f.budget.snapshot().reservedTokens()).isZero();
     }
 
+    @Test void trustedPlanRejectionKeepsSafeReasonAndRetryabilityWithoutDispatch() {
+        try (var f = new Fixture()) {
+            f.planner = (run, args, ctx) -> { throw new ToolContractRejectedException("PROFILE_INPUT_REQUIRED", true); };
+            var result = f.execute();
+            noDispatch(f, result, "FAILED");
+            assertThat(result.error()).isEqualTo(new ToolError("PROFILE_INPUT_REQUIRED", true));
+            assertThat(f.budget.snapshot().tools()).isEqualTo(1);
+            assertThat(f.budget.snapshot().remote()).isZero();
+            assertThat(ProtocolCodec.modelReply(result, LIMITS)).contains("PROFILE_INPUT_REQUIRED");
+        }
+    }
+
+    @Test void trustedRejectionAfterDispatchPreservesCostAndPublishesNoObservation() {
+        for (String stage : List.of("source", "projection")) {
+            try (var f = new Fixture()) {
+                if (stage.equals("source")) {
+                    f.source = (call, ctx) -> {
+                        ctx.toolPermit().remoteAttempt();
+                        throw new ToolContractRejectedException("PRODUCT_PROJECTION_REF_NOT_IN_PAGE", true);
+                    };
+                } else {
+                    f.projector = projector(raw -> {
+                        throw new ToolContractRejectedException("PRODUCT_PROJECTION_REF_NOT_IN_PAGE", true);
+                    });
+                }
+                var result = f.execute();
+                assertThat(result.status()).isEqualTo("FAILED");
+                assertThat(result.error()).isEqualTo(new ToolError("PRODUCT_PROJECTION_REF_NOT_IN_PAGE", true));
+                assertThat(result.usage().remoteRequests()).isEqualTo(1);
+                assertThat(f.budget.snapshot().remote()).isEqualTo(1);
+                assertThat(f.budget.snapshot().reservedTokens()).isZero();
+                assertThat(result.artifacts()).isEmpty();
+                assertThat(result.sourceTrace()).allMatch(SourceTrace::dispatched);
+                assertThat(ProtocolCodec.modelReply(result, LIMITS)).doesNotContain("private", "credential");
+            }
+        }
+    }
+
+    @Test void arbitrarySourceAndProjectionExceptionTextRemainsPrivate() {
+        for (String stage : List.of("source", "projection")) {
+            try (var f = new Fixture()) {
+                if (stage.equals("source")) {
+                    f.source = (call, ctx) -> {
+                        ctx.toolPermit().remoteAttempt();
+                        throw new IllegalArgumentException("private credential");
+                    };
+                } else {
+                    f.projector = projector(raw -> { throw new IllegalArgumentException("private credential"); });
+                }
+                var result = f.execute();
+                assertThat(result.error()).isEqualTo(new ToolError("TOOL_EXECUTION_FAILED", false));
+                assertThat(result.usage().remoteRequests()).isEqualTo(1);
+                assertThat(ProtocolCodec.modelReply(result, LIMITS)).doesNotContain("private", "credential");
+            }
+        }
+    }
+
+    @Test void arbitraryPlanExceptionTextDoesNotBecomeAModelErrorCode() {
+        try (var f = new Fixture()) {
+            f.planner = (run, args, ctx) -> { throw new IllegalArgumentException("private credential"); };
+            var result = f.execute();
+            noDispatch(f, result, "FAILED");
+            assertThat(result.error()).isEqualTo(new ToolError("TOOL_EXECUTION_FAILED", false));
+        }
+    }
+
+    @Test void permissionRejectionStillChargesProposalAndNeverChargesRemote() {
+        try (var f = new Fixture()) {
+            f.policy = (run, tool, call) -> ToolDecision.deny("APP_DENIED");
+            var result = f.execute();
+            noDispatch(f, result, "DENIED");
+            assertThat(result.error().retryable()).isFalse();
+            assertThat(f.budget.snapshot().tools()).isEqualTo(1);
+            assertThat(f.budget.snapshot().remote()).isZero();
+        }
+    }
+
     @Test void approvedSourceUsesTheSameBudgetAndMustPassTheVersionedProjection() {
         try (var f = new Fixture()) {
             var result = f.execute();

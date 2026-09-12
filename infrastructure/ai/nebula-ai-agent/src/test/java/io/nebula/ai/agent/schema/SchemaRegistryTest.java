@@ -14,6 +14,16 @@ import static org.assertj.core.api.Assertions.*;
 class SchemaRegistryTest {
     private static final JsonMapper JSON = JsonMapper.shared();
 
+    @Test void missingRequiredPropertyReportsItsEscapedFieldPathWithoutInputValues() {
+        var schema = SchemaRegistry.compile("""
+                {"type":"object","properties":{"profile":{"type":"object","required":["company/id"],
+                "properties":{"company/id":{"type":"string"},"token":{"type":"string"}}}}}
+                """);
+        var violations = schema.validate("{\"profile\":{\"token\":\"private credential\"}}");
+        assertThat(violations).containsExactly(new SchemaRegistry.Violation("required", "/profile/company~1id"));
+        assertThat(violations.toString()).doesNotContain("private credential", "token");
+    }
+
     @Test
     void boundedAsciiPatternsKeepAnchorsLengthAndCharacterSemantics() {
         var schema = SchemaRegistry.compile(JSON.writeValueAsString(Map.of("type", "string", "maxLength", 64,

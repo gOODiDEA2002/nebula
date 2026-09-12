@@ -84,7 +84,14 @@ public final class SchemaRegistry {
 
         private static List<Violation> violations(List<com.networknt.schema.Error> errors) {
             return errors.stream().limit(1)
-                    .map(error -> new Violation(error.getKeyword(), error.getInstanceLocation().toString()))
+                    .map(error -> {
+                        String path = error.getInstanceLocation().toString();
+                        // required 的 instanceLocation 指向父对象；属性名来自登记 Schema，不读取输入值。
+                        if ("required".equals(error.getKeyword()) && error.getProperty() != null) {
+                            path += "/" + error.getProperty().replace("~", "~0").replace("/", "~1");
+                        }
+                        return new Violation(error.getKeyword(), path);
+                    })
                     .toList();
         }
     }

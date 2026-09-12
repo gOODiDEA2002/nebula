@@ -24,7 +24,8 @@ import static org.assertj.core.api.Assertions.*;
 
 class SpringAiAgentRuntimeTest {
     static final Map<String, Object> OBJECT = Map.of("type", "object");
-    static final Map<String, Object> EMPTY = Map.of("type", "object", "additionalProperties", false);
+    static final Map<String, Object> EMPTY = Map.of("type", "object", "additionalProperties", false,
+            "description", "Look up accepted evidence for the current task.");
     static final Map<String, Object> PROPOSAL = Map.of("type", "object", "properties", Map.of("decision", Map.of("type", "string")),
             "required", List.of("decision"), "additionalProperties", false);
 
@@ -79,6 +80,11 @@ class SpringAiAgentRuntimeTest {
                 AgentRunRequest.hash("task", "v1", Map.of("query", "test"), null), null);
         int modelCalls; int toolCalls; int finalizeCalls; int repairs = 2;
         long meterUpper = 1000;
+        int historyRetainedRounds;
+        long contextLimit = 10000;
+        boolean measureRequest;
+        boolean parallelTools;
+        final List<Long> measuredRequests = new ArrayList<>();
         String forcedAssessment; boolean initialVerified; boolean failSource; boolean badUpdate; boolean failModel; boolean failSink;
         List<Artifact> initialArtifacts = List.of();
         Map<String, Object> initialState;
@@ -133,8 +139,8 @@ class SpringAiAgentRuntimeTest {
                             initialArtifacts, List.of()),
                     SchemaRegistry.compile(OBJECT), SchemaRegistry.compile(OBJECT),
                     Map.of("RESULT:1.0", SchemaRegistry.compile(OBJECT), "CLARIFICATION:1.0", SchemaRegistry.compile(OBJECT)),
-                    ValidatedProposal.register("draft", "v1", PROPOSAL), new AgentModelProfile("test", "model", 100, 10000, modelTimeout),
-                    repairs, Duration.ofMinutes(3), false);
+                    ValidatedProposal.register("draft", "v1", PROPOSAL), new AgentModelProfile("test", "model", 100, contextLimit, modelTimeout, historyRetainedRounds),
+                    repairs, Duration.ofMinutes(3), parallelTools);
         }
         SpringAiAgentRuntime runtime() {
             AgentModelGateway gateway = (prompt, ctx) -> {
@@ -145,7 +151,11 @@ class SpringAiAgentRuntimeTest {
             };
             var meter = new ModelInputMeter() {
                 public String id() { return "test-only-meter"; }
-                public long tokenUpperBound(ChatRequest prompt) { return meterUpper; }
+                public long tokenUpperBound(ChatRequest prompt) {
+                    long upper = measureRequest ? requestBytes(prompt) + prompt.getMaxTokens() + 256L : meterUpper;
+                    measuredRequests.add(upper);
+                    return upper;
+                }
             };
             return new SpringAiAgentRuntime((input, ctx) -> binding(), new AgentModelExecutor(gateway, meter, models, ledgerOverride == null ? new RecordingLedger() : ledgerOverride),
                     storeOverride == null ? store : storeOverride, sources,
@@ -162,6 +172,99 @@ class SpringAiAgentRuntimeTest {
     static ChatResponse draft(String decision) { return ChatResponse.builder().content("{\"decision\":\"" + decision + "\"}")
             .finishReason("stop").usage(new ChatResponse.Usage(11, 6, 17)).build(); }
     static void happy(Fixture f) { f.responses.add(tool("call-1", "lookup_wire", "{}")); f.responses.add(draft("accept")); }
+
+    static int requestBytes(ChatRequest request) {
+        return tools.jackson.databind.json.JsonMapper.shared().writeValueAsBytes(request).length;
+    }
+
+    @Test void finalGatewayRequestUsesControlledToolDescriptionAndUnchangedSchema() {
+        try (var f = new Fixture()) {
+            happy(f);
+            assertThat(f.execute().snapshot().status()).isEqualTo("COMPLETED");
+            assertThat(f.prompts.getFirst().getTools().getFirst().getDescription()).isEqualTo("Look up accepted evidence for the current task.");
+            assertThat(f.prompts.getFirst().getTools().getFirst().getParametersSchema()).containsEntry("additionalProperties", false);
+        }
+    }
+
+    @Test void formalSdkLoopFoldsCompleteToolAndRepairRoundsAndMetersTheActualRequest() throws Exception {
+        long fullBytes = 0;
+        List<Object> fullReceipts = List.of();
+        for (int retained : new int[] {0, 2}) {
+            try (var f = new Fixture()) {
+                f.historyRetainedRounds = retained; f.measureRequest = true; f.contextLimit = 30000;
+                f.forcedAssessment = "CONTINUE"; f.parallelTools = true;
+                var ledger = new RecordingLedger(); f.ledgerOverride = ledger;
+                for (int index = 0; index < 3; index++) {
+                    f.responses.add(ChatResponse.builder().content("reasoning " + index + " " + "details ".repeat(200))
+                            .toolCalls(List.of(new ToolCall("a" + index, "lookup_wire", "{}"), new ToolCall("b" + index, "lookup_wire", "{}")))
+                            .usage(new ChatResponse.Usage(10, 5, 15)).build());
+                    if (index == 1) f.responses.add(draft("reject"));
+                }
+                f.responses.add(draft("reject")); f.responses.add(draft("accept"));
+                var result = f.execute();
+                assertThat(result.snapshot().status()).isEqualTo("COMPLETED");
+                assertThat(result.snapshot().state()).containsEntry("verified", true);
+                assertThat(result.snapshot().artifacts()).filteredOn(a -> "TOOL_RESULT".equals(a.payload().get("kind"))).hasSize(6);
+                assertThat(result.snapshot().budget().counters().tools()).isEqualTo(6);
+                assertThat(result.snapshot().budget().counters().remote()).isEqualTo(6);
+                assertThat(f.prompts).hasSize(6);
+                assertThat(ledger.opened).extracting(AgentAttemptLedger.Attempt::tokenUpperBound).containsExactlyElementsOf(f.measuredRequests);
+                var latest = f.prompts.getLast();
+                var receipts = result.snapshot().artifacts().stream().filter(a -> "TOOL_RESULT".equals(a.payload().get("kind")))
+                        .map(a -> a.payload().get("value")).toList();
+                assertThat(f.measuredRequests.getLast()).isEqualTo(requestBytes(latest) + 356L);
+                var assistants = latest.getMessages().stream().filter(m -> m.getRole() == ChatMessage.MessageRole.ASSISTANT).toList();
+                assertThat(assistants).hasSize(5);
+                assertThat(assistants.get(3).getContent()).startsWith("reasoning 2 ");
+                assertThat(assistants.get(4).getContent()).isEqualTo("{\"decision\":\"reject\"}");
+                var replies = latest.getMessages().stream().filter(m -> m.getRole() == ChatMessage.MessageRole.TOOL_RESPONSE).toList();
+                assertThat(replies).extracting(ChatMessage::getToolCallId).containsExactly("a0", "b0", "a1", "b1", "a2", "b2");
+                if (retained == 0) {
+                    fullBytes = requestBytes(latest);
+                    fullReceipts = receipts;
+                    assertThat(assistants.getFirst().getContent()).startsWith("reasoning 0 ");
+                    assertThat(replies).allMatch(m -> m.getContent().contains("known"));
+                } else {
+                    assertThat(receipts).containsExactlyElementsOf(fullReceipts);
+                    assertThat(requestBytes(latest)).isLessThan((int) fullBytes);
+                    assertThat(assistants.subList(0, 3)).allMatch(m -> m.getContent().isEmpty());
+                    assertThat(replies.subList(0, 4)).allMatch(m -> m.getContent().contains("\"omitted\":true") && !m.getContent().contains("known"));
+                    assertThat(replies.subList(4, 6)).allMatch(m -> m.getContent().contains("known"));
+                }
+                var output = java.nio.file.Path.of("target", "agent-history-verification");
+                java.nio.file.Files.createDirectories(output);
+                java.nio.file.Files.write(output.resolve("history-" + retained + ".json"),
+                        tools.jackson.databind.json.JsonMapper.shared().writeValueAsBytes(Map.of(
+                                "historyRetainedRounds", retained, "lastRequestBytes", requestBytes(latest),
+                                "lastRequestJson", tools.jackson.databind.json.JsonMapper.shared().writeValueAsString(latest),
+                                "meterUpperBounds", f.measuredRequests, "requests", f.prompts)));
+            }
+        }
+    }
+
+    @Test void actualOversizedBaseNeverOpensLedgerOrDispatchesGateway() {
+        try (var f = new Fixture()) {
+            f.measureRequest = true; f.contextLimit = 100; f.historyRetainedRounds = 2;
+            var ledger = new RecordingLedger(); f.ledgerOverride = ledger;
+            assertThat(f.execute().snapshot().reasonCode()).isEqualTo("CONTEXT_LIMIT");
+            assertThat(f.modelCalls).isZero(); assertThat(ledger.opened).isEmpty();
+            assertThat(f.budget.snapshot().models()).isZero();
+        }
+    }
+
+    @Test void foldedRequestStillOverLimitStopsBeforeOpeningAnotherLedgerAttempt() {
+        try (var f = new Fixture()) {
+            f.historyRetainedRounds = 1; f.measureRequest = true; f.forcedAssessment = "CONTINUE";
+            f.contextLimit = 4000;
+            var ledger = new RecordingLedger(); f.ledgerOverride = ledger;
+            f.responses.add(tool("earlier", "lookup_wire", "{}"));
+            f.responses.add(ChatResponse.builder().content("details ".repeat(400))
+                    .toolCalls(List.of(new ToolCall("a", "lookup_wire", "{}"))).usage(new ChatResponse.Usage(10, 5, 15)).build());
+            assertThat(f.execute().snapshot().reasonCode()).isEqualTo("CONTEXT_LIMIT");
+            assertThat(f.modelCalls).isEqualTo(2); assertThat(ledger.opened).hasSize(2);
+            assertThat(f.budget.snapshot().models()).isEqualTo(2);
+        }
+    }
 
     @Test void realSdkLoopUsesFormalToolsAndCommitsBeforeReturningSuccess() {
         try (var f = new Fixture()) {

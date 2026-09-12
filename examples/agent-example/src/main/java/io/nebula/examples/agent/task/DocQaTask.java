@@ -102,7 +102,7 @@ public final class DocQaTask {
                 Map.of("EVIDENCE:1.0", SchemaRegistry.compile(EVIDENCE_SCHEMA),
                         "ANSWER:1.0", SchemaRegistry.compile(ANSWER_SCHEMA)),
                 ValidatedProposal.register("doc_qa_answer", "1", PROPOSAL_SCHEMA),
-                new AgentModelProfile(PROFILE_ID, MODEL, 512, 32_768, Duration.ofSeconds(5)),
+                new AgentModelProfile(PROFILE_ID, MODEL, 512, 32_768, Duration.ofSeconds(5), 0),
                 1, Duration.ofMinutes(10), false);
     }
 

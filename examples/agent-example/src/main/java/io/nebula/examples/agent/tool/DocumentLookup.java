@@ -32,6 +32,7 @@ public final class DocumentLookup {
     /** 模型可提交的参数结构；多余字段会被框架判为 INVALID_ARGUMENTS。 */
     private static final Map<String, Object> INPUT_SCHEMA = Map.of(
             "type", "object", "additionalProperties", false,
+            "description", "按 documentRef 查询已授权文档的标题与摘录，为当前问答提供可引用证据。",
             "required", List.of("documentRef"),
             "properties", Map.of("documentRef", Map.of("type", "string", "minLength", 1, "maxLength", 128)));
 

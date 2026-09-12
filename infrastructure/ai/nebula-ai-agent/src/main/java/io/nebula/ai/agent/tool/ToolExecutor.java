@@ -8,6 +8,7 @@ import io.nebula.ai.agent.metrics.NoopAgentMetrics;
 import io.nebula.ai.agent.model.AgentExecutionContext;
 import io.nebula.ai.agent.model.AgentRunView;
 import io.nebula.ai.agent.schema.ProtocolCodec;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static io.nebula.ai.agent.internal.ExecutionValues.FAILURES;
 
 /** 工具唯一执行入口：预检、许可、有界调用、实耗核对和白名单投影。业务接收与提交由 Runtime 串行负责。 */
+@Slf4j
 public final class ToolExecutor {
     private final ToolCatalogSnapshot catalog;
     private final Map<String, ToolBinding> bindings;
@@ -120,7 +122,7 @@ public final class ToolExecutor {
             }
             ToolDecision decision = Objects.requireNonNull(policy.authorize(run, new ResolvedTool(descriptor), invocation));
             if (!decision.allowed()) throw reject("DENIED", "CALL_POLICY_DENIED");
-            var plan = Objects.requireNonNull(attempt.binding.planner().plan(run, arguments, context));
+            ToolCallPlan plan = Objects.requireNonNull(attempt.binding.planner().plan(run, arguments, context));
             attempt.subjects = plan.subjectRefs();
             if (!plan.scopeAllowed()) throw reject("SCOPE_REJECTED", "SCOPE_REJECTED");
             attempt.scopePassed = true;
@@ -149,6 +151,8 @@ public final class ToolExecutor {
         if (attempt.recorded.compareAndSet(false, true)) {
             String code = result.error() == null ? null : result.error().code();
             metrics.recordToolCall(result.status(), code, attempt.dispatched.get(), System.nanoTime() - attempt.started);
+            if (result.error() != null) log.warn("agent run {} tool {} failed, reason={}, dispatched={}",
+                    attempt.context.identity().runId(), result.toolId(), code, attempt.dispatched.get());
         }
         return result;
     }
@@ -187,9 +191,12 @@ public final class ToolExecutor {
     }
 
     private AgentToolResult failed(Attempt attempt, Exception failure) {
-        if (failure instanceof ToolFailure rejected) return attempt.failure(rejected.status, rejected.code);
+        if (failure instanceof ToolFailure rejected) return attempt.failure(rejected.status, rejected.code, rejected.retryable);
         if (failure instanceof InterruptedException || failure instanceof CancellationException
                 || attempt.context.cancellation().isCancelled()) return attempt.failure("CANCELLED", "CANCELLED");
+        if (failure instanceof ToolContractRejectedException rejected) {
+            return attempt.failure("FAILED", rejected.reasonCode(), rejected.retryable());
+        }
         if (failure instanceof TimeoutException) return attempt.failure("TIMED_OUT", "TOOL_TIMEOUT");
         if (failure instanceof RejectedExecutionException) {
             metrics.recordPoolRejection(AgentMetrics.PoolRole.SOURCE);
@@ -259,7 +266,11 @@ public final class ToolExecutor {
     private static final class ToolFailure extends RuntimeException {
         private final String status;
         private final String code;
-        private ToolFailure(String status, String code) { this.status = status; this.code = code; }
+        private final boolean retryable;
+        private ToolFailure(String status, String code) { this(status, code, false); }
+        private ToolFailure(String status, String code, boolean retryable) {
+            this.status = status; this.code = code; this.retryable = retryable;
+        }
     }
 
     private static final class Attempt {
@@ -287,8 +298,12 @@ public final class ToolExecutor {
         }
 
         private AgentToolResult failure(String status, String code) {
+            return failure(status, code, false);
+        }
+
+        private AgentToolResult failure(String status, String code, boolean retryable) {
             if (permit != null) permit.abort();
-            return requireDeliverable(failureResult(status, code));
+            return requireDeliverable(failureResult(status, code, retryable));
         }
 
         private AgentToolResult sourceFailure(AgentToolResult raw) {
@@ -310,6 +325,10 @@ public final class ToolExecutor {
         }
 
         private AgentToolResult failureResult(String status, String code) {
+            return failureResult(status, code, false);
+        }
+
+        private AgentToolResult failureResult(String status, String code, boolean retryable) {
             String toolId = binding == null ? "unresolved" : binding.descriptor().toolId();
             String bindingId = binding == null ? "unresolved" : binding.descriptor().bindingId();
             boolean sent = dispatched.get();
@@ -322,7 +341,7 @@ public final class ToolExecutor {
                     status.equals("SCOPE_REJECTED") ? "REJECTED" : scopePassed ? "PASSED" : "NOT_CHECKED",
                     sent, status, 0, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), "UNKNOWN", null, null, code);
             return new AgentToolResult("1.0", context.identity().runId(), invocation.invocationId(), toolId, status,
-                    Map.of(), List.of(), coverage, usage(), List.of(trace), new ToolError(code, false));
+                    Map.of(), List.of(), coverage, usage(), List.of(trace), new ToolError(code, retryable));
         }
 
         private static String codeForSubject(String status) { return "TOOL_" + status; }
