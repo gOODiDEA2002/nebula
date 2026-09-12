@@ -1,0 +1,1635 @@
+{
+  "capturedAt": "2026-09-12T12:58:10.064284+00:00",
+  "version": "2.1.3",
+  "downloadAndRepositoryChecksums": "PASS",
+  "localJarEntriesMatch": true,
+  "localComparedJars": 44,
+  "modules": [
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-parent",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-parent-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-parent/2.1.3/nebula-parent-2.1.3.pom",
+          "bytes": 15869,
+          "sha256": "846780a326efa683ebd815e70ccef9da362b402d583c2276311cb555e38bbf87",
+          "repositorySha1Verified": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-foundation",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-foundation-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-foundation/2.1.3/nebula-foundation-2.1.3.pom",
+          "bytes": 2248,
+          "sha256": "0dd990cd87fbc601d0cb43ce494d6e5885e16f90999d96d72cb3fd45bcef503d",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-foundation-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-foundation/2.1.3/nebula-foundation-2.1.3.jar",
+          "bytes": 84657,
+          "sha256": "6ebbc9d078560ce9d7a7cfb93646ee565ef19a13d9e476043ff05853a377070f",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "31fea5184d681e305d3997fdd26ba83a8f18a54be38381465ab89f79b29ef2ab",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-security",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-security-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-security/2.1.3/nebula-security-2.1.3.pom",
+          "bytes": 2883,
+          "sha256": "bf7b79c0b2c51ad441e24719d027151fe4431089bfed7be9e3a71a0380ac70cc",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-security-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-security/2.1.3/nebula-security-2.1.3.jar",
+          "bytes": 30523,
+          "sha256": "d06328b775ba5464fb4f31121715628e5a7d8946e226e3f28f64ecbde681d731",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "2f981578c1e4f455d0b5f94d15dd08b292385fcabedffa40c3994bcd13830ba3",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-data-persistence",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-data-persistence-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-persistence/2.1.3/nebula-data-persistence-2.1.3.pom",
+          "bytes": 2872,
+          "sha256": "bf2db3160a1fbcaf45e639d3dadd69ae985a7b5b3a7c5c3edba130c3b4f9e686",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-data-persistence-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-persistence/2.1.3/nebula-data-persistence-2.1.3.jar",
+          "bytes": 79844,
+          "sha256": "7603b09fc445580ef98115429fdab4a561b8097730c2fe43e2188f75cad0890d",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "c6530f6c469d85a8a3c4844a20e33557b834c52c86a8ba1e93888119ad88b0b9",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-data-mongodb",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-data-mongodb-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-mongodb/2.1.3/nebula-data-mongodb-2.1.3.pom",
+          "bytes": 1013,
+          "sha256": "02d6112ddf598cd8c5d3885e7593772130ab3bdd53ea8b0680336c60aef64464",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-data-mongodb-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-mongodb/2.1.3/nebula-data-mongodb-2.1.3.jar",
+          "bytes": 12764,
+          "sha256": "15190858ef57a2fb58b491b501a138d2f6fd3e854c21627bdf77f38c8976cb50",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "8c68bbe296359596df699cbf21bd17ff8a4dbbceead0b724b7a170f5397f66f4"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-data-cache",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-data-cache-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-cache/2.1.3/nebula-data-cache-2.1.3.pom",
+          "bytes": 2032,
+          "sha256": "4609787e01a9c2929d86ccef6387bec2fc5b4c7f7dcced196510a4982e933f8c",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-data-cache-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-cache/2.1.3/nebula-data-cache-2.1.3.jar",
+          "bytes": 70242,
+          "sha256": "7a13af6091974bb95afcaf0beab224c6c9f89c60fdf6879ae220a5a027698bcd",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "95282b0a02e39daa86a2956aeeb1f4ad8b5c4076e3245a90470426076e8ca4c5",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-data-neo4j",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-data-neo4j-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-neo4j/2.1.3/nebula-data-neo4j-2.1.3.pom",
+          "bytes": 1614,
+          "sha256": "4445453665e08aa23b1cf5169873d7344d9ba97437d219889bcf22f1273cd16f",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-data-neo4j-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-data-neo4j/2.1.3/nebula-data-neo4j-2.1.3.jar",
+          "bytes": 9788,
+          "sha256": "a4854baa1fa87cb2328e6c83795a5b17484f33b58e50c27237670bc5b346e398",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "65656bf34bb3e2089b8c0e51dd490abacb7b687e2ccfe0de4548e8e078988085",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-messaging-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-messaging-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-core/2.1.3/nebula-messaging-core-2.1.3.pom",
+          "bytes": 1600,
+          "sha256": "b9a564afea8c5c2d1c2b3fff99d6c219807010c762bdca29cf2fad109f7f7163",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-messaging-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-core/2.1.3/nebula-messaging-core-2.1.3.jar",
+          "bytes": 49506,
+          "sha256": "9cd1160ccd1520451ad85686e2d66e52318d22edce68fa6897862848218dc0d7",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "7b0a92b5418f76cf3f724dbac96bb6f0df0178c4c2cd3ed11d8c2d733e27a4e2",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-messaging-rabbitmq",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-messaging-rabbitmq-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-rabbitmq/2.1.3/nebula-messaging-rabbitmq-2.1.3.pom",
+          "bytes": 1449,
+          "sha256": "4040490fa2b454dabe72eb514e0cfdd705b80b14769362d25ac789020767540a",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-messaging-rabbitmq-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-rabbitmq/2.1.3/nebula-messaging-rabbitmq-2.1.3.jar",
+          "bytes": 67664,
+          "sha256": "88b25a76932bb725fd7553f753d994c07e04d9fa9c0b9c82e76a2f95d13b3c9e",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "2ea01a417abe6d97372d57ddac93da871a42a45250f229b9167f0ca688fc9103",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-messaging-rocketmq",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-messaging-rocketmq-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-rocketmq/2.1.3/nebula-messaging-rocketmq-2.1.3.pom",
+          "bytes": 1356,
+          "sha256": "368a5e805b5240ab935ab6fc7888dc10fd91060e325ab15b62ce858d190d2526",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-messaging-rocketmq-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-rocketmq/2.1.3/nebula-messaging-rocketmq-2.1.3.jar",
+          "bytes": 37378,
+          "sha256": "3c62b28a1bbd02cb044aac211f706994b313704443542e493d0c798c58bad784",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "96a3e2161ae55cde24cb992b7e522a042741e6d7ae4e70d45e6fc9e18af4a289",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-messaging-redis",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-messaging-redis-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-redis/2.1.3/nebula-messaging-redis-2.1.3.pom",
+          "bytes": 1628,
+          "sha256": "e436c37b3bf1ac3eedbfbf03c7e8eaaf694e7efde409cd576eae0b873713bb48",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-messaging-redis-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-messaging-redis/2.1.3/nebula-messaging-redis-2.1.3.jar",
+          "bytes": 66016,
+          "sha256": "c5259e975dd157499447a20f6aad9013134ba76af776ad40b2b1ea076679fd10",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "287271e1b23c718f3b376fa0362a5fbf2517c558011ebb2fd1e4d6efa7178eb2",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-websocket-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-websocket-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-websocket-core/2.1.3/nebula-websocket-core-2.1.3.pom",
+          "bytes": 1464,
+          "sha256": "521d1dabc3c9dc64e4cc0a059ba255134cdda1c99d3735c6ceb920129f3d46e9",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-websocket-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-websocket-core/2.1.3/nebula-websocket-core-2.1.3.jar",
+          "bytes": 18438,
+          "sha256": "34a99b76dfed1fa0156a7fca6e0b1a4f1aef3d52dc387dacf356cb437cf609a1",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "54a17eaa2a848c338eaf00f6dfaeb7a7a19f9feec212269920273f4a1e1e2db2",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-websocket-spring",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-websocket-spring-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-websocket-spring/2.1.3/nebula-websocket-spring-2.1.3.pom",
+          "bytes": 1725,
+          "sha256": "7b2d32990c49888a21c16f65a553759e1990a67a0f0b87ff4ed7a491e23536ec",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-websocket-spring-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-websocket-spring/2.1.3/nebula-websocket-spring-2.1.3.jar",
+          "bytes": 30849,
+          "sha256": "5333cae0af4738058c38210c412a8078019897fc79fec00fa46f00438b28e379",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "b4d8b76fd193061b2f0902731ca5e5f1797bebdd6786789ad062694d64b9b44e",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-websocket-netty",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-websocket-netty-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-websocket-netty/2.1.3/nebula-websocket-netty-2.1.3.pom",
+          "bytes": 1829,
+          "sha256": "fa1a0369f0dd69d0efc799888b0c5d634c2ae97d1009beed5449b536a7706c08",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-websocket-netty-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-websocket-netty/2.1.3/nebula-websocket-netty-2.1.3.jar",
+          "bytes": 32127,
+          "sha256": "d1b18a0f587f885af4e2f39442075ca1845830f9ae656cfa3a9bc0e77bc0893d",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "89b4fa36753c9183981bcdc0abeae4208121636808eec08f7bcaa4ca9d410fc7",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-rpc-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-rpc-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-core/2.1.3/nebula-rpc-core-2.1.3.pom",
+          "bytes": 1672,
+          "sha256": "f6df56db848d0b4af5767edf49ed8e54ce9a0472181439fa1f726428536b4ee4",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-rpc-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-core/2.1.3/nebula-rpc-core-2.1.3.jar",
+          "bytes": 38611,
+          "sha256": "92ea29bc2ca6b1db3b62fc1fce2adad0eed19574f5dc8eacab64c1a479a5f341",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "fe0a5913df819efaacf370dcdfd1e4fdb7680286bf89bae79db738b07888df4a",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-rpc-http",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-rpc-http-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-http/2.1.3/nebula-rpc-http-2.1.3.pom",
+          "bytes": 2350,
+          "sha256": "353ceabc5b318deb473a953a35ca87edc35474ad2c0ae8ac549d38a495005f30",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-rpc-http-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-http/2.1.3/nebula-rpc-http-2.1.3.jar",
+          "bytes": 26272,
+          "sha256": "bc7628e28d79032a67fb46b6fac54027a19cf15c21ed5cc4a00b7e6f982a5412",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "37356f68b5309e0af3cf12e8dcc927c825aed068bd194f5010c3d4527a4dbe0a",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-rpc-grpc",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-rpc-grpc-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-grpc/2.1.3/nebula-rpc-grpc-2.1.3.pom",
+          "bytes": 4037,
+          "sha256": "fe0b1e18f36bd104ffbc4167957c6f334ea9ac9592a0a52b68cbc5df3eee5adb",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-rpc-grpc-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-grpc/2.1.3/nebula-rpc-grpc-2.1.3.jar",
+          "bytes": 76053,
+          "sha256": "b954e51421f1e79ec8d5cb763a58af304e8bbfdac73b10b5b56bc224ab92f1cc",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "512ad3c7243f978fd782b4fa11618c23b92fa2aa021441d8ed940c2253ab6b4d",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-rpc-async",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-rpc-async-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-async/2.1.3/nebula-rpc-async-2.1.3.pom",
+          "bytes": 2280,
+          "sha256": "9e65039d526bf29e8f268abb21faf25fb95fb6d5088cbd5612fd84d0859582a3",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-rpc-async-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-rpc-async/2.1.3/nebula-rpc-async-2.1.3.jar",
+          "bytes": 19996,
+          "sha256": "88f5ee20825d3c196cb1f2f8459624960bcf29461ef21d42fbba00dd0e3dd9d1",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "f8314cf0a47b17921c9713785fa52c2351aa6578d2dc24b6d21f8d0d97401bc4",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-discovery-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-discovery-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-discovery-core/2.1.3/nebula-discovery-core-2.1.3.pom",
+          "bytes": 1501,
+          "sha256": "c547b95bcf5591efe6d38d0cbaf0828f8d8dfdc3dee0ffe5b864f6fd8c7675b4",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-discovery-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-discovery-core/2.1.3/nebula-discovery-core-2.1.3.jar",
+          "bytes": 35343,
+          "sha256": "bcd79576c1f94b75972306d75805a7213dfaa41f678192b1d66a1dddba21e85a",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "f34fb8146c976bc0e3fad0aca41039638474a0940960cfe256db29d6a5ba086a",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-discovery-nacos",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-discovery-nacos-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-discovery-nacos/2.1.3/nebula-discovery-nacos-2.1.3.pom",
+          "bytes": 2126,
+          "sha256": "f6595e8c6fed959735ce1f0f17d9f9ad0fab3e47c6bfd0e5c28c2c501a886a68",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-discovery-nacos-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-discovery-nacos/2.1.3/nebula-discovery-nacos-2.1.3.jar",
+          "bytes": 21171,
+          "sha256": "2bdab66fd1f2778653a945eda1b5d3addd4f9115924798802389da761143a164",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "d0cf01a0f1062746bfc9ef1ca70836946a9a9ed8d4a74f209fe65aa24bbb02ae",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-storage-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-storage-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-storage-core/2.1.3/nebula-storage-core-2.1.3.pom",
+          "bytes": 1719,
+          "sha256": "3ad744b2f4699c24c9d6e72e8711872b0bf710eb04cc9e6a502c8b9017253472",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-storage-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-storage-core/2.1.3/nebula-storage-core-2.1.3.jar",
+          "bytes": 14262,
+          "sha256": "0a37f5a9cd0c031b0f6e81d56e18f2a3bf92abb740012a36a1def0ed11233162",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "73360adfe3fdf5e9e7c88826eef390d91b40d5f090ca1868baf4a36ddac616fa",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-storage-minio",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-storage-minio-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-storage-minio/2.1.3/nebula-storage-minio-2.1.3.pom",
+          "bytes": 1768,
+          "sha256": "e5a35c0e0000ed8960f5593f9748fae50902fcfbf17950e70662762f04c9c7db",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-storage-minio-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-storage-minio/2.1.3/nebula-storage-minio-2.1.3.jar",
+          "bytes": 12359,
+          "sha256": "f0850982df36c3836c113323011a737128c2f939ea71262f254c09fc4ab52fbb",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "f342476e1442c76a2c7c2293238c745d4ceaea886cb2249ca9b98b77c0285473",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-storage-aliyun-oss",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-storage-aliyun-oss-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-storage-aliyun-oss/2.1.3/nebula-storage-aliyun-oss-2.1.3.pom",
+          "bytes": 1680,
+          "sha256": "d828bd98061a0eac47610b4a402d646f4e4161f65a415d56e947924c7ef84595",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-storage-aliyun-oss-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-storage-aliyun-oss/2.1.3/nebula-storage-aliyun-oss-2.1.3.jar",
+          "bytes": 11585,
+          "sha256": "357cc55c93714218fa7343a89c8a53728435d490415a18084098aad62d758715",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "ab79ff3cc2b9f5caa5f47b3a03a90271d3f9c056c31c3491e4e91a7b7e96ba04",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-search-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-search-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-search-core/2.1.3/nebula-search-core-2.1.3.pom",
+          "bytes": 1709,
+          "sha256": "579089cc508d107778448a2a9c57a3cc4aa9cb68bbee8d3007ff8466a2cd666b",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-search-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-search-core/2.1.3/nebula-search-core-2.1.3.jar",
+          "bytes": 45667,
+          "sha256": "76ab42b672471b7eaf546d691d6d33d8abd1ef8644115eff6525846e8b8b43df",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "84168221f53178f21912f7d7b1c759cb0e37cd28b3484027c03dd0d542cda7cb",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-search-elasticsearch",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-search-elasticsearch-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-search-elasticsearch/2.1.3/nebula-search-elasticsearch-2.1.3.pom",
+          "bytes": 2193,
+          "sha256": "dfa7d560c77cfd59a90ddc0b03df81e484a70742e5939e12e71e525228632b52",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-search-elasticsearch-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-search-elasticsearch/2.1.3/nebula-search-elasticsearch-2.1.3.jar",
+          "bytes": 38660,
+          "sha256": "bae682115255b24652762a297324ecc56c6b0815151a8cc39811cba024d7226a",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "fc19c52d31cb908a69271fe8961588055439497b174be7cf1bba5a0fa9cd0537",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-ai-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-ai-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-core/2.1.3/nebula-ai-core-2.1.3.pom",
+          "bytes": 1673,
+          "sha256": "8f4b2c376e5c95117c362149ae76d6e7d3892eb43cb8780aa1d3d93bead19dca",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-ai-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-core/2.1.3/nebula-ai-core-2.1.3.jar",
+          "bytes": 53186,
+          "sha256": "a052b219ab205ac8dd5e54b4e0e95c79ad9f6bd63bd3609c942a48b61b523b01",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "7225c81973d436167d59c29b1e9fba77c0c3057ee0e38448cf44533713cf39b4",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-ai-agent",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-ai-agent-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-agent/2.1.3/nebula-ai-agent-2.1.3.pom",
+          "bytes": 1614,
+          "sha256": "0ca9650fe3d5804899917e474f95d657a82a3e8ccee8762d650e505ab5b215d7",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-ai-agent-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-agent/2.1.3/nebula-ai-agent-2.1.3.jar",
+          "bytes": 224317,
+          "sha256": "ebc55632680a7595d135cbf2afb108712f71ae25eb09080d4ffe792a01f4858a",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "1ea99fb83660b53799f30656c8b4bbbe0f4bde531101d5f40b8e98d2476b32aa",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-ai-spring",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-ai-spring-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-spring/2.1.3/nebula-ai-spring-2.1.3.pom",
+          "bytes": 3611,
+          "sha256": "377d25802dd19047c62c619275232ba5d220490f40cf043c1b54d1af1a8782c2",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-ai-spring-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-spring/2.1.3/nebula-ai-spring-2.1.3.jar",
+          "bytes": 138841,
+          "sha256": "8c29aec79b96dddffa062630b1384297feab38899d43ba3f62f956aee47884f9",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "f303201b80d68d8f6d29a144cb7bc990edaac07fbcede75ff44bf95b35370b97",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-ai-rag",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-ai-rag-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-rag/2.1.3/nebula-ai-rag-2.1.3.pom",
+          "bytes": 2424,
+          "sha256": "7af8c90e45f7d75a19476628ace9278ee7e9c88ebb98572a7b511159bd44b940",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-ai-rag-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-ai-rag/2.1.3/nebula-ai-rag-2.1.3.jar",
+          "bytes": 237258,
+          "sha256": "4edaffe7e08045639f9b191e053c5ce6cb56a870663c61b28543c9ba5bf3fed9",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "0e29f381eb2a74a5ff686f9e535ab7fced1bb64a4326b1e3f1146a8892998c9f",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-crawler-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-crawler-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-core/2.1.3/nebula-crawler-core-2.1.3.pom",
+          "bytes": 1800,
+          "sha256": "708215a1990b90a372c53c34665f31ef55dbf4e6fbf5fdd103ac5cf6a16f4d6f",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-crawler-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-core/2.1.3/nebula-crawler-core-2.1.3.jar",
+          "bytes": 60972,
+          "sha256": "e2c822ff7611d7734ce3fb6032af1155e5578689741a0982043b3979fd28c9e0",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "ccb280ebf54800e8ee942d1085933fbd78309df58c470e15dd0e00bdaab1e1ed",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-crawler-http",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-crawler-http-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-http/2.1.3/nebula-crawler-http-2.1.3.pom",
+          "bytes": 1634,
+          "sha256": "f084e9adfdf07996ce18caea7361f7a0f1441271d4ef076ef5070e2d19d40acf",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-crawler-http-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-http/2.1.3/nebula-crawler-http-2.1.3.jar",
+          "bytes": 25601,
+          "sha256": "5eb99e98338d45395bc55cd7b5eee9cab0e6fd0b39a67070ad25940ef20981a1",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "76acc5b19c1ef94b262bae2d55d0cd0e3586047a0572e7c6659b58d51f956551",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-crawler-browser",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-crawler-browser-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-browser/2.1.3/nebula-crawler-browser-2.1.3.pom",
+          "bytes": 1889,
+          "sha256": "f58a48203545ea166d5fe7a464b7d1f45fd293e95e8ac85032756656b9c958a4",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-crawler-browser-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-browser/2.1.3/nebula-crawler-browser-2.1.3.jar",
+          "bytes": 87959,
+          "sha256": "1088f1281ffa44fb6b1640c77519b54c9270cab82716eab757803ee0a83d6fa1",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "2c587f3797baa94639b8f336e4955bd819accac977e3df35577e90b66b24d0d9",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-crawler-proxy",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-crawler-proxy-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-proxy/2.1.3/nebula-crawler-proxy-2.1.3.pom",
+          "bytes": 1662,
+          "sha256": "f9f1e4f7d0bbe542c96d381d952f73631ec6a596b5a06dab420c7dbd761f8bff",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-crawler-proxy-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-proxy/2.1.3/nebula-crawler-proxy-2.1.3.jar",
+          "bytes": 32110,
+          "sha256": "e7bd44b3a9a74753765b70467fc46831c328dd8e534aa127dcfe198adc94f1ca",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "d782addda83d2047b66630696913b3a5d8e12c8e808cd6e2330f6058e225e3e8",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-crawler-captcha",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-crawler-captcha-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-captcha/2.1.3/nebula-crawler-captcha-2.1.3.pom",
+          "bytes": 1954,
+          "sha256": "e5e1169c347611b5936fe53687ec072a0832801398097b2e9184190d6ea8a7b9",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-crawler-captcha-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-crawler-captcha/2.1.3/nebula-crawler-captcha-2.1.3.jar",
+          "bytes": 82418,
+          "sha256": "74249ed8fdeb69ee0306f9812f1fe80ef3bff00fd28de7d5ace16d9633801dab",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "cf533222c4b14c498687f9f545c6ec475663ce99eb6d381c047f58471eacaad7",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-lock-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-lock-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-lock-core/2.1.3/nebula-lock-core-2.1.3.pom",
+          "bytes": 1567,
+          "sha256": "c091a85084ac8468dbeba8b34cee5e54f63c8f898437ff5f37fd003b19188f33",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-lock-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-lock-core/2.1.3/nebula-lock-core-2.1.3.jar",
+          "bytes": 13267,
+          "sha256": "f4dcd44ecad862d72dc31f766451679e555d570f0f58744af5ccc340eb0b8660",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "dd61cae554d3f5442690b9b4cf93d6e8ea210ff30ae9ea5e102ea574559026e1",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-lock-redis",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-lock-redis-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-lock-redis/2.1.3/nebula-lock-redis-2.1.3.pom",
+          "bytes": 2331,
+          "sha256": "84c7101ebf2dd42593e437f7880136eaee341e291b0d807442e67c0d8e07a342",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-lock-redis-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-lock-redis/2.1.3/nebula-lock-redis-2.1.3.jar",
+          "bytes": 22764,
+          "sha256": "16593a1cf7eb5136152d7cba3808d217c1609cca8db6632392aff2539b73f0f1",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "c9b253b5f335672fb07d1615cbf959aef94971991500030e9f1972f11c08e6a9",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-gateway-core",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-gateway-core-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-gateway-core/2.1.3/nebula-gateway-core-2.1.3.pom",
+          "bytes": 3573,
+          "sha256": "9a1d6322ef45e60376102a5d1c8251c4b394edfec35dfcc98a289443f04d92b6",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-gateway-core-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-gateway-core/2.1.3/nebula-gateway-core-2.1.3.jar",
+          "bytes": 41502,
+          "sha256": "1c19ad0fffdf10b918aa05a968f8d3ef946b366b8b013faf63cdc493fba440ed",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "87a4092e8bbc7ef08460750802a182598ab4fba956fb2610d8e93b90f5e68b23",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-web",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-web-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-web/2.1.3/nebula-web-2.1.3.pom",
+          "bytes": 2421,
+          "sha256": "ae98badf09b880ec340ed27e380670b41602e79a7ada9c961c2d713749e45da9",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-web-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-web/2.1.3/nebula-web-2.1.3.jar",
+          "bytes": 132506,
+          "sha256": "2ab3fc4bde7ab93403f3dca1c4febabc9b82d7b942966857be9afb3451a95423",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "2638be67a57c50814affc82ee7b8c3341a6063d7ab191dbc6864ea491f28f0d5",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-task",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-task-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-task/2.1.3/nebula-task-2.1.3.pom",
+          "bytes": 1877,
+          "sha256": "a2d049416d59820f0a85fdb3c9f03c68834b1a779a9bb9d83e81c605f23705fe",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-task-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-task/2.1.3/nebula-task-2.1.3.jar",
+          "bytes": 49279,
+          "sha256": "66f51a9f3ae53cbece253c7b547d91453d8dbd8cd440696aa07766695421b338",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "5ff9c32edef238ac4764f6a6e4c2b0181ebf628143ce90ff96de794d9bcf9bc9",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-integration-payment",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-integration-payment-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-integration-payment/2.1.3/nebula-integration-payment-2.1.3.pom",
+          "bytes": 3090,
+          "sha256": "d3ff69c29e42cfb730df99f732507c1ee1fecc628672587932930d164d428120",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-integration-payment-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-integration-payment/2.1.3/nebula-integration-payment-2.1.3.jar",
+          "bytes": 81130,
+          "sha256": "970c953a0f44034d3720915e279d254dc2bb8a034e1896bc3a398c887b40a738",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "1a2d005dd634044fce8e23391796c635709a09779d4213e14cba33b452391c2f"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-integration-notification",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-integration-notification-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-integration-notification/2.1.3/nebula-integration-notification-2.1.3.pom",
+          "bytes": 1491,
+          "sha256": "2174ebc519b7960efc9e6dbb43297018a468914774f79a9f6b119592563cbca3",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-integration-notification-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-integration-notification/2.1.3/nebula-integration-notification-2.1.3.jar",
+          "bytes": 5829,
+          "sha256": "28c2506e6c88e50f99e3dc803dbf8a9433717042fdd3aa3e3402565f1fd7c9bb",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "4862ec15a0c8b4bb71435272c62904909f239b1db3a38c84daa7069a9059896a"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-minimal",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-minimal-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-minimal/2.1.3/nebula-starter-minimal-2.1.3.pom",
+          "bytes": 1706,
+          "sha256": "7f964b0459bcbb3bab3cfbb1071de82a53800a9bc359dbdbda00d7bf700099c0",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-minimal-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-minimal/2.1.3/nebula-starter-minimal-2.1.3.jar",
+          "bytes": 1863,
+          "sha256": "212bc4be4f6d76bffa1bf3ee9262871d097b2f5592a6d21b2d4702fe6f8946cb",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "299301361f0a12ad50f3afae4eb048313f38bcc907a0a351de6f6c5ff5b2b477",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-web",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-web-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-web/2.1.3/nebula-starter-web-2.1.3.pom",
+          "bytes": 1909,
+          "sha256": "c0cf0f2276b79726efe2a45144c583d10bbc854965250a99d9100d83a4483c10",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-web-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-web/2.1.3/nebula-starter-web-2.1.3.jar",
+          "bytes": 2037,
+          "sha256": "9d03524e33a59c13ab3ae45cdd10f51d4011b7911cf873448822c9c2e9ce4ccf",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "f0b5426d689e9d42c72db5581420c9af5c1a37fa7e6943da17a6b573f460785c",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-service",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-service-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-service/2.1.3/nebula-starter-service-2.1.3.pom",
+          "bytes": 2831,
+          "sha256": "829532036f7672aa4606f9396f02699eee739bf6a9d6b6e3ce87ed4927e670be",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-service-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-service/2.1.3/nebula-starter-service-2.1.3.jar",
+          "bytes": 2105,
+          "sha256": "1e8d5c174331ff832dc9305530f78493f2ce224199df0dabd6b8f9e3c34ab833",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "7de4ba816811eabbdc9751f9317ee49456ddc89324527b95408c6c34da939425",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-gateway",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-gateway-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-gateway/2.1.3/nebula-starter-gateway-2.1.3.pom",
+          "bytes": 2414,
+          "sha256": "a29f67af675b4d89fb3cae334890a234f8b9ea5642219a305bab516e642f1aa8",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-gateway-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-gateway/2.1.3/nebula-starter-gateway-2.1.3.jar",
+          "bytes": 2300,
+          "sha256": "205c3ae5609d2723b4d6ca8a8348a1db6ff0d79656ef4fd784a68401686e8d02",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "7e645dbb5b53c6b371dfd1896cad34b3fbc79b4dd08c5235d6f772eeb127e0cc"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-ai",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-ai-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-ai/2.1.3/nebula-starter-ai-2.1.3.pom",
+          "bytes": 1923,
+          "sha256": "320b0aa98823f0562425b0f21e904fdfea0bc761973fe2664660ca07eddf3e21",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-ai-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-ai/2.1.3/nebula-starter-ai-2.1.3.jar",
+          "bytes": 2023,
+          "sha256": "60c61355935776f51a5823e74e02cb6690d183b31825be34c735c8077f6f2319",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "876a457da96ae9af847bdeb1010374607a759b94f84f26b0afe4d55b091a9dbc",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-mcp",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-mcp-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-mcp/2.1.3/nebula-starter-mcp-2.1.3.pom",
+          "bytes": 1866,
+          "sha256": "11267fb2019c96597bf2fc83b52476a5d3a479a2bc9aed7e8350ae78d6212158",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-mcp-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-mcp/2.1.3/nebula-starter-mcp-2.1.3.jar",
+          "bytes": 2095,
+          "sha256": "cee1abd2e690acd33457d7bd590df444d5aba469c10d48b34930c1ea0491e368",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "68a28d65d662b2c2f8b30d70db7ea45bed8fce43032ba470bde9249555d004e2"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-all",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-all-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-all/2.1.3/nebula-starter-all-2.1.3.pom",
+          "bytes": 5711,
+          "sha256": "f19347410c66a597496494f9647a0a2a00faab66c0d49fbb34c17ae8cd51c740",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-all-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-all/2.1.3/nebula-starter-all-2.1.3.jar",
+          "bytes": 2319,
+          "sha256": "0e5952532284232c0bef84f06b0bbe84f802938347bef195c027bebefa20adab",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "232fcd045e1c3586f6672e86510ebd3c2ca33c294ce8dace46a60c084e91fa9b"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-api",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-api-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-api/2.1.3/nebula-starter-api-2.1.3.pom",
+          "bytes": 1626,
+          "sha256": "ed962e18fba4726d499ce1669954292346799b66b4ddf2bce3f0125ef22bd5ac",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-api-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-api/2.1.3/nebula-starter-api-2.1.3.jar",
+          "bytes": 1876,
+          "sha256": "7a57b07e7bb6c0b917ff357110d36b83e05fcf5099b562e142da2bc2eca01cb2",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "79023697d88743964830fc91806d8ed0995ea40581d592641ba2249c8cb044a7",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-starter-task",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-starter-task-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-task/2.1.3/nebula-starter-task-2.1.3.pom",
+          "bytes": 1947,
+          "sha256": "0cad439d6d57f04b5b4f60d2a9df95b7d2cca1820b92eccb9263235d10d44fc9",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-starter-task-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-starter-task/2.1.3/nebula-starter-task-2.1.3.jar",
+          "bytes": 2006,
+          "sha256": "49b71e1cd0a742b20de92c7978ddbf3039110c11e7abc04f6539aa1b8e8fc86e",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "bf3b0b8fa23f0adbcb13a2bbe0924fc556027407c05335bb0e557301aa51febb"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects",
+      "artifact": "nebula-autoconfigure",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-autoconfigure-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-autoconfigure/2.1.3/nebula-autoconfigure-2.1.3.pom",
+          "bytes": 11008,
+          "sha256": "0b38cf82160fb965dc378122d8ccf7ac4567d108f997beab8b2485057f83e2dc",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-autoconfigure-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/nebula-autoconfigure/2.1.3/nebula-autoconfigure-2.1.3.jar",
+          "bytes": 183282,
+          "sha256": "2f9c507cf34d6c6978a69ab5d3bce17efc7eb112b0151c58c1070876f5873168",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "642fc2260b2506523b1c3bd5c59500d88fb15abe2876f111c8c95fbf9c4e5628",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "starter-web-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "starter-web-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-web-example/2.1.3/starter-web-example-2.1.3.pom",
+          "bytes": 1092,
+          "sha256": "3f2e55b55d273f0482d3208d2f026d73d657307e0c613d60e9c14526874ef456",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "starter-web-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-web-example/2.1.3/starter-web-example-2.1.3.jar",
+          "bytes": 3912,
+          "sha256": "7003d252a905b41437ff44b72765fd7be3201f813690353f668ba530a9636d03",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "9601796e640ad1ef450f44215948f908d3ab735b2f9c26ad84e19ec7ed44d825"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "starter-service-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "starter-service-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-service-example/2.1.3/starter-service-example-2.1.3.pom",
+          "bytes": 1112,
+          "sha256": "383f9213a3574b28a952b57d0b56737a754fdd5c194ebff64609fcf7571e9503",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "starter-service-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-service-example/2.1.3/starter-service-example-2.1.3.jar",
+          "bytes": 9378,
+          "sha256": "dee543df5b48c8d53c616286ae4f48528efb61bf07e5487d3129ce92d75e7e22",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "b1f501a9162bdd0e11ff169df7a01bfbbdb0c59dca1fe61322354744e61f778e"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "starter-ai-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "starter-ai-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-ai-example/2.1.3/starter-ai-example-2.1.3.pom",
+          "bytes": 1227,
+          "sha256": "91a8de482b16a492a75d1eea25aaa09f90d6f68c046fe3da0e57f26aa703e218",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "starter-ai-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-ai-example/2.1.3/starter-ai-example-2.1.3.jar",
+          "bytes": 9743,
+          "sha256": "37fb08f82a4dd5ca555151143b235c7ce7fb88329c91e27d37af8a62037ef806",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "a566bc1ade4aae67eea829e3b340737a1636089cea2da28811803951f613f40c"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "starter-minimal-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "starter-minimal-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-minimal-example/2.1.3/starter-minimal-example-2.1.3.pom",
+          "bytes": 1112,
+          "sha256": "44638b89960dd1ac715c432e250aaf036472e6b4897c0b85ae761559f0b34bf1",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "starter-minimal-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-minimal-example/2.1.3/starter-minimal-example-2.1.3.jar",
+          "bytes": 3093,
+          "sha256": "f2fa2461d8d41bb7208be9af07fa507c869f17818c3afa5cc6439dd62416c899",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "6411f455683c78b855d84567de3e572c50e94e79f7038847a194ebf82eb60b70"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "starter-all-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "starter-all-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-all-example/2.1.3/starter-all-example-2.1.3.pom",
+          "bytes": 1099,
+          "sha256": "152e9cdbb458403b0baac4165048edb1b49573afe84ecac6abd43a212add15da",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "starter-all-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-all-example/2.1.3/starter-all-example-2.1.3.jar",
+          "bytes": 3990,
+          "sha256": "9e0c120a7b65c77e66eac7d6d27a40cd810cef2d56b00c663f0456346933f8e4",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "1ca2906488525d24cd9c667b7f029250a316126ee625bd27475268579e121887"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "starter-api-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "starter-api-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-api-example/2.1.3/starter-api-example-2.1.3.pom",
+          "bytes": 1089,
+          "sha256": "beb079ab71eabed3fae712f3d32bdce44f273ba3be7f1cb129de90bf00f28be8",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "starter-api-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/starter-api-example/2.1.3/starter-api-example-2.1.3.jar",
+          "bytes": 2616,
+          "sha256": "24d96a3b412fa30bfb513d902a9f2ee210379d1fbd441bd52f3d9a1c448122d2",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "4f43d4d3dab90323b96c2e3cd63a89dfeee4152f0204780a908083b015646d5e"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "gateway-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "gateway-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/gateway-example/2.1.3/gateway-example-2.1.3.pom",
+          "bytes": 3093,
+          "sha256": "d3c0944c76b5911f3b96cfc9a197a1acb66946f87a0ff53fdf598027b0079fbd",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "gateway-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/gateway-example/2.1.3/gateway-example-2.1.3.jar",
+          "bytes": 9320,
+          "sha256": "59674bdceabf1cb83ee81bf0bc273d7764aed5205db87f67ebfac0d3c747fabf",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "d011799437819434c82737b6fde6e54080124266e7ce7ff11a61e4dd1d873162"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "rpc-async-example-parent",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "rpc-async-example-parent-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-example-parent/2.1.3/rpc-async-example-parent-2.1.3.pom",
+          "bytes": 1022,
+          "sha256": "4f17dda96ba8736e49d3157a4eba3644ce598a63c28c2c2e233bf190700510cf",
+          "repositorySha1Verified": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "rpc-async-api",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "rpc-async-api-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-api/2.1.3/rpc-async-api-2.1.3.pom",
+          "bytes": 1396,
+          "sha256": "a20b274fa5213d17573faaa395629977a3b72692ff2c33419f3e50c63a896901",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "rpc-async-api-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-api/2.1.3/rpc-async-api-2.1.3.jar",
+          "bytes": 12424,
+          "sha256": "d9aaba7f33bb0b53c531ccb24d5fa5c89d4d00f9a3787ea302a5cb9c844de06a",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "be9c1b2f20bd0351da519068f006ba4166009d41c5222cdee004fb781a25c374"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "rpc-async-service",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "rpc-async-service-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-service/2.1.3/rpc-async-service-2.1.3.pom",
+          "bytes": 2465,
+          "sha256": "9c5b7c018ed4ed2483686e1595f1174402bf7426187d63eaec9ac96306d21d02",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "rpc-async-service-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-service/2.1.3/rpc-async-service-2.1.3.jar",
+          "bytes": 10348,
+          "sha256": "a4efef3db4070ad962838a4b9ebbbe97ad9610a205c4c5539ba91bd949476ef4",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "690fbdef3600777ea6ddd2d41af97343b8d1e237371b7d7d54898c94f040026e"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "rpc-async-client",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "rpc-async-client-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-client/2.1.3/rpc-async-client-2.1.3.pom",
+          "bytes": 2628,
+          "sha256": "32c31a3ec5a0465165a80c0635e694484f814e3432e4a753d99f5583f19e9489",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "rpc-async-client-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rpc-async-client/2.1.3/rpc-async-client-2.1.3.jar",
+          "bytes": 22228,
+          "sha256": "8f1e546ab7c219ef3179909f9be9999a8efe5248b2d0633522a956616abfb73b",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "9493e35ecb4acff8e54786c123f5e028663415f9b9c4fff75e906f546c9aeff2"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "microservice-example-parent",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "microservice-example-parent-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/microservice-example-parent/2.1.3/microservice-example-parent-2.1.3.pom",
+          "bytes": 1125,
+          "sha256": "a8f5e97f12e1a73a5e6b90ac819de649cc8fea48f89da5246f2c436d83ae263a",
+          "repositorySha1Verified": true
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "nebula-example-user-api",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-example-user-api-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-user-api/2.1.3/nebula-example-user-api-2.1.3.pom",
+          "bytes": 1245,
+          "sha256": "52c9c09c4cbae2388c19509bb724583eef431a414311cd40cec36d3db7b76c53",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-example-user-api-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-user-api/2.1.3/nebula-example-user-api-2.1.3.jar",
+          "bytes": 29981,
+          "sha256": "b4c2d88996b01c5b02c3b2cf6458fd0a7a317ccd3beeeecbf0bf7fc02785a087",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "ffc0fe5d8f51ddf2198134c6fd07c8f1dae6e56a70c6fc9bb69ef87f698b1d9c"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "nebula-example-order-api",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-example-order-api-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-order-api/2.1.3/nebula-example-order-api-2.1.3.pom",
+          "bytes": 1248,
+          "sha256": "02c5ce654c35fc7706173118a15f12bea851bf07459c8686a352aa294a5b75f1",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-example-order-api-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-order-api/2.1.3/nebula-example-order-api-2.1.3.jar",
+          "bytes": 16744,
+          "sha256": "14c4a9da82d3cb7f97d90a3be79908116c2e530c8d47cf4412dcc3551ece0eb7",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "caf190c773f71fd6adaf62b5a9be22fcff3e21467eb52fa3d1e02ccea8dcc33f"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "nebula-example-user-service",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-example-user-service-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-user-service/2.1.3/nebula-example-user-service-2.1.3.pom",
+          "bytes": 1633,
+          "sha256": "0e38176b14f164a56628edbd29b97e25863a30b45d4eb1c641c43472bae50d5a",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-example-user-service-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-user-service/2.1.3/nebula-example-user-service-2.1.3.jar",
+          "bytes": 14787,
+          "sha256": "da9bca5201f3de9664851eeacffefbc8337f78c1fc6cf344f26d4e64d122ce98",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "63c2467e315de89a4e01fdd66299c78c3f4d36a7115aefa3a74bdf4020c4592c"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "nebula-example-order-service",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "nebula-example-order-service-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-order-service/2.1.3/nebula-example-order-service-2.1.3.pom",
+          "bytes": 1843,
+          "sha256": "4324034183f16bb2b37d5d1b05b310964d778fecf7c7c9e34ffe305d014521ab",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "nebula-example-order-service-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/nebula-example-order-service/2.1.3/nebula-example-order-service-2.1.3.jar",
+          "bytes": 10818,
+          "sha256": "c119a91208eb4d89d2e07fde6b52b61acc7648584c6f625ba142acff7afb073d",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "0e58ad8f297dbaaf42118688728ec3e21f4e063e563927b038e67b9c6811a0fc"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "fullstack-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "fullstack-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/fullstack-example/2.1.3/fullstack-example-2.1.3.pom",
+          "bytes": 2141,
+          "sha256": "3012d9e0ee35fdc646b96cafcbcb67564f48cbb91fcb90294223cceee4bfbb89",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "fullstack-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/fullstack-example/2.1.3/fullstack-example-2.1.3.jar",
+          "bytes": 492863,
+          "sha256": "ac8d4a455277274e1cddb65d5c7ab4a11c94137304ef7ab6a2bab3d53ac06eea",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "6803e9ab0b6d62748bfa7047f2e6534e1e38e2ef5afaf750c10ea59e87ca3229"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "oauth-example-backend",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "oauth-example-backend-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/oauth-example-backend/2.1.3/oauth-example-backend-2.1.3.pom",
+          "bytes": 1593,
+          "sha256": "319c01d897faf30d88e3506d0444aefd1fcc4baf3a00b74ab93896c1b3d0d3e7",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "oauth-example-backend-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/oauth-example-backend/2.1.3/oauth-example-backend-2.1.3.jar",
+          "bytes": 51545,
+          "sha256": "1ddc46c935b3bd44ad85cfc7ec318abb824e58db30cd96a435c8e3ed6e20ff82",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "ff0c419e7d31d8cf2cb37ad0b2eb43160997c8e41a8c6b296776a4a14c0ca793"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "crawler-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "crawler-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/crawler-example/2.1.3/crawler-example-2.1.3.pom",
+          "bytes": 1775,
+          "sha256": "dc5b55ce95fe18eb178c593dbe53dcceee2aa95c5a36d89f381f6a3443a26e66",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "crawler-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/crawler-example/2.1.3/crawler-example-2.1.3.jar",
+          "bytes": 16818,
+          "sha256": "82ab75eec4c9a8086933118329aa50c1c92497834f0f463d2b324ff51c4eb145",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "3005585540de016be95fcc86fecc6c979a63ec70f4e6f556b1ddb086c89c459d"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "websocket-example-backend",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "websocket-example-backend-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/websocket-example-backend/2.1.3/websocket-example-backend-2.1.3.pom",
+          "bytes": 1629,
+          "sha256": "ff2ba014f3b1f8229187d23f05ffc27a839805aa48bc22eafce0298895b86378",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "websocket-example-backend-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/websocket-example-backend/2.1.3/websocket-example-backend-2.1.3.jar",
+          "bytes": 12395,
+          "sha256": "b657c69778372fcf5cb5e3db8628ee1bd847c3a088767c3eb6807cdf7f2b2d31",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "5d4e7e19e4ae0641aa39a57134813ab9f51f06a0644a4d808fbe56f3a64ec1da"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "rag-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "rag-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rag-example/2.1.3/rag-example-2.1.3.pom",
+          "bytes": 1540,
+          "sha256": "23fa71a1f32a2dd98163d4eb3d3fba76e238c7bfdb26e4215f98cada2cbc6575",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "rag-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/rag-example/2.1.3/rag-example-2.1.3.jar",
+          "bytes": 32773,
+          "sha256": "011edaad720f3cc9265fe354b666aa738a6929ef520efa813e3810fcb2b3cf3c",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "0ee1642b0a4a5b1dff76415280de0a4bcb0b0bc6a3f5f4d097125c5aaa22f696"
+        }
+      ]
+    },
+    {
+      "group": "com.nebula-projects.examples",
+      "artifact": "agent-example",
+      "version": "2.1.3",
+      "files": [
+        {
+          "file": "agent-example-2.1.3.pom",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/agent-example/2.1.3/agent-example-2.1.3.pom",
+          "bytes": 1745,
+          "sha256": "0849f387c5d7ee3517fbcd25df03737c31ea15f19e6a173ea3cbfcd509ef29d4",
+          "repositorySha1Verified": true
+        },
+        {
+          "file": "agent-example-2.1.3.jar",
+          "url": "https://nexus.vocoor.com/repository/maven-releases/com/nebula-projects/examples/agent-example/2.1.3/agent-example-2.1.3.jar",
+          "bytes": 33830,
+          "sha256": "ef69e4fd564b0849378f87e8cc939367feef10c227a2ba1ae662dea8aad1f04e",
+          "repositorySha1Verified": true,
+          "logicalJarSha256": "a816d24ecbd8e0debcaf74bc26326a49d5f7943010e156d7baa7b861280a0b46",
+          "matchesLocalJarEntries": true
+        }
+      ]
+    }
+  ]
+}

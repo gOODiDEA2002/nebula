@@ -218,8 +218,8 @@ mvn spring-boot:run -Dlogging.level.io.nebula=DEBUG
 ## 部署与发布
 
 ### 版本管理
-- 当前开发版本：`2.1.3-SNAPSHOT`
-- 最近一个正式发行版：`2.1.2`（不可变坐标，发布在 Nexus `maven-releases`；相对 2.1.1 只多 `AgentRunSession` 终止路径的日志，SIA llm 服务消费它，其余五个服务仍在 `2.1.1`）
+- 当前开发版本：`2.1.4-SNAPSHOT`
+- 最近一个正式发行版：`2.1.3`（不可变坐标，已发布在 Nexus `maven-releases`；包含 Agent 历史折叠、协议描述投影、模型输出上限和取消竞争修复，详见 `docs/verification/agent-runtime/2026-09-12-release-2.1.3.md`。SIA 的依赖升级与生产部署分别验收）
 - 版本号只在根 `pom.xml` 的 `<revision>` 一处维护
 - `main` 上带 `-SNAPSHOT` 的版本发到 `maven-snapshots`，不带的发到 `maven-releases`；
   `maven-releases` 禁止重复发布，因此正式版发布后必须立即把 `<revision>` 抬到下一个开发版
