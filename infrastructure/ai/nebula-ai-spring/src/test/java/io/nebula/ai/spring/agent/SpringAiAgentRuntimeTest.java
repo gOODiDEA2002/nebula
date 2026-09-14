@@ -64,10 +64,8 @@ class SpringAiAgentRuntimeTest {
     static final class Fixture implements AutoCloseable {
         final Store store = new Store();
         final AtomicLong now = new AtomicLong();
-        final ExecutionBudget budget = new ExecutionBudget(new ExecutionBudget.Limits(8, 64, 128, 100000, 10000),
-                new ExecutionBudget.Deadlines(60000, 90000, 120000, 1), now::get);
-        final AgentExecutionContext context = new AgentExecutionContext(new ToolCatalogSnapshot.Identity("run", "app", "service", "user", "scope",
-                Set.of("read"), Set.of(ToolCatalogSnapshot.DataClass.PUBLIC)), budget, new CancellationSignal(), Clock.systemUTC(), "trace");
+        final ExecutionBudget budget;
+        final AgentExecutionContext context;
         final SourceExecutionPool models = new SourceExecutionPool(1, 2);
         final SourceExecutionPool sources = new SourceExecutionPool(2, 4);
         final List<AgentEvent> events = new CopyOnWriteArrayList<>();
@@ -92,6 +90,13 @@ class SpringAiAgentRuntimeTest {
         Runnable beforeGateway = () -> { };
         /** 仅进程中断测试使用：改用跨进程共享的文件存储与账本，并放大模型超时避免在被杀前先超时收尾。 */
         AgentRunStore storeOverride; AgentAttemptLedger ledgerOverride; Duration modelTimeout = Duration.ofSeconds(2);
+        Fixture() { this(8); }
+        Fixture(int modelLimit) {
+            budget = new ExecutionBudget(new ExecutionBudget.Limits(modelLimit, 64, 128, 100000, 10000),
+                    new ExecutionBudget.Deadlines(60000, 90000, 120000, 1), now::get);
+            context = new AgentExecutionContext(new ToolCatalogSnapshot.Identity("run", "app", "service", "user", "scope",
+                    Set.of("read"), Set.of(ToolCatalogSnapshot.DataClass.PUBLIC)), budget, new CancellationSignal(), Clock.systemUTC(), "trace");
+        }
         AgentTaskPolicy policy = new AgentTaskPolicy() {
             @Override public TaskAssessment assess(AgentRunView run) {
                 String action = forcedAssessment != null ? forcedAssessment : Boolean.TRUE.equals(run.state().get("verified")) ? "FINALIZE" : "CONTINUE";
@@ -315,11 +320,17 @@ class SpringAiAgentRuntimeTest {
         }
     }
 
-    @Test void finalizeToolRequestsCannotDispatchSources() {
+    @Test void synthesizedFinalizeToolRequestUsesRepairWithoutDispatchingSources() {
         try (var f = new Fixture()) {
-            f.initialVerified = true; f.responses.add(tool("call", "lookup_wire", "{}"));
-            assertThat(f.execute().snapshot().reasonCode()).isEqualTo("POLICY_VIOLATION");
-            assertThat(f.toolCalls).isZero(); assertThat(f.modelCalls).isEqualTo(1);
+            f.initialVerified = true;
+            f.responses.add(tool("call", "lookup_wire", "{\"secret\":\"private-finalize-argument\"}"));
+            f.responses.add(draft("accept"));
+            assertThat(f.execute().snapshot().status()).isEqualTo("COMPLETED");
+            assertThat(f.prompts.getLast().getMessages().toString()).doesNotContain("private-finalize-argument", "lookup_wire");
+            assertThat(f.toolCalls).isZero(); assertThat(f.modelCalls).isEqualTo(2);
+            assertThat(f.store.commits).extracting(AgentRunSnapshot::reasonCode)
+                    .containsExactly("PROPOSAL_REJECTED", null);
+            assertThat(f.prompts.getLast().getTools()).isEmpty();
         }
     }
 

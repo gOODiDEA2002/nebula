@@ -44,6 +44,8 @@ final class AgentRunSession {
     private TaskAssessment assessment;
     private int repairs;
     private boolean again;
+    private boolean rejectedFinalizationToolCall;
+    private String lastHintedPhase;
     private List<String> rejectionReasons = List.of();
 
     AgentRunSession(AgentTaskBinding binding, AgentExecutionContext context, AgentRunStore store,
@@ -69,6 +71,7 @@ final class AgentRunSession {
         ProtocolCodec.write(assessment);
         assessment.requireAuthority(new HashSet<>(catalog.descriptors().stream().map(ToolCatalogSnapshot.Descriptor::toolId).toList()));
         phase = assessment.phase();
+        hintPhase(phase);
         if (assessment.decision().equals("CLARIFY")) {
             SpringAiAgentRuntime.validateBusinessArtifact(binding, assessment.clarification());
             commit("CLARIFIED", null, merge(artifacts, List.of(assessment.clarification())));
@@ -110,8 +113,16 @@ final class AgentRunSession {
             throw new IllegalArgumentException("INVALID_MODEL_RESPONSE");
         }
         again = false;
+        rejectedFinalizationToolCall = false;
         if (response.hasToolCalls()) {
-            if (assessment.decision().equals("FINALIZE")) throw new IllegalStateException("POLICY_VIOLATION");
+            if (assessment.decision().equals("FINALIZE")) {
+                rejectedFinalizationToolCall = true;
+                log.warn("agent run {} response rejected, failureSite={}, reason={}, phase={}, decision={}, models={}, tools={}, remote={}",
+                        context.identity().runId(), FailureSite.FINALIZE_TOOL_CALL, "FINALIZE_TOOL_CALL", phase, assessment.decision(),
+                        context.budget().snapshot().models(), context.budget().snapshot().tools(), context.budget().snapshot().remote());
+                reject(List.of("FINALIZE_TOOL_CALL"));
+                return;
+            }
             var calls = response.getResult().getOutput().getToolCalls();
             if (calls.size() > 128 || calls.stream().map(AssistantMessage.ToolCall::id).distinct().count() != calls.size()) {
                 throw new IllegalArgumentException("INVALID_MODEL_RESPONSE");
@@ -144,10 +155,15 @@ final class AgentRunSession {
         if (!again || SpringAiAgentRuntime.terminal(confirmed())) throw new IllegalStateException("TOOL_LOOP_STATE");
         var output = response.getResult().getOutput();
         var round = new ArrayList<Message>(); round.add(output);
-        if (!response.hasToolCalls()) {
+        if (!response.hasToolCalls() || rejectedFinalizationToolCall) {
             var repair = new UserMessage("The proposal was rejected. Return a corrected proposal using only accepted evidence. Reason codes: "
                     + String.join(",", rejectionReasons));
-            history.repair(output, repair, rejectionReasons); round.add(repair);
+            if (rejectedFinalizationToolCall) {
+                history.repairFinalizationToolCall(repair, rejectionReasons);
+                round.clear();
+            } else history.repair(output, repair, rejectionReasons);
+            round.add(repair);
+            rejectedFinalizationToolCall = false;
         } else {
             executeTools(output, round);
         }
@@ -168,7 +184,9 @@ final class AgentRunSession {
             for (var ignored : invocations) context.budget().proposal().close();
             throw capacity;
         }
+        events.hint("TOOL_BATCH_STARTED");
         var results = executor.executeBatch(view(), invocations, Set.copyOf(assessment.allowedToolIds()), context, binding.parallelTools());
+        events.hint("TOOL_BATCH_RETURNED");
         var replies = new ArrayList<ToolResponseMessage.ToolResponse>();
         // 一批调用可能已经全部发生；策略拒绝其中一项不能丢掉后续调用的收据。
         var receipts = new ArrayList<Artifact>();
@@ -179,16 +197,20 @@ final class AgentRunSession {
         var withReceipts = merge(artifacts, receipts);
         SnapshotCapacity.requireClosable(capture(confirmed().revision(), "RUNNING", state, withReceipts, entities, null), context);
         artifacts = withReceipts;
+        boolean accepted = true;
         for (int index = 0; index < results.size(); index++) {
             var result = results.get(index);
             // 实际失败收据先保留；取消/总截止之后不再把返回值接受为业务事实。
             if (!context.cancellation().isCancelled() && context.budget().remainingMillis(ExecutionBudget.Purpose.EXECUTION) > 0) accept(result);
+            else accepted = false;
             var call = output.getToolCalls().get(index);
             replies.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
                     ProtocolCodec.modelReply(result, RuntimeArtifacts.limits(result.toolId(), binding.tools()))));
         }
         var message = ToolResponseMessage.builder().responses(replies).build();
         history.tools(output, message, results); round.add(message);
+        if (accepted && !context.cancellation().isCancelled()
+                && context.budget().remainingMillis(ExecutionBudget.Purpose.EXECUTION) > 0) events.hint("TOOL_BATCH_ACCEPTED");
         commit("RUNNING", null);
         if (context.cancellation().isCancelled()) { finish(StopReason.CANCELLED); throw new Finished(); }
     }
@@ -218,9 +240,34 @@ final class AgentRunSession {
         }
         StopReason reason = reason(failure);
         // 只记录受控原因和异常类别；供应商异常正文可能包含提示、响应或凭据。
-        log.error("agent run {} stopped, reason={}, failureType={}", context.identity().runId(), reason, failure.getClass().getSimpleName());
+        logFailureSite(classifyFailureSite(failure), reason.name(), failure.getClass().getSimpleName());
         finish(reason);
     }
+
+    private void hintPhase(String current) {
+        if (Objects.equals(lastHintedPhase, current) || current == null || !current.matches("[A-Z_]{1,64}")) return;
+        events.hint("PHASE_" + current);
+        lastHintedPhase = current;
+    }
+
+    private FailureSite classifyFailureSite(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if ("TOOL_AUTHORITY".equals(cause.getMessage()) || "INVALID_PHASE_AUTHORITY".equals(cause.getMessage())
+                    || "INVALID_PHASE_OR_AUTHORITY".equals(cause.getMessage())) {
+                return FailureSite.INVALID_PHASE_AUTHORITY;
+            }
+        }
+        return FailureSite.UNCLASSIFIED;
+    }
+
+    private void logFailureSite(FailureSite site, String reason, String failureType) {
+        var counters = context.budget().snapshot();
+        log.error("agent run {} stopped, reason={}, failureSite={}, phase={}, decision={}, models={}, tools={}, remote={}, failureType={}",
+                context.identity().runId(), reason, site, phase, assessment == null ? null : assessment.decision(),
+                counters.models(), counters.tools(), counters.remote(), failureType);
+    }
+
+    private enum FailureSite { FINALIZE_TOOL_CALL, INVALID_PHASE_AUTHORITY, UNCLASSIFIED }
 
     private StopReason reason(Throwable failure) {
         if (context.cancellation().isCancelled() || Thread.currentThread().isInterrupted()) return StopReason.CANCELLED;

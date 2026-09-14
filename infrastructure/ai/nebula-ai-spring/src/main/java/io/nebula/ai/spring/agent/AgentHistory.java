@@ -35,6 +35,14 @@ final class AgentHistory {
                 new UserMessage("Proposal rejected. Reason codes: " + String.join(",", reasons)))));
     }
 
+    void repairFinalizationToolCall(UserMessage repair, List<String> reasons) {
+        if (reasons.isEmpty()) throw new IllegalArgumentException("INCOMPLETE_HISTORY_ROUND");
+        // FINALIZE 阶段不保留或回放非法工具参数，也不伪造工具响应。
+        var sanitized = AssistantMessage.builder().content("The finalization response was rejected.").build();
+        rounds.add(new Round(List.of(sanitized, repair), List.of(sanitized,
+                new UserMessage("Proposal rejected. Reason codes: " + String.join(",", reasons)))));
+    }
+
     List<Message> project(int retainedRounds) {
         if (retainedRounds < 0) throw new IllegalArgumentException("INVALID_HISTORY_WINDOW");
         int retainedFrom = retainedRounds == 0 ? 0 : Math.max(0, rounds.size() - retainedRounds);

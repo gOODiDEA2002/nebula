@@ -14,6 +14,43 @@ import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
 
 class AgentFailureLoggingTest {
+    @Test void finalizeToolCallUsesControlledFailureSiteWithoutLoggingArguments() {
+        try (var logs = new CapturedLogs(); var f = new SpringAiAgentRuntimeTest.Fixture()) {
+            f.initialVerified = true;
+            f.responses.add(SpringAiAgentRuntimeTest.tool("call", "lookup_wire", "{\"secret\":\"private-value\"}"));
+            f.responses.add(SpringAiAgentRuntimeTest.draft("accept"));
+
+            assertThat(f.execute().snapshot().status()).isEqualTo("COMPLETED");
+            assertThat(logs.messages()).anyMatch(text -> text.contains("failureSite=FINALIZE_TOOL_CALL")
+                    && text.contains("phase=FINALIZE") && text.contains("decision=FINALIZE"));
+            assertThat(logs.messages()).noneMatch(text -> text.contains("private-value"));
+            assertThat(logs.appender.list).allMatch(event -> event.getThrowableProxy() == null);
+        }
+    }
+
+    @Test void unrelatedFinalizationPolicyFailureIsNotMislabelledAsToolCall() {
+        try (var logs = new CapturedLogs(); var f = new SpringAiAgentRuntimeTest.Fixture()) {
+            var original = f.policy;
+            f.policy = new io.nebula.ai.agent.api.AgentTaskPolicy() {
+                public TaskAssessment assess(AgentRunView run) { return original.assess(run); }
+                public TaskUpdate acceptToolResult(AgentRunView run, io.nebula.ai.agent.tool.AgentToolResult result) {
+                    return original.acceptToolResult(run, result);
+                }
+                public FinalizationResult finalizeResult(AgentRunView run, ValidatedProposal proposal) {
+                    throw new IllegalStateException("POLICY_VIOLATION");
+                }
+                public TerminalDecision finishWithAvailableResult(AgentRunView run, StopReason reason) {
+                    return original.finishWithAvailableResult(run, reason);
+                }
+            };
+            f.initialVerified = true;
+            f.responses.add(SpringAiAgentRuntimeTest.draft("accept"));
+            assertThat(f.execute().snapshot().reasonCode()).isEqualTo("POLICY_VIOLATION");
+            assertThat(logs.messages()).anyMatch(text -> text.contains("failureSite=UNCLASSIFIED"));
+            assertThat(logs.messages()).noneMatch(text -> text.contains("failureSite=FINALIZE_TOOL_CALL"));
+        }
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"model", "tool", "source", "storage"})
     void failureCarriesRunIdWithoutPrivateBodies(String kind) {

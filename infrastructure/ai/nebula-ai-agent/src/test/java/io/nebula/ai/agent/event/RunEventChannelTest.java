@@ -116,6 +116,21 @@ class RunEventChannelTest {
         }
     }
 
+    @Test
+    void progressHintCodesUseTheExistingSchemaAndSequence() throws Exception {
+        List<AgentEvent> sent = Collections.synchronizedList(new ArrayList<>());
+        try (var channel = new RunEventChannel("run", 8, sent::add, (event, outcome) -> { })) {
+            for (String code : List.of("PHASE_VERIFY", "TOOL_BATCH_STARTED", "TOOL_BATCH_RETURNED", "TOOL_BATCH_ACCEPTED")) {
+                channel.hint(code);
+            }
+            channel.awaitIdle(WAIT);
+            assertThat(sent).extracting(AgentEvent::schemaVersion).containsOnly("1.0");
+            assertThat(sent).extracting(AgentEvent::sequence).containsExactly(1L, 2L, 3L, 4L);
+            assertThat(sent).extracting(AgentEvent::code).containsExactly(
+                    "PHASE_VERIFY", "TOOL_BATCH_STARTED", "TOOL_BATCH_RETURNED", "TOOL_BATCH_ACCEPTED");
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"version", "run", "revision", "sequence", "status", "ref", "hint"})
     void malformedEventsAreRejectedBeforePublication(String invalid) {
