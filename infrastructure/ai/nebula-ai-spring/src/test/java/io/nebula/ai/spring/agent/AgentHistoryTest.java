@@ -69,6 +69,18 @@ class AgentHistoryTest {
         assertThat(history.project(0)).isEmpty();
     }
 
+    @Test void finalizationToolCallRepairDropsIllegalCallAndArguments() {
+        var history = new AgentHistory();
+        history.repairFinalizationToolCall(new UserMessage("correct proposal"), List.of("FINALIZE_TOOL_CALL"));
+
+        var projected = history.project(0);
+        assertThat(projected).hasSize(2);
+        assertThat(((AssistantMessage) projected.getFirst()).getToolCalls()).isEmpty();
+        assertThat(projected.getFirst().getText()).isNotBlank();
+        assertThat(projected.getLast().getText()).contains("correct proposal");
+        assertThat(GatewayChatModel.fromSdk(projected).toString()).doesNotContain("arguments", "credential");
+    }
+
     @Test void legalLargeCoverageKeepsTheProtocolEnvelopeLimitWhenFolded() {
         var history = new AgentHistory();
         var subjects = new ArrayList<SubjectCoverage>();

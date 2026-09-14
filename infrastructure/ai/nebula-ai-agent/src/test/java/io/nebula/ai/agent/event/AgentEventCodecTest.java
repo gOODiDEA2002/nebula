@@ -7,6 +7,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.assertj.core.api.Assertions.*;
 
 class AgentEventCodecTest {
+    @ParameterizedTest
+    @ValueSource(strings = {"PHASE_UNDERSTAND", "PHASE_DISCOVER", "PHASE_VERIFY", "PHASE_FINALIZE",
+            "MODEL_TURN", "TOOL_BATCH_STARTED", "TOOL_BATCH_RETURNED", "TOOL_BATCH_ACCEPTED"})
+    void progressCodesRoundTripWithoutChangingTheEventSchema(String code) {
+        var event = new AgentEvent("1.0", "run", 0, 1, AgentEvent.Kind.HINT, null, code, null);
+        assertThat(ProtocolCodec.readEvent(ProtocolCodec.write(event))).isEqualTo(event);
+        assertThat(ProtocolCodec.write(event)).doesNotContain("status", "snapshotRef", "null");
+    }
+
     @Test void hintAndCommittedEventUseTheBundledSchemaAndExactPositions() {
         var hint = new AgentEvent("1.0", "run", 0, 1, AgentEvent.Kind.HINT, null, "START", null);
         var committed = RunEventChannel.committedEvent("run", EventPosition.MAX_REVISION, "COMPLETED");

@@ -39,6 +39,7 @@ class AgentRunCapacityTest {
             assertThat(result.artifacts()).hasSize(128).containsAll(f.initialArtifacts);
             assertThat(f.toolCalls).isZero(); assertThat(f.modelCalls).isEqualTo(1);
             assertThat(result.budget().counters().tools()).isEqualTo(1); assertThat(result.budget().counters().remote()).isZero();
+            assertThat(f.events).noneMatch(e -> e.type() == AgentEvent.Kind.HINT && e.code().startsWith("TOOL_BATCH_"));
         }
     }
 
