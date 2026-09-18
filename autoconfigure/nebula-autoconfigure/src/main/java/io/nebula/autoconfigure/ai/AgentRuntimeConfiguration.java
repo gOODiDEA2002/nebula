@@ -11,6 +11,7 @@ import io.nebula.ai.agent.metrics.MicrometerAgentMetrics;
 import io.nebula.ai.agent.metrics.NoopAgentMetrics;
 import io.nebula.ai.agent.recovery.DefaultAgentRunRecovery;
 import io.nebula.ai.agent.schema.ProtocolCodec;
+import io.nebula.ai.agent.tool.ToolEffectStore;
 import io.nebula.ai.spring.agent.SpringAiAgentRuntime;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ListableBeanFactory;
@@ -116,9 +117,10 @@ class AgentRuntimeConfiguration {
     SpringAiAgentRuntime nebulaAgentRuntime(AgentTaskResolver tasks, AgentRunStore store, AgentEventSink events, AgentModelExecutor models,
             @Qualifier(SOURCE_POOL) SourceExecutionPool sources,
             @Qualifier(DELIVERY_AUDIT) BiConsumer<AgentEvent, RunEventChannel.Delivery> audit, AgentProperties properties,
-            AgentMetrics metrics) {
+            AgentMetrics metrics, ObjectProvider<ToolEffectStore> effectStores) {
+        ToolEffectStore effects = properties.getControlledWrite().isEnabled() ? effectStores.getIfUnique() : null;
         return new SpringAiAgentRuntime(tasks, models, store, sources, events, audit,
-                properties.getEvents().getCapacity(), properties.getEvents().getDrainTimeout(), metrics);
+                properties.getEvents().getCapacity(), properties.getEvents().getDrainTimeout(), metrics, effects);
     }
 
     @Bean
@@ -153,6 +155,7 @@ class AgentRuntimeConfiguration {
             single(beans, AgentRunStore.class); single(beans, AgentRecoveryStore.class);
             single(beans, AgentRecoveryPolicyResolver.class); single(beans, AgentEventSink.class);
             single(beans, AgentAttemptLedger.class); single(beans, AgentMetrics.class);
+            if (properties.getControlledWrite().isEnabled()) single(beans, ToolEffectStore.class);
             if (!(single(beans, AgentRuntime.class) instanceof SpringAiAgentRuntime)) {
                 throw new IllegalStateException("AGENT_RUNTIME_NOT_SUPPORTED");
             }

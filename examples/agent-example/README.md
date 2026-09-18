@@ -1,95 +1,114 @@
-# agent-example：nebula-ai-agent 最小接入示例
+# agent-example：依赖文档维护智能体
 
-一个业务中性的「文档问答」示例：用户问一句话，运行时先调用一次只读的文档查询工具取回证据，
-再由模型基于证据给出答案，最后把答案作为终态制品提交。
+本示例通过 `SpringAiAgentRuntime` 的单一执行循环，让真实模型从冻结版本目录取证、读取接入文档，并在用户明确授权后执行一次受控替换。版本资料和文档均为虚构 fixture；模型只能调用 `search_releases`、`read_document`、`replace_text` 三个工具。
 
-示例的目的不是展示能力上限，而是把 **应用必须自己实现的八个端口** 各写一遍最小实现，
-并用测试证明框架的几条硬约束确实生效。
+`query` 只回答版本，`preview` 给出确定性差异，`apply` 还要求指令明确表达修改意图。写入只允许当前会话工作区中的 `integration-guide.md`，并校验原始 UTF-8 字节 SHA-256、64 KiB 上限、唯一依赖行和 Atlas SDK 1.x stable 证据。模型输出不能扩大写权限，也不能决定最终落盘事实。
 
-## 如何运行
+## 构建
 
-无外部依赖，不连任何模型服务、数据库或向量库，全部在内存里跑：
+以下命令使用任务专用 Maven 仓库，不写共享 `~/.m2`：
 
 ```bash
-export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-mvn -pl examples/agent-example -am test
+export JAVA_HOME=/opt/homebrew/Cellar/openjdk@21/21.0.12.1/libexec/openjdk.jdk/Contents/Home
+export TASK_M2=/Users/andy/DevOps/SourceCode/nebula-projects/.agent-document-maintenance-evidence/maven-repository
+
+mvn -B -o -Dmaven.repo.local="$TASK_M2" \
+  -pl examples/agent-example -am -DskipTests package
+
+export AGENT_EXAMPLE_JAR="$PWD/examples/agent-example/target/agent-example-2.1.5-SNAPSHOT.jar"
 ```
 
-`-am` 是必需的：示例依赖同仓库的 `nebula-ai-agent`、`nebula-ai-spring`、`nebula-autoconfigure`
-等 SNAPSHOT 模块，不先构建它们无法解析依赖。
+Spring Boot 重打包 jar 的入口为：
 
-## 历史策略与兼容
+```bash
+java -jar "$AGENT_EXAMPLE_JAR" <init|run|inspect|reconcile> ...
+```
 
-`DocQaTask` 显式配置 `historyRetainedRounds=0`，沿用完整工具与修复历史。原五参数
-`AgentModelProfile` 构造器仍可调用，默认值也是 0。需要控制多轮输入的应用可在末尾传入正整数 N：
-最近 N 个完整工具轮或修复轮保留原文，旧轮保留调用配对、参数、覆盖与安全原因码，省略结果正文。
-负数在创建档案时拒绝。`inputSchema.description` 提供模型可见的工具职责说明。
+构建后的主类为 `io.nebula.examples.agent.DocumentMaintenanceApplication`；需要展开 classpath 调试时也可直接调用该主类。
 
-启用折叠时，应用的 `AgentPromptFactory` 必须持续提供当前所需的已接受事实和引用；旧制品存在
-不代表模型仍能读取其全文。折叠不改变状态、制品、收据或预算；投影后的完整请求仍需通过上下文校验。
-新增 record component 会改变反射组件列表以及 `equals/hashCode/toString`，旧构造器兼容不覆盖这些用途。
+## 模型配置
 
-## 目录
+`run` 必须显式配置真实模型。缺少任一变量会失败，不会切换到测试假模型。API key 只作为 HTTP `Authorization` 请求头使用，不写入工作区、日志或运行快照。
 
-| 路径 | 内容 |
-| --- | --- |
-| `tool/DocumentLibrary` | 三篇假文档（员工手册两篇、财务一篇），确定性数据源 |
-| `tool/DocumentLookup` | 工具描述符、输入/输出 schema、投影版本、所需 scope |
-| `tool/DocumentLookupSource` | 工具来源实现：登记远端尝试、返回 OK/EMPTY |
-| `tool/DocumentScopePlanner` | 授权范围规划：请求的文档不在授权集合内时返回 `scopeAllowed=false` |
-| `tool/DocumentExcerptProjector` | 结果投影：只把 `documentRef`/`title`/`excerpt` 交给模型 |
-| `task/DocQaTask` | 任务定义：schema、模型档案、工具目录、租约与轮次上限 |
-| `task/DocQaTaskPolicy` | 任务策略：何时取证、何时收敛、终稿是否可接受 |
-| `task/DocQaPrompts` | 提示词装配（系统消息 + 结构化任务描述） |
-| `port/*` | 八个应用端口的最小实现，每个类的注释说明该端口负责什么 |
+```bash
+export DEEPSEEK_API_URL=https://api.deepseek.com/chat/completions
+export DEEPSEEK_MODEL=deepseek-flash
+export DEEPSEEK_API_KEY='由本机安全环境提供'
+```
 
-## 演示了什么
+请求使用非流式 OpenAI 兼容协议、`thinking.type=disabled`、`max_tokens=512` 和 JSON object 终稿。输入计量按实际 UTF-8 HTTP 请求体字节与最大输出做保守上界；服务端返回的 usage 原样进入框架计量。网关不做隐藏重试。
 
-**八个应用端口各一个最小实现**（类名 → 端口 → 该端口在示例里承担的责任）：
+## 可重启 CLI
 
-| 类 | 端口 | 责任 |
-| --- | --- | --- |
-| `DocQaTaskResolver` | `AgentTaskResolver` | 按 taskId + version 返回任务绑定；版本取不到时抛 `TASK_DEFINITION_UNAVAILABLE` |
-| `DeterministicModelGateway` | `AgentModelGateway` | 确定性假模型：第一轮发起工具调用，第二轮基于工具证据出终稿 |
-| `CharacterModelInputMeter` | `ModelInputMeter` | 按字符数给出输入 token 上界，用于发起前的预算准入 |
-| `InMemoryRunStore` | `AgentRunStore` | 运行快照的条件写（版本号必须严格 +1），并做一次序列化往返自检 |
-| `InMemoryRecoveryStore` | `AgentRecoveryStore` | 供恢复流程读取过期运行，并以条件写盖终态章 |
-| `DocQaRecoveryPolicyResolver` | `AgentRecoveryPolicyResolver` | 按策略版本决定过期运行收敛成 PARTIAL 还是 FAILED |
-| `RecordingEventSink` | `AgentEventSink` | 接收已提交事件与过程提示，测试据此断言事件顺序 |
-| `InMemoryAttemptLedger` | `AgentAttemptLedger` | 模型尝试的开账与结账，用于崩溃窗口内的远端计量对账 |
+每个场景先初始化独立会话。`init` 不覆盖已有目录：
 
-**被测试证明的行为**（对应测试类见括号）：
+```bash
+export DEMO_ROOT="$PWD/examples/agent-example/target/live-workspaces"
+java -jar "$AGENT_EXAMPLE_JAR" init --root "$DEMO_ROOT" --session atlas-apply
+```
 
-- 完整跑通一次运行：一次工具调用 + 一次终态提交，状态 `COMPLETED`（`AgentExampleRunTest`）。
-- `modelView` 与 `artifacts` 分离：来源返回的正文 `fullText` 被投影裁掉，模型侧只看到摘录；
-  正文只存在于应用制品里（`AgentExampleRunTest`）。
-- 越权工具调用在派发之前被拒：来源零调用、预算远端计数为 0、收据里 `dispatched=false`
-  且 `scopeCheck=REJECTED`（`AgentExampleScopeRejectionTest`）。
-- 幂等：同一 runId 重复执行返回既有终态，不重复调用工具（`AgentExampleRunTest`）。
-- 状态提交与恢复：提交冲突时运行不会被写成完成；过期后由恢复流程提交 `FAILED/RUN_ABANDONED`，
-  未过期时恢复流程返回 `NOOP`（`AgentExampleRecoveryTest`）。
-- 装配准入：八端口齐备才装配；重复注册同一端口报 `AGENT_SINGLE_PORT_REQUIRED: <Type> count=2`；
-  `nebula.ai.agent.enabled` 默认 false 时不装配运行时（`AgentExampleWiringTest`）。
+运行、重启后检查和未知效果核验是三个独立命令：
 
-**顺带说明的两条框架硬规则**（写在对应类的注释里）：
+```bash
+java -jar "$AGENT_EXAMPLE_JAR" run \
+  --root "$DEMO_ROOT" --session atlas-apply --mode apply \
+  --instruction '把接入指南中 Atlas SDK 的版本更新到最新的 1.x 稳定版，其他内容保持不变。'
 
-- 暴露给模型的工具只能是 `PUBLIC` 或 `DELEGATED` 数据类；`INTERNAL`/`SECRET` 无论 scope 如何都会被
-  `MODEL_DATA_CLASS_DENIED` 拒绝。工具描述符还要求 `readOnly=true`，写工具不受支持。
-- 工具返回的业务制品不会被框架自动收进运行快照；框架只自动留一张执行收据，
-  制品要不要落库由应用策略 `acceptToolResult` 决定。
+java -jar "$AGENT_EXAMPLE_JAR" inspect \
+  --root "$DEMO_ROOT" --session atlas-apply
 
-## 故意没有演示什么
+java -jar "$AGENT_EXAMPLE_JAR" reconcile \
+  --root "$DEMO_ROOT" --session atlas-apply
+```
 
-- **没有真实模型与真实工具**。模型是本地确定性假实现，工具数据是常量表。示例不发起任何网络调用，
-  也不读取任何凭据；接入真实模型/工具是应用自己的事。
-- **没有持久化**。运行存储、恢复存储、事件、账本全部在内存里。真实接入必须提供满足条件写语义的
-  持久化实现（快照按版本号 CAS、事件与制品可回读），示例只演示接口契约，不演示存储选型。
-- **没有多工具编排、并行工具、澄清轮与人工介入**。策略只有「取证 → 收敛」两步，
-  取证失败即判失败，不做重试、降级或多路证据合并。
-- **没有 RAG**。示例不接 `nebula-ai-rag`，也不启用 RAG 线程池。
-- **没有可观测与运行成本数据**。示例注册的是框架默认的 Noop 指标实现，没有接 Micrometer，
-  因此不产出任何延迟、吞吐或成本数字。
-- **没有 PARTIAL 的正向演示**。`finishWithAvailableResult` 在本示例里统一收敛为 FAILED/CANCELLED，
-  不伪造部分成果；真实任务若有可交付的部分成果，需要自己实现这条分支。
-- **不是生产就绪的模板**。示例为了可断言，把预算、租约、时钟都设成了固定值，
-  这些参数在真实接入中必须按任务实际耗时重新设定。
+终态未确认或快照缺失时，使用运行输出中的 `runId` 显式查询：`inspect --root "$DEMO_ROOT" --session atlas-apply --run <runId>`。省略 `--run` 时读取最近一次已确认运行。
+
+输出同时包含 `runStatus`、`runConfirmed`、`result` 和 `effects`。`result` 中含确定性 `outcome`、`answer`、版本引用和适用时的 `diff`；效果存储与运行快照独立，即使快照缺失或损坏，`inspect` 仍展示可读效果并令 `runConfirmed=false`。`reconcile` 只在取得同一工作区锁后按 before/intended/other 指纹核验 PREPARED 或 UNKNOWN，不重放写入；活跃 writer 持锁时返回 `WORKSPACE_BUSY`。
+
+## 五类真实模型验收
+
+每项使用不同 session；已最新场景复用已完成 apply 的工作区再执行一次 run。
+
+```bash
+# query
+java -jar "$AGENT_EXAMPLE_JAR" init --root "$DEMO_ROOT" --session atlas-query
+java -jar "$AGENT_EXAMPLE_JAR" run --root "$DEMO_ROOT" --session atlas-query \
+  --mode query --instruction '查询 Atlas SDK 1.x 最新稳定版本。'
+
+# preview
+java -jar "$AGENT_EXAMPLE_JAR" init --root "$DEMO_ROOT" --session atlas-preview
+java -jar "$AGENT_EXAMPLE_JAR" run --root "$DEMO_ROOT" --session atlas-preview \
+  --mode preview --instruction '给出 Atlas SDK 更新到最新 1.x 稳定版的修改建议。'
+
+# apply：使用前述 atlas-apply 命令
+
+# latest：atlas-apply 已更新后再次运行，不应产生第二个写效果
+java -jar "$AGENT_EXAMPLE_JAR" run --root "$DEMO_ROOT" --session atlas-apply \
+  --mode apply --instruction '把接入指南中 Atlas SDK 的版本更新到最新的 1.x 稳定版，其他内容保持不变。'
+
+# missing：冻结目录中没有 Nebula SDK
+java -jar "$AGENT_EXAMPLE_JAR" init --root "$DEMO_ROOT" --session nebula-missing
+java -jar "$AGENT_EXAMPLE_JAR" run --root "$DEMO_ROOT" --session nebula-missing \
+  --mode query --instruction '查询 Nebula SDK 1.x 最新稳定版本。'
+```
+
+每次 run 后再执行对应 session 的 `inspect`，核对持久运行和独立效果。`apply` 预期 `APPLIED → VERIFIED → COMPLETED`；query、preview、latest、missing 均不新增写效果。
+
+## 持久化与兼容边界
+
+- CLI 的运行快照和效果记录使用示例本地 JSON CAS，可由新进程回读；模型 attempt ledger 仍为进程内示例实现，不能作为生产计费对账存储。
+- 工作区只支持单文件 fixture，不是任意目录编辑器。符号链接、越界路径、非法 UTF-8、超限文件和非唯一依赖行均拒绝。
+- v1 只读快照保持原编码；受控写使用 v2 快照和独立效果收据。`Descriptor` 保留旧 11 参数构造器，但新增 record component 会改变依赖 record 反射组件列表、`equals`、`hashCode` 和 `toString` 的代码。
+- 原 `DocQaTask`、确定性模型和旧契约测试继续保留，只用于离线兼容回归；真实 CLI 不使用它们。[原示例说明](../../docs/archive/agent-example-readonly.md)已归档。
+
+## 测试
+
+```bash
+export JAVA_HOME=/opt/homebrew/Cellar/openjdk@21/21.0.12.1/libexec/openjdk.jdk/Contents/Home
+export TASK_M2=/Users/andy/DevOps/SourceCode/nebula-projects/.agent-document-maintenance-evidence/maven-repository
+
+mvn -B -o -Dmaven.repo.local="$TASK_M2" \
+  -pl examples/agent-example -am test
+```
+
+默认 Maven 测试不联网，覆盖 HTTP 编码/usage/401/超时/非法响应、动态策略、持久效果、工作区边界以及写入故障矩阵。真实模型验收需单独执行上述五类 CLI 命令。

@@ -49,11 +49,12 @@ final class AgentRunSession {
     private List<String> rejectionReasons = List.of();
 
     AgentRunSession(AgentTaskBinding binding, AgentExecutionContext context, AgentRunStore store,
-                    SourceExecutionPool sources, RunEventChannel events, AgentRunSnapshot initial, AgentMetrics metrics) {
+                    SourceExecutionPool sources, RunEventChannel events, AgentRunSnapshot initial, AgentMetrics metrics,
+                    ToolEffectStore effects) {
         this.binding = binding; this.context = context; this.events = events;
         committer = new RunCommitter(store, context, events, initial, metrics);
         catalog = new ToolCatalogSnapshot(context.identity(), binding.version().catalogRevision(), initial.catalog());
-        executor = new ToolExecutor(catalog, binding.tools(), binding.toolPolicy(), sources, metrics);
+        executor = new ToolExecutor(catalog, binding.tools(), binding.toolPolicy(), sources, metrics, effects);
         state = initial.state(); artifacts = initial.artifacts(); entities = initial.entities(); phase = initial.phase();
     }
 
@@ -177,31 +178,39 @@ final class AgentRunSession {
         var limits = output.getToolCalls().stream().map(call -> binding.tools().stream()
                 .filter(tool -> tool.descriptor().wireName().equals(call.name())).findFirst().map(ToolBinding::limits)
                 .orElseGet(() -> RuntimeArtifacts.limits("unresolved", binding.tools()))).toList();
+        int effectReferences = (int) output.getToolCalls().stream().filter(call -> binding.tools().stream()
+                .anyMatch(tool -> tool.descriptor().wireName().equals(call.name())
+                        && tool.descriptor().executionMode() == ExecutionMode.CONTROLLED_WRITE)).count();
         try {
-            SnapshotCapacity.requireReceipts(view().snapshot(), limits, context);
+            SnapshotCapacity.requireReceipts(view().snapshot(), limits, effectReferences, context);
         } catch (SnapshotCapacity.CapacityException capacity) {
             // 模型已提出这些调用，容量拒绝仍计提议数；没有源请求，也不会再次进入执行器扣账。
             for (var ignored : invocations) context.budget().proposal().close();
             throw capacity;
         }
         events.hint("TOOL_BATCH_STARTED");
-        var results = executor.executeBatch(view(), invocations, Set.copyOf(assessment.allowedToolIds()), context, binding.parallelTools());
+        var outcomes = executor.executeBatchOutcomes(view(), invocations, Set.copyOf(assessment.allowedToolIds()), context, binding.parallelTools());
+        var results = outcomes.stream().map(ToolExecutionOutcome::result).toList();
         events.hint("TOOL_BATCH_RETURNED");
         var replies = new ArrayList<ToolResponseMessage.ToolResponse>();
         // 一批调用可能已经全部发生；策略拒绝其中一项不能丢掉后续调用的收据。
         var receipts = new ArrayList<Artifact>();
-        for (var result : results) {
+        for (var outcome : outcomes) {
+            var result = outcome.result();
             result.artifacts().forEach(artifact -> SpringAiAgentRuntime.validateBusinessArtifact(binding, artifact));
             receipts.add(RuntimeArtifacts.tool(result, binding.tools(), context));
+            if (outcome.effect() != null) receipts.add(RuntimeArtifacts.effect(outcome.effect(), context));
         }
         var withReceipts = merge(artifacts, receipts);
         SnapshotCapacity.requireClosable(capture(confirmed().revision(), "RUNNING", state, withReceipts, entities, null), context);
         artifacts = withReceipts;
         boolean accepted = true;
         for (int index = 0; index < results.size(); index++) {
-            var result = results.get(index);
+            var outcome = outcomes.get(index);
+            var result = outcome.result();
             // 实际失败收据先保留；取消/总截止之后不再把返回值接受为业务事实。
-            if (!context.cancellation().isCancelled() && context.budget().remainingMillis(ExecutionBudget.Purpose.EXECUTION) > 0) accept(result);
+            if (outcome.effect() != null || !context.cancellation().isCancelled()
+                    && context.budget().remainingMillis(ExecutionBudget.Purpose.EXECUTION) > 0) accept(outcome);
             else accepted = false;
             var call = output.getToolCalls().get(index);
             replies.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
@@ -215,8 +224,8 @@ final class AgentRunSession {
         if (context.cancellation().isCancelled()) { finish(StopReason.CANCELLED); throw new Finished(); }
     }
 
-    private void accept(AgentToolResult result) {
-        var update = Objects.requireNonNull(binding.policy().acceptToolResult(view(), result));
+    private void accept(ToolExecutionOutcome outcome) {
+        var update = Objects.requireNonNull(binding.policy().acceptToolOutcome(view(), outcome));
         if (!update.runId().equals(context.identity().runId())) throw new IllegalArgumentException("INVALID_TASK_UPDATE");
         ProtocolCodec.write(update);
         binding.stateSchema().requireValid(update.state());
@@ -333,7 +342,7 @@ final class AgentRunSession {
     private AgentRunSnapshot capture(long revision, String status, Map<String, Object> nextState, List<Artifact> nextArtifacts,
                                      List<EntityRef> nextEntities, String reason) {
         var previous = confirmed();
-        return new AgentRunSnapshot("1.0", previous.runId(), revision, status, previous.request(), previous.policy(), previous.catalog(),
+        return new AgentRunSnapshot(previous.schemaVersion(), previous.runId(), revision, status, previous.request(), previous.policy(), previous.catalog(),
                 new AgentBudgetSnapshot(context.budget().limits(), context.budget().deadlines(), context.budget().snapshot(), repairs, binding.maxRepairs()),
                 phase, nextState, nextArtifacts, nextEntities, previous.leaseUntil(), previous.runDeadline(), revision * EventPosition.SEQUENCE_BLOCK, reason);
     }

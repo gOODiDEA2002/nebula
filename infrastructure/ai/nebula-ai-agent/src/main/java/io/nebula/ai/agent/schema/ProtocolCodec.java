@@ -13,6 +13,7 @@ import io.nebula.ai.agent.model.RecoveryDecision;
 import io.nebula.ai.agent.model.RecoveryResult;
 import io.nebula.ai.agent.tool.AgentToolResult;
 import io.nebula.ai.agent.tool.ToolResultLimits;
+import io.nebula.ai.agent.tool.ToolEffectReference;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
@@ -26,6 +27,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import static io.nebula.ai.agent.internal.ProtocolValues.invalid;
 
@@ -39,6 +41,7 @@ public final class ProtocolCodec {
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
     private static final Map<String, Map<String, Object>> SCHEMAS = loadSchemas();
+    private static final Map<String, Map<String, Object>> VERSIONED_SCHEMAS = loadVersionedSchemas();
     private static final Map<String, SchemaRegistry.CompiledSchema> REGISTERED = compile();
 
     private ProtocolCodec() { }
@@ -101,8 +104,15 @@ public final class ProtocolCodec {
             omitNull(tree, "reasonCode");
             omitNull((ObjectNode) tree.get("request"), "previousSnapshotRef");
             omitNull((ObjectNode) tree.at("/budget/counters"), "stopReason");
+            if (((AgentRunSnapshot) value).schemaVersion().equals("1.0")) {
+                tree.get("catalog").forEach(tool -> ((ObjectNode) tool).remove("executionMode"));
+            }
         }
         if (value instanceof TaskAssessment) omitNull(tree, "clarification");
+        if (value instanceof ToolEffectReference) {
+            omitNull(tree, "observedHash");
+            omitNull(tree, "reasonCode");
+        }
         if (value instanceof AgentToolResult) {
             omitNull(tree, "error");
             omitCoverageCursors(tree.get("coverage"));
@@ -155,6 +165,13 @@ public final class ProtocolCodec {
         requireBytes(raw, limits.resultBytes());
         validate(raw, "toolResult");
         return JSON.readValue(raw, AgentToolResult.class);
+    }
+
+    public static String writeEffect(ToolEffectReference value) { return writeValue(value); }
+
+    public static ToolEffectReference readEffect(String raw) {
+        validate(raw, "toolEffectReference");
+        return JSON.readValue(raw, ToolEffectReference.class);
     }
 
     public static TaskAssessment readAssessment(String raw) {
@@ -255,17 +272,34 @@ public final class ProtocolCodec {
         if (value instanceof FinalizationResult) return "finalizationResult";
         if (value instanceof TerminalDecision) return "terminalDecision";
         if (value instanceof ValidatedProposal) return "validatedProposal";
+        if (value instanceof ToolEffectReference) return "toolEffectReference";
         throw invalid("TYPE");
     }
 
     private static void validate(String raw, String name) {
-        REGISTERED.get(name).requireValid(raw);
+        String key = schemaKey(raw, name);
+        REGISTERED.get(key).requireValid(raw);
         // 复用唯一公共快照 Schema，不在恢复外壳中复制一份可漂移的快照定义。
-        if (name.equals("recoveryView")) REGISTERED.get("runSnapshot").requireValid(JSON.readTree(raw).get("snapshot").toString());
+        if (name.equals("recoveryView")) {
+            String snapshot = JSON.readTree(raw).get("snapshot").toString();
+            REGISTERED.get(schemaKey(snapshot, "runSnapshot")).requireValid(snapshot);
+        }
         if (name.equals("recoveryResult")) {
             var committed = JSON.readTree(raw).get("committed");
-            if (committed != null) REGISTERED.get("runSnapshot").requireValid(committed.toString());
+            if (committed != null) REGISTERED.get(schemaKey(committed.toString(), "runSnapshot")).requireValid(committed.toString());
         }
+    }
+
+    private static String schemaKey(String raw, String name) {
+        if (!Set.of("runSnapshot", "recoveryView", "recoveryResult", "toolEffectReference").contains(name)) {
+            return name;
+        }
+        JsonNode version = JSON.readTree(raw).get("schemaVersion");
+        if (version == null || !version.isString()) throw invalid("VERSION");
+        if ("1.0".equals(version.asString())) return name;
+        String key = name + "@" + version.asString();
+        if (!REGISTERED.containsKey(key)) throw invalid("VERSION");
+        return key;
     }
 
     private static void omitNull(ObjectNode node, String name) {
@@ -289,9 +323,26 @@ public final class ProtocolCodec {
         return Map.copyOf(schemas);
     }
 
+    private static Map<String, Map<String, Object>> loadVersionedSchemas() {
+        var schemas = new LinkedHashMap<String, Map<String, Object>>();
+        for (String name : new String[]{"runSnapshot", "toolEffectReference", "recoveryView", "recoveryResult"}) {
+            String path = "/agent/schema/" + name + "-2.0.json";
+            try (var input = ProtocolCodec.class.getResourceAsStream(path)) {
+                if (input == null) throw new IllegalStateException("PROTOCOL_SCHEMA_MISSING:" + name + "@2.0");
+                byte[] bytes = input.readNBytes(SchemaRegistry.MAX_SCHEMA_BYTES + 1);
+                if (bytes.length > SchemaRegistry.MAX_SCHEMA_BYTES) throw new IllegalStateException("PROTOCOL_SCHEMA_LIMIT:" + name + "@2.0");
+                schemas.put(name + "@2.0", ProtocolJson.readObject(new String(bytes, StandardCharsets.UTF_8)));
+            } catch (IOException error) {
+                throw new IllegalStateException("PROTOCOL_SCHEMA_UNREADABLE:" + name + "@2.0", error);
+            }
+        }
+        return Map.copyOf(schemas);
+    }
+
     private static Map<String, SchemaRegistry.CompiledSchema> compile() {
         var result = new LinkedHashMap<String, SchemaRegistry.CompiledSchema>();
         SCHEMAS.forEach((name, schema) -> result.put(name, SchemaRegistry.compile(schema)));
+        VERSIONED_SCHEMAS.forEach((name, schema) -> result.put(name, SchemaRegistry.compile(schema)));
         return Map.copyOf(result);
     }
 }

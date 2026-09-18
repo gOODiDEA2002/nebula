@@ -63,9 +63,29 @@ class SnapshotCapacityTest {
         }
     }
 
+    @Test void controlledWriteReservesToolAndEffectReceiptsAtArtifactBoundary() {
+        var original = active();
+        var limits = new ToolResultLimits(1024, 1024);
+        try (var ctx = context("run", "user")) {
+            var at128 = withArtifacts(original, 125);
+            SnapshotCapacity.requireReceipts(at128, List.of(limits), 1, ctx);
+            var over128 = withArtifacts(original, 126);
+            assertThatThrownBy(() -> SnapshotCapacity.requireReceipts(over128, List.of(limits), 1, ctx))
+                    .hasMessage("SNAPSHOT_LIMIT");
+        }
+    }
+
     private static AgentRunSnapshot withStateSize(AgentRunSnapshot original, List<Artifact> artifacts, int characters) {
         return new AgentRunSnapshot(original.schemaVersion(), original.runId(), original.revision(), original.status(), original.request(),
                 original.policy(), original.catalog(), original.budget(), original.phase(), Map.of("text", "x".repeat(characters)),
                 artifacts, original.entities(), original.leaseUntil(), original.runDeadline(), original.eventSequence(), original.reasonCode());
+    }
+
+    private static AgentRunSnapshot withArtifacts(AgentRunSnapshot original, int count) {
+        var artifacts = IntStream.range(0, count).mapToObj(index -> new Artifact("capacity-" + index,
+                "SERVICE_CHECK", "v1", Map.of("index", index), List.of(), "COMPLETE", PAST)).toList();
+        return new AgentRunSnapshot(original.schemaVersion(), original.runId(), original.revision(), original.status(), original.request(),
+                original.policy(), original.catalog(), original.budget(), original.phase(), original.state(), artifacts,
+                original.entities(), original.leaseUntil(), original.runDeadline(), original.eventSequence(), original.reasonCode());
     }
 }

@@ -7,6 +7,7 @@ import io.nebula.ai.agent.event.EventPosition;
 import io.nebula.ai.agent.schema.ProtocolJson;
 import io.nebula.ai.agent.schema.SchemaRegistry;
 import io.nebula.ai.agent.tool.ToolCatalogSnapshot;
+import io.nebula.ai.agent.tool.ExecutionMode;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,7 +21,8 @@ public record AgentRunSnapshot(String schemaVersion, String runId, long revision
                        List<EntityRef> entities, String leaseUntil, String runDeadline, long eventSequence,
                        String reasonCode) {
     public AgentRunSnapshot {
-        version(schemaVersion); ids(runId, phase);
+        if (!Set.of("1.0", "2.0").contains(schemaVersion)) throw invalid("VERSION");
+        ids(runId, phase);
         if (!java.util.Set.of("CREATED", "RUNNING", "CLARIFIED", "COMPLETED", "PARTIAL", "FAILED", "CANCELLED").contains(status) || revision < 0 || revision > EventPosition.MAX_REVISION
                 || eventSequence != revision * EventPosition.SEQUENCE_BLOCK
                 || status.equals("CREATED") && revision != 0) throw invalid("POSITION");
@@ -33,11 +35,18 @@ public record AgentRunSnapshot(String schemaVersion, String runId, long revision
         uniqueIds(catalog.stream().map(ToolCatalogSnapshot.Descriptor::bindingId).toList(), 128);
         uniqueIds(catalog.stream().map(ToolCatalogSnapshot.Descriptor::wireName).toList(), 128);
         for (var tool : catalog) {
+            if (schemaVersion.equals("1.0") && tool.executionMode() != ExecutionMode.READ_ONLY) {
+                throw invalid("SNAPSHOT_EXECUTION_MODE");
+            }
             if (!tool.catalogRevision().equals(policy.catalogRevision()) || !tool.projectionVersion().equals(policy.projectionPolicyVersion())) throw invalid("CATALOG_VERSION");
             SchemaRegistry.compile(tool.inputSchema());
             SchemaRegistry.compile(tool.outputSchema());
         }
         uniqueIds(artifacts.stream().map(Artifact::artifactId).toList(), 128);
+        if (schemaVersion.equals("1.0") && artifacts.stream().anyMatch(artifact ->
+                "AGENT_EXECUTION_RECORD".equals(artifact.type()) && "2.0".equals(artifact.schemaVersion()))) {
+            throw invalid("SNAPSHOT_EXECUTION_RECORD_VERSION");
+        }
         if (Set.copyOf(entities).size() != entities.size()) throw invalid("ENTITY_DUPLICATE");
         if (Set.of("PARTIAL", "COMPLETED").contains(status) && artifacts.isEmpty()) throw invalid("ARTIFACT_REQUIRED");
         state = ProtocolJson.immutableObject(state); utc(leaseUntil); utc(runDeadline);

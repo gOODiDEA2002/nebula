@@ -1,0 +1,511 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8589934591
+    },
+    "status": {
+      "enum": [
+        "CREATED",
+        "RUNNING",
+        "CLARIFIED",
+        "COMPLETED",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "taskDefinitionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "taskDefinitionVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "input": {
+          "type": "object"
+        },
+        "inputHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "previousSnapshotRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "runId",
+        "sessionId",
+        "messageId",
+        "taskDefinitionId",
+        "taskDefinitionVersion",
+        "input",
+        "inputHash"
+      ],
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "taskDefinitionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "taskDefinitionVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "catalogRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "stateSchemaVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "artifactSchemaVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectionPolicyVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "taskDefinitionId",
+        "taskDefinitionVersion",
+        "catalogRevision",
+        "stateSchemaVersion",
+        "artifactSchemaVersion",
+        "projectionPolicyVersion"
+      ],
+      "additionalProperties": false
+    },
+    "catalog": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "toolId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "bindingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "wireName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "catalogRevision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "executionMode": {
+            "enum": [
+              "READ_ONLY",
+              "CONTROLLED_WRITE"
+            ]
+          },
+          "requiredScopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 128,
+            "uniqueItems": true
+          },
+          "dataClass": {
+            "enum": [
+              "PUBLIC",
+              "DELEGATED",
+              "INTERNAL",
+              "SECRET"
+            ]
+          },
+          "projectionVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "inputSchema": {
+            "type": "object"
+          },
+          "outputSchema": {
+            "type": "object"
+          },
+          "bindingMetadata": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "toolId",
+          "bindingId",
+          "wireName",
+          "catalogRevision",
+          "readOnly",
+          "executionMode",
+          "requiredScopes",
+          "dataClass",
+          "projectionVersion",
+          "inputSchema",
+          "outputSchema",
+          "bindingMetadata"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "properties": {
+            "models": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "tools": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "remote": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "finalTokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            }
+          },
+          "required": [
+            "models",
+            "tools",
+            "remote",
+            "tokens",
+            "finalTokens"
+          ],
+          "additionalProperties": false
+        },
+        "deadlines": {
+          "type": "object",
+          "properties": {
+            "execution": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            },
+            "finalization": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "commit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "minimumStart": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            }
+          },
+          "required": [
+            "execution",
+            "finalization",
+            "commit",
+            "minimumStart"
+          ],
+          "additionalProperties": false
+        },
+        "counters": {
+          "type": "object",
+          "properties": {
+            "models": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "tools": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "remote": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "reservedModels": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "reservedRemote": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "chargedTokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            },
+            "reservedTokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            },
+            "finalReserved": {
+              "type": "boolean"
+            },
+            "estimatedAttempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "stopReason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "models",
+            "tools",
+            "remote",
+            "reservedModels",
+            "reservedRemote",
+            "chargedTokens",
+            "reservedTokens",
+            "finalReserved",
+            "estimatedAttempts"
+          ],
+          "additionalProperties": false
+        },
+        "proposalRepairs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "maxProposalRepairs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "limits",
+        "deadlines",
+        "counters",
+        "proposalRepairs",
+        "maxProposalRepairs"
+      ],
+      "additionalProperties": false
+    },
+    "phase": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "state": {
+      "type": "object"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifactId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "schemaVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "payload": {
+            "type": "object"
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 2000,
+            "uniqueItems": true
+          },
+          "completeness": {
+            "enum": [
+              "COMPLETE",
+              "PARTIAL"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "artifactId",
+          "type",
+          "schemaVersion",
+          "payload",
+          "evidenceRefs",
+          "completeness",
+          "createdAt"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "entityType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "entityId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "namespace",
+          "entityType",
+          "entityId"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 2000,
+      "uniqueItems": true
+    },
+    "leaseUntil": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "runDeadline": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "eventSequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "reasonCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "runId",
+    "revision",
+    "status",
+    "request",
+    "policy",
+    "catalog",
+    "budget",
+    "phase",
+    "state",
+    "artifacts",
+    "entities",
+    "leaseUntil",
+    "runDeadline",
+    "eventSequence"
+  ],
+  "additionalProperties": false
+}

@@ -18,6 +18,7 @@ import io.nebula.ai.rag.pipeline.HybridRetrievalEngine;
 import io.nebula.ai.rag.retriever.Retriever;
 import io.nebula.ai.rag.retriever.VectorStoreRetriever;
 import io.nebula.ai.spring.agent.SpringAiAgentRuntime;
+import io.nebula.ai.agent.tool.ToolEffectStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -110,6 +111,21 @@ class AgentAutoConfigurationTest {
                     context.getBean(AgentRunStore.class), context.getBean(AgentRecoveryStore.class), context.getBean(AgentEventSink.class),
                     context.getBean(AgentAttemptLedger.class));
         });
+    }
+
+    @Test
+    void controlledWriteIsOptInAndRequiresExactlyOneEffectStore() {
+        enabledWithout(null).withPropertyValues("nebula.ai.agent.controlled-write.enabled=true")
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasStackTraceContaining("AGENT_SINGLE_PORT_REQUIRED: ToolEffectStore"));
+        enabledWithout(null).withPropertyValues("nebula.ai.agent.controlled-write.enabled=true")
+                .withBean(ToolEffectStore.class, () -> mock(ToolEffectStore.class))
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(AgentRuntime.class));
+        enabledWithout(null).withPropertyValues("nebula.ai.agent.controlled-write.enabled=true")
+                .withBean("effectOne", ToolEffectStore.class, () -> mock(ToolEffectStore.class))
+                .withBean("effectTwo", ToolEffectStore.class, () -> mock(ToolEffectStore.class))
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasStackTraceContaining("AGENT_SINGLE_PORT_REQUIRED: ToolEffectStore"));
     }
 
     @ParameterizedTest
