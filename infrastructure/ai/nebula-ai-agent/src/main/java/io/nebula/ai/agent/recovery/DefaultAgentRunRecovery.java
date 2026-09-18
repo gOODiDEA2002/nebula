@@ -75,7 +75,7 @@ public final class DefaultAgentRunRecovery implements AgentRunRecovery {
             var savedEvent = calls.call(context, () -> store.committedEvent(runId, context));
             if (ProtocolCodec.fingerprint(expected).equals(ProtocolCodec.fingerprint(after.snapshot())) && event.equals(savedEvent)) {
                 publish(savedEvent, context);
-                return new RecoveryResult("1.0", FINALIZED, runId, after.snapshot().revision(), after.snapshot());
+                return new RecoveryResult(after.snapshot().schemaVersion(), FINALIZED, runId, after.snapshot().revision(), after.snapshot());
             }
             if (uncertain == null) return result(CONFLICT, after);
         } catch (RuntimeException readFailure) {
@@ -115,7 +115,7 @@ public final class DefaultAgentRunRecovery implements AgentRunRecovery {
     }
 
     private RecoveryResult result(RecoveryResult.Outcome outcome, RecoveryView view) {
-        return new RecoveryResult("1.0", outcome, view.snapshot().runId(), view.snapshot().revision(), null);
+        return new RecoveryResult(view.snapshot().schemaVersion(), outcome, view.snapshot().runId(), view.snapshot().revision(), null);
     }
 
     private void publish(AgentEvent event, AgentExecutionContext context) {

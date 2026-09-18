@@ -21,6 +21,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import io.nebula.ai.agent.event.AgentEvent;
+import io.nebula.ai.agent.tool.ExecutionMode;
+import io.nebula.ai.agent.tool.ToolEffectStore;
 
 /** 唯一 SDK 驱动入口；业务策略不执行外部调用，持久确认先于结果返回。 */
 @Slf4j
@@ -34,20 +36,29 @@ public final class SpringAiAgentRuntime implements AgentRuntime {
     private final int eventCapacity;
     private final Duration eventDrain;
     private final AgentMetrics metrics;
+    private final ToolEffectStore effects;
 
     public SpringAiAgentRuntime(AgentTaskResolver resolver, AgentModelExecutor models, AgentRunStore store,
                                SourceExecutionPool sources, AgentEventSink sink,
                                BiConsumer<AgentEvent, RunEventChannel.Delivery> deliveryAudit,
                                int eventCapacity, Duration eventDrain) {
-        this(resolver, models, store, sources, sink, deliveryAudit, eventCapacity, eventDrain, NoopAgentMetrics.INSTANCE);
+        this(resolver, models, store, sources, sink, deliveryAudit, eventCapacity, eventDrain, NoopAgentMetrics.INSTANCE, null);
     }
 
     public SpringAiAgentRuntime(AgentTaskResolver resolver, AgentModelExecutor models, AgentRunStore store,
                                SourceExecutionPool sources, AgentEventSink sink,
                                BiConsumer<AgentEvent, RunEventChannel.Delivery> deliveryAudit,
                                int eventCapacity, Duration eventDrain, AgentMetrics metrics) {
+        this(resolver, models, store, sources, sink, deliveryAudit, eventCapacity, eventDrain, metrics, null);
+    }
+
+    public SpringAiAgentRuntime(AgentTaskResolver resolver, AgentModelExecutor models, AgentRunStore store,
+                               SourceExecutionPool sources, AgentEventSink sink,
+                               BiConsumer<AgentEvent, RunEventChannel.Delivery> deliveryAudit,
+                               int eventCapacity, Duration eventDrain, AgentMetrics metrics, ToolEffectStore effects) {
         this.resolver = Objects.requireNonNull(resolver); this.models = Objects.requireNonNull(models);
         this.metrics = Objects.requireNonNull(metrics);
+        this.effects = effects;
         this.sources = Objects.requireNonNull(sources);
         this.store = new BoundedRunStore(Objects.requireNonNull(store), sources);
         this.sink = Objects.requireNonNull(sink); this.deliveryAudit = Objects.requireNonNull(deliveryAudit);
@@ -96,7 +107,7 @@ public final class SpringAiAgentRuntime implements AgentRuntime {
         }
         if (!ProtocolCodec.fingerprint(initial).equals(ProtocolCodec.fingerprint(saved))) throw new AgentStorageException("BEGIN_ACK_MISMATCH");
         try (var events = new RunEventChannel(request.runId(), eventCapacity, sink::accept, deliveryAudit)) {
-            var run = new AgentRunSession(binding, context, store, sources, events, saved, metrics);
+            var run = new AgentRunSession(binding, context, store, sources, events, saved, metrics, effects);
             var model = new GatewayChatModel(models, context, binding.model(), run::purpose);
             try {
                 ChatClient.builder(model, ObservationRegistry.NOOP, null, null, new GovernedToolCallingAdvisor.Builder(run))
@@ -122,7 +133,9 @@ public final class SpringAiAgentRuntime implements AgentRuntime {
         context.budget().requireCommitTime();
         long remaining = context.budget().remainingCommitMillis();
         if (binding.leaseDuration().toMillis() < remaining) throw new IllegalArgumentException("LEASE_SHORTER_THAN_RUN");
-        var snapshot = new AgentRunSnapshot("1.0", request.runId(), 0, "CREATED", request, binding.version(),
+        String snapshotVersion = binding.tools().stream().anyMatch(tool ->
+                tool.descriptor().executionMode() == ExecutionMode.CONTROLLED_WRITE) ? "2.0" : "1.0";
+        var snapshot = new AgentRunSnapshot(snapshotVersion, request.runId(), 0, "CREATED", request, binding.version(),
                 binding.tools().stream().map(tool -> tool.descriptor()).toList(),
                 new AgentBudgetSnapshot(context.budget().limits(), context.budget().deadlines(), context.budget().snapshot(), 0, binding.maxRepairs()),
                 binding.initialPhase(), update.state(), update.artifacts(), update.entities(),

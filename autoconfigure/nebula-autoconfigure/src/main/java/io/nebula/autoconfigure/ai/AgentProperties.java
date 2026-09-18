@@ -12,6 +12,7 @@ public class AgentProperties {
     private final Pool sourcePool = new Pool(4, 16);
     private final RagPool ragPool = new RagPool();
     private final Events events = new Events();
+    private final ControlledWrite controlledWrite = new ControlledWrite();
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -19,6 +20,7 @@ public class AgentProperties {
     public Pool getSourcePool() { return sourcePool; }
     public RagPool getRagPool() { return ragPool; }
     public Events getEvents() { return events; }
+    public ControlledWrite getControlledWrite() { return controlledWrite; }
 
     void validate() {
         modelPool.validate(); sourcePool.validate();
@@ -58,5 +60,11 @@ public class AgentProperties {
         public void setCapacity(int capacity) { this.capacity = capacity; }
         public Duration getDrainTimeout() { return drainTimeout; }
         public void setDrainTimeout(Duration drainTimeout) { this.drainTimeout = drainTimeout; }
+    }
+
+    public static final class ControlledWrite {
+        private boolean enabled;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
     }
 }

@@ -28,13 +28,42 @@ public final class ToolCatalogSnapshot {
     public record Descriptor(String toolId, String bindingId, String wireName, String catalogRevision,
                              boolean readOnly, Set<String> requiredScopes, DataClass dataClass,
                              String projectionVersion, Map<String, Object> inputSchema,
-                             Map<String, Object> outputSchema, Map<String, Object> bindingMetadata) {
+                             Map<String, Object> outputSchema, Map<String, Object> bindingMetadata,
+                             ExecutionMode executionMode) {
+        /** 保留 v1 源码与 JVM 11 参数构造契约；该入口仍然拒绝写工具。 */
+        public Descriptor(String toolId, String bindingId, String wireName, String catalogRevision,
+                          boolean readOnly, Set<String> requiredScopes, DataClass dataClass,
+                          String projectionVersion, Map<String, Object> inputSchema,
+                          Map<String, Object> outputSchema, Map<String, Object> bindingMetadata) {
+            this(toolId, bindingId, wireName, catalogRevision, legacyMode(readOnly), requiredScopes, dataClass,
+                    projectionVersion, inputSchema, outputSchema, bindingMetadata, ExecutionMode.READ_ONLY);
+        }
+
         public Descriptor {
             List.of(toolId, bindingId, wireName, catalogRevision, projectionVersion).forEach(ToolCatalogSnapshot::requireId);
-            if (!readOnly) throw new IllegalArgumentException("WRITE_TOOL_NOT_SUPPORTED");
+            if (executionMode == null) {
+                if (!readOnly) throw new IllegalArgumentException("WRITE_TOOL_NOT_SUPPORTED");
+                executionMode = ExecutionMode.READ_ONLY;
+            }
+            if (readOnly != (executionMode == ExecutionMode.READ_ONLY)) {
+                throw new IllegalArgumentException("INVALID_EXECUTION_MODE");
+            }
             requiredScopes = Set.copyOf(requiredScopes); Objects.requireNonNull(dataClass);
             requireScopes(requiredScopes);
             inputSchema = freezeMap(inputSchema); outputSchema = freezeMap(outputSchema); bindingMetadata = freezeMap(bindingMetadata);
+        }
+
+        public static Descriptor controlledWrite(String toolId, String bindingId, String wireName, String catalogRevision,
+                                                 Set<String> requiredScopes, DataClass dataClass, String projectionVersion,
+                                                 Map<String, Object> inputSchema, Map<String, Object> outputSchema,
+                                                 Map<String, Object> bindingMetadata) {
+            return new Descriptor(toolId, bindingId, wireName, catalogRevision, false, requiredScopes, dataClass,
+                    projectionVersion, inputSchema, outputSchema, bindingMetadata, ExecutionMode.CONTROLLED_WRITE);
+        }
+
+        private static boolean legacyMode(boolean readOnly) {
+            if (!readOnly) throw new IllegalArgumentException("WRITE_TOOL_NOT_SUPPORTED");
+            return true;
         }
     }
 

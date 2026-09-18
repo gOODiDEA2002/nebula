@@ -7,6 +7,7 @@ import io.nebula.ai.agent.metrics.AgentMetrics;
 import io.nebula.ai.agent.metrics.NoopAgentMetrics;
 import io.nebula.ai.agent.model.AgentExecutionContext;
 import io.nebula.ai.agent.model.AgentRunView;
+import io.nebula.ai.agent.model.CancellationSignal;
 import io.nebula.ai.agent.schema.ProtocolCodec;
 import lombok.extern.slf4j.Slf4j;
 
@@ -14,8 +15,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -32,15 +35,27 @@ public final class ToolExecutor {
     private final AgentToolPolicy policy;
     private final BoundedCallScope calls;
     private final AgentMetrics metrics;
+    private final ToolEffectStore effects;
     private final Set<String> invocationIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public ToolExecutor(ToolCatalogSnapshot catalog, List<ToolBinding> bindings,
                         AgentToolPolicy policy, SourceExecutionPool pool) {
-        this(catalog, bindings, policy, pool, NoopAgentMetrics.INSTANCE);
+        this(catalog, bindings, policy, pool, NoopAgentMetrics.INSTANCE, null);
     }
 
     public ToolExecutor(ToolCatalogSnapshot catalog, List<ToolBinding> bindings,
                         AgentToolPolicy policy, SourceExecutionPool pool, AgentMetrics metrics) {
+        this(catalog, bindings, policy, pool, metrics, null);
+    }
+
+    public ToolExecutor(ToolCatalogSnapshot catalog, List<ToolBinding> bindings,
+                        AgentToolPolicy policy, SourceExecutionPool pool, ToolEffectStore effects) {
+        this(catalog, bindings, policy, pool, NoopAgentMetrics.INSTANCE, effects);
+    }
+
+    public ToolExecutor(ToolCatalogSnapshot catalog, List<ToolBinding> bindings,
+                        AgentToolPolicy policy, SourceExecutionPool pool, AgentMetrics metrics,
+                        ToolEffectStore effects) {
         this.catalog = Objects.requireNonNull(catalog);
         this.policy = Objects.requireNonNull(policy);
         this.metrics = Objects.requireNonNull(metrics);
@@ -54,12 +69,21 @@ public final class ToolExecutor {
             }
         }
         if (registered.size() != catalog.descriptors().size()) throw new IllegalArgumentException("EXECUTOR_BINDING_MISSING");
+        if (registered.values().stream().anyMatch(binding -> binding.descriptor().executionMode() == ExecutionMode.CONTROLLED_WRITE)
+                && effects == null) throw new IllegalArgumentException("CONTROLLED_WRITE_STORE_REQUIRED");
         this.bindings = Map.copyOf(registered);
+        this.effects = effects;
     }
 
     public AgentToolResult execute(AgentRunView run, ToolInvocation invocation,
                                    Set<String> phaseTools, AgentExecutionContext context) {
+        if (writeInvocation(invocation)) throw new IllegalStateException("CONTROLLED_WRITE_OUTCOME_REQUIRED");
         return complete(prepare(run, invocation, phaseTools, context));
+    }
+
+    public ToolExecutionOutcome executeOutcome(AgentRunView run, ToolInvocation invocation,
+                                               Set<String> phaseTools, AgentExecutionContext context) {
+        return completeOutcome(prepare(run, invocation, phaseTools, context));
     }
 
     /** 整轮按原顺序预留；仅调用方已确认互不依赖的工具才能 parallel=true。 */
@@ -67,6 +91,9 @@ public final class ToolExecutor {
                                              Set<String> phaseTools, AgentExecutionContext context, boolean parallel) {
         invocations = List.copyOf(invocations);
         if (invocations.isEmpty() || invocations.size() > 128) throw new IllegalArgumentException("TOOL_BATCH_LIMIT");
+        if (invocations.stream().anyMatch(this::writeInvocation)) {
+            throw new IllegalStateException("CONTROLLED_WRITE_OUTCOME_REQUIRED");
+        }
         var attempts = new java.util.ArrayList<Attempt>();
         try {
             for (var call : invocations) attempts.add(prepare(run, call, phaseTools, context));
@@ -90,6 +117,30 @@ public final class ToolExecutor {
         } finally {
             attempts.forEach(attempt -> { if (attempt.permit != null) attempt.permit.abort(); });
         }
+    }
+
+    /** 受控写批次必须串行，确保效果顺序与策略接收顺序一致。 */
+    public List<ToolExecutionOutcome> executeBatchOutcomes(AgentRunView run, List<ToolInvocation> invocations,
+                                                           Set<String> phaseTools, AgentExecutionContext context,
+                                                           boolean parallel) {
+        invocations = List.copyOf(invocations);
+        if (invocations.isEmpty() || invocations.size() > 128) throw new IllegalArgumentException("TOOL_BATCH_LIMIT");
+        boolean containsWrite = invocations.stream().anyMatch(this::writeInvocation);
+        if (parallel && containsWrite) throw new IllegalArgumentException("CONTROLLED_WRITE_PARALLEL_NOT_SUPPORTED");
+        if (!containsWrite) return executeBatch(run, invocations, phaseTools, context, parallel).stream()
+                .map(ToolExecutionOutcome::readOnly).toList();
+        var attempts = new java.util.ArrayList<Attempt>();
+        try {
+            for (var invocation : invocations) attempts.add(prepare(run, invocation, phaseTools, context));
+            return attempts.stream().map(this::completeOutcome).toList();
+        } finally {
+            attempts.forEach(attempt -> { if (attempt.permit != null) attempt.permit.abort(); });
+        }
+    }
+
+    private boolean writeInvocation(ToolInvocation invocation) {
+        return catalog.descriptors().stream().anyMatch(descriptor -> descriptor.wireName().equals(invocation.wireName())
+                && descriptor.executionMode() == ExecutionMode.CONTROLLED_WRITE);
     }
 
     private Attempt prepare(AgentRunView run, ToolInvocation invocation,
@@ -128,6 +179,15 @@ public final class ToolExecutor {
             attempt.scopePassed = true;
             attempt.requireDeliverable(attempt.failureResult("FAILED", "TOOL_EXECUTION_FAILED"));
             attempt.permit.plan(plan.cost());
+            if (descriptor.executionMode() == ExecutionMode.CONTROLLED_WRITE) {
+                if (attempt.subjects.size() != 1) throw reject("DENIED", "CONTROLLED_WRITE_TARGET_REQUIRED");
+                attempt.owner = ToolEffectOwnerKey.from(context.identity());
+                attempt.inputDigest = io.nebula.ai.agent.schema.ProtocolJson.fingerprint(arguments,
+                        io.nebula.ai.agent.schema.ProtocolJson.MAX_PAYLOAD_BYTES);
+                String material = String.join("\n", attempt.owner.digest(), invocation.runId(), descriptor.toolId(),
+                        attempt.subjects.getFirst());
+                attempt.operationId = UUID.nameUUIDFromBytes(material.getBytes(StandardCharsets.UTF_8)).toString();
+            }
             return attempt;
         } catch (Exception failure) {
             attempt.early = failed(attempt, failure);
@@ -145,6 +205,94 @@ public final class ToolExecutor {
             }
             throw undeliverable;
         }
+    }
+
+    private ToolExecutionOutcome completeOutcome(Attempt attempt) {
+        AgentToolResult result = complete(attempt);
+        return new ToolExecutionOutcome(result, settleEffect(attempt, result).map(ToolEffectRecord::reference).orElse(null));
+    }
+
+    private static void requireEffectIdentity(ToolEffectIntent intent, ToolEffectRecord record) {
+        if (!record.ownerDigest().equals(intent.ownerDigest()) || !record.operationId().equals(intent.operationId())
+                || !record.runId().equals(intent.runId()) || !record.toolId().equals(intent.toolId())
+                || !record.targetRef().equals(intent.targetRef()) || !record.inputDigest().equals(intent.inputDigest())
+                || !record.beforeHash().equals(intent.beforeHash())
+                || !record.intendedAfterHash().equals(intent.intendedAfterHash())) {
+            throw new IllegalArgumentException("INVALID_EFFECT_RECORD");
+        }
+    }
+
+    private static void requireEffectIdentity(ToolEffectIntent intent, ToolEffectReference reference) {
+        if (!reference.ownerDigest().equals(intent.ownerDigest()) || !reference.operationId().equals(intent.operationId())
+                || !reference.runId().equals(intent.runId()) || !reference.toolId().equals(intent.toolId())
+                || !reference.targetRef().equals(intent.targetRef()) || !reference.inputDigest().equals(intent.inputDigest())
+                || !reference.beforeHash().equals(intent.beforeHash())
+                || !reference.intendedAfterHash().equals(intent.intendedAfterHash())) {
+            throw new IllegalArgumentException("INVALID_EFFECT_REFERENCE");
+        }
+    }
+
+    private static void requireEffectProgress(ToolEffectRecord previous, ToolEffectRecord current) {
+        if (current.revision() < previous.revision()) throw new IllegalArgumentException("EFFECT_REVISION_ROLLBACK");
+        if (current.revision() == previous.revision()) {
+            if (!current.equals(previous)) throw new IllegalArgumentException("EFFECT_REVISION_CONFLICT");
+            return;
+        }
+        long steps = current.revision() - previous.revision();
+        if (steps < minimumSteps(previous.state(), current.state())) {
+            throw new IllegalArgumentException("INVALID_EFFECT_TRANSITION");
+        }
+    }
+
+    private static long minimumSteps(ToolEffectState from, ToolEffectState to) {
+        if (from == to) return from == ToolEffectState.UNKNOWN ? 2 : Long.MAX_VALUE;
+        return switch (from) {
+            case PREPARED -> to == ToolEffectState.VERIFIED ? 2
+                    : Set.of(ToolEffectState.NOT_APPLIED, ToolEffectState.APPLIED, ToolEffectState.UNKNOWN).contains(to)
+                    ? 1 : Long.MAX_VALUE;
+            case APPLIED -> Set.of(ToolEffectState.VERIFIED, ToolEffectState.UNKNOWN).contains(to)
+                    ? 1 : Long.MAX_VALUE;
+            case UNKNOWN -> Set.of(ToolEffectState.NOT_APPLIED, ToolEffectState.APPLIED, ToolEffectState.VERIFIED).contains(to)
+                    ? 1 : Long.MAX_VALUE;
+            case NOT_APPLIED, VERIFIED -> Long.MAX_VALUE;
+        };
+    }
+
+    private Optional<ToolEffectRecord> settleEffect(Attempt attempt, AgentToolResult result) {
+        if (attempt.effect == null || attempt.owner == null || effects == null) return Optional.empty();
+        ToolEffectRecord current = attempt.effect;
+        long remaining = Math.min(TimeUnit.MILLISECONDS.toNanos(Math.max(1,
+                attempt.context.budget().remainingCommitMillis())), attempt.binding.timeout().toNanos());
+        long deadline = System.nanoTime() + remaining;
+        try {
+            ToolEffectRecord fallback = current;
+            ToolEffectRecord found = calls.call(new CancellationSignal(), deadline,
+                    local -> effects.findByOperationId(attempt.owner, attempt.effect.operationId()).orElse(fallback));
+            requireEffectIdentity(attempt.effectIntent, found);
+            requireEffectProgress(current, found);
+            current = found;
+        }
+        catch (RuntimeException unavailable) { return Optional.of(current); }
+        catch (Exception unavailable) { return Optional.of(current); }
+        if (current.state() != ToolEffectState.PREPARED || !attempt.effectCreated) return Optional.of(current);
+        ToolEffectState next = attempt.dispatched.get() ? ToolEffectState.UNKNOWN : ToolEffectState.NOT_APPLIED;
+        String observed = next == ToolEffectState.NOT_APPLIED ? current.beforeHash() : null;
+        String reason = result.error() == null ? null : result.error().code();
+        try {
+            ToolEffectRecord expected = current;
+            ToolEffectRecord update = current.transition(next, observed, attempt.context.now().toString(), reason);
+            ToolEffectRecord saved = calls.call(new CancellationSignal(), deadline,
+                    local -> effects.compareAndSet(attempt.owner, expected, update));
+            requireEffectIdentity(attempt.effectIntent, saved);
+            if (!saved.equals(update)) throw new IllegalArgumentException("EFFECT_CAS_RESULT_MISMATCH");
+            current = saved;
+        } catch (RuntimeException conflict) {
+            // 保留最后确认的 PREPARED/UNKNOWN 引用；不在失败路径发起无界二次读取。
+        } catch (Exception unavailable) {
+            // 保留最后确认的 PREPARED/UNKNOWN 引用。
+        }
+        attempt.effect = current;
+        return Optional.of(current);
     }
 
     private AgentToolResult record(Attempt attempt, AgentToolResult result) {
@@ -216,10 +364,113 @@ public final class ToolExecutor {
             try (var child = attempt.context.forTool(attempt.permit, local);
                  var settlement = local.register(attempt.permit::abort)) {
                 child.requireActive();
+                if (attempt.binding.descriptor().executionMode() == ExecutionMode.CONTROLLED_WRITE) {
+                    return invokeControlled(attempt, child);
+                }
                 attempt.dispatched.set(true);
                 return attempt.binding.source().invoke(attempt.invocation, child);
             }
         });
+    }
+
+    private AgentToolResult invokeControlled(Attempt attempt, AgentExecutionContext child) throws Exception {
+        if (!(attempt.binding.source() instanceof ControlledWriteToolSource source) || effects == null) {
+            throw reject("DENIED", "CONTROLLED_WRITE_NOT_CONFIGURED");
+        }
+        return source.withEffectLease(() -> invokeControlledLeased(attempt, source, child));
+    }
+
+    private AgentToolResult invokeControlledLeased(Attempt attempt, ControlledWriteToolSource source,
+                                                   AgentExecutionContext child) throws Exception {
+        Optional<ToolEffectRecord> found = effects.findByOperationId(attempt.owner, attempt.operationId);
+        if (found.isPresent()) {
+            if (!found.get().inputDigest().equals(attempt.inputDigest)) {
+                throw reject("DENIED", "EFFECT_DIGEST_CONFLICT");
+            }
+            requireStoredEffect(attempt, found.get());
+            attempt.effectIntent = intentFrom(found.get());
+            return reuseControlled(attempt, source, found.get(), child);
+        }
+
+        ToolEffectPreparation preparation = Objects.requireNonNull(source.prepareEffect(attempt.invocation, child));
+        if (!preparation.targetRef().equals(attempt.subjects.getFirst())) {
+            throw reject("DENIED", "EFFECT_TARGET_MISMATCH");
+        }
+        var intent = new ToolEffectIntent("2.0", attempt.owner.digest(), attempt.operationId,
+                attempt.invocation.runId(), attempt.binding.descriptor().toolId(), preparation.targetRef(),
+                attempt.inputDigest, preparation.beforeHash(), preparation.intendedAfterHash(), preparation.preparedAt());
+        attempt.effectIntent = intent;
+        ToolEffectPrepareResult prepared = Objects.requireNonNull(effects.prepare(attempt.owner, intent));
+        requireEffectIdentity(intent, prepared.record());
+        if (prepared.created() && (prepared.record().state() != ToolEffectState.PREPARED
+                || prepared.record().revision() != 0 || !prepared.record().equals(intent.prepared()))) {
+            throw new IllegalArgumentException("INVALID_EFFECT_PREPARE_RESULT");
+        }
+        attempt.effect = prepared.record();
+        attempt.effectCreated = prepared.created();
+        if (!prepared.created()) return reuseControlled(attempt, source, prepared.record(), child);
+
+        child.requireActive();
+        attempt.dispatched.set(true);
+        ToolExecutionOutcome outcome = Objects.requireNonNull(source.invokePrepared(attempt.invocation,
+                attempt.effect, attempt.owner, effects, child));
+        return acceptControlledOutcome(attempt, outcome);
+    }
+
+    private AgentToolResult reuseControlled(Attempt attempt, ControlledWriteToolSource source,
+                                            ToolEffectRecord existing, AgentExecutionContext child) throws Exception {
+        if (!existing.inputDigest().equals(attempt.inputDigest)) {
+            throw reject("DENIED", "EFFECT_DIGEST_CONFLICT");
+        }
+        requireStoredEffect(attempt, existing);
+        attempt.effect = existing;
+        if (!Set.of(ToolEffectState.APPLIED, ToolEffectState.VERIFIED).contains(existing.state())) {
+            String code = existing.state() == ToolEffectState.UNKNOWN ? "EFFECT_UNKNOWN" : "EFFECT_NOT_REPLAYABLE";
+            throw reject("DENIED", code);
+        }
+        ToolExecutionOutcome inspected = Objects.requireNonNull(source.inspectEffect(attempt.invocation,
+                existing.operationId(), attempt.owner, effects, child));
+        return acceptControlledOutcome(attempt, inspected);
+    }
+
+    private AgentToolResult acceptControlledOutcome(Attempt attempt, ToolExecutionOutcome outcome) {
+        ToolEffectReference reference = Objects.requireNonNull(outcome.effect());
+        requireEffectIdentity(attempt.effectIntent, reference);
+        requireSameEffect(attempt.effect, reference);
+        ToolEffectRecord persisted = effects.findByOperationId(attempt.owner, attempt.effect.operationId())
+                .orElseThrow(() -> new IllegalArgumentException("EFFECT_RECORD_MISSING"));
+        requireEffectIdentity(attempt.effectIntent, persisted);
+        requireStoredEffect(attempt, persisted);
+        requireEffectProgress(attempt.effect, persisted);
+        if (!persisted.reference().equals(reference)) throw new IllegalArgumentException("EFFECT_REFERENCE_MISMATCH");
+        attempt.effect = persisted;
+        return outcome.result();
+    }
+
+    private static void requireSameEffect(ToolEffectRecord expected, ToolEffectReference actual) {
+        if (!expected.ownerDigest().equals(actual.ownerDigest()) || !expected.operationId().equals(actual.operationId())
+                || !expected.runId().equals(actual.runId()) || !expected.toolId().equals(actual.toolId())
+                || !expected.targetRef().equals(actual.targetRef()) || !expected.inputDigest().equals(actual.inputDigest())
+                || !expected.beforeHash().equals(actual.beforeHash())
+                || !expected.intendedAfterHash().equals(actual.intendedAfterHash())) {
+            throw new IllegalArgumentException("EFFECT_REFERENCE_MISMATCH");
+        }
+    }
+
+    private static void requireStoredEffect(Attempt attempt, ToolEffectRecord record) {
+        if (!record.ownerDigest().equals(attempt.owner.digest()) || !record.operationId().equals(attempt.operationId)
+                || !record.runId().equals(attempt.invocation.runId())
+                || !record.toolId().equals(attempt.binding.descriptor().toolId())
+                || !record.targetRef().equals(attempt.subjects.getFirst())
+                || !record.inputDigest().equals(attempt.inputDigest)) {
+            throw new IllegalArgumentException("INVALID_EFFECT_RECORD");
+        }
+    }
+
+    private static ToolEffectIntent intentFrom(ToolEffectRecord record) {
+        return new ToolEffectIntent(record.schemaVersion(), record.ownerDigest(), record.operationId(), record.runId(),
+                record.toolId(), record.targetRef(), record.inputDigest(), record.beforeHash(),
+                record.intendedAfterHash(), record.updatedAt());
     }
 
     private void validateReceipt(Attempt attempt, AgentToolResult result) {
@@ -284,6 +535,12 @@ public final class ToolExecutor {
         private List<String> subjects;
         private boolean scopePassed;
         private AgentToolResult early;
+        private ToolEffectOwnerKey owner;
+        private volatile ToolEffectRecord effect;
+        private ToolEffectIntent effectIntent;
+        private String operationId;
+        private String inputDigest;
+        private volatile boolean effectCreated;
 
         private Attempt(ToolInvocation invocation, AgentExecutionContext context) {
             this.invocation = invocation; this.context = context;

@@ -8,6 +8,7 @@ import io.nebula.ai.agent.schema.SchemaRegistry;
 import io.nebula.ai.agent.tool.AgentToolResult;
 import io.nebula.ai.agent.tool.ToolBinding;
 import io.nebula.ai.agent.tool.ToolResultLimits;
+import io.nebula.ai.agent.tool.ToolEffectReference;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +42,11 @@ public final class RuntimeArtifacts {
         return record("TOOL_RESULT", ProtocolCodec.toolObject(result, limits(result.toolId(), tools)), context);
     }
 
+    public static Artifact effect(ToolEffectReference reference, AgentExecutionContext context) {
+        return record("2.0", "TOOL_EFFECT_REFERENCE",
+                ProtocolJson.readObject(ProtocolCodec.writeEffect(reference)), context);
+    }
+
     public static Artifact decision(String kind, Object value, AgentExecutionContext context) {
         if (!Set.of("FINALIZATION", "TERMINAL").contains(kind)) throw new IllegalArgumentException("INVALID_RECORD_KIND");
         return record(kind, ProtocolCodec.toObject(value), context);
@@ -53,7 +59,11 @@ public final class RuntimeArtifacts {
     }
 
     private static Artifact record(String kind, Map<String, Object> value, AgentExecutionContext context) {
-        return new Artifact(UUID.randomUUID().toString(), TYPE, "1.0", Map.of("kind", kind, "value", value),
+        return record("1.0", kind, value, context);
+    }
+
+    private static Artifact record(String version, String kind, Map<String, Object> value, AgentExecutionContext context) {
+        return new Artifact(UUID.randomUUID().toString(), TYPE, version, Map.of("kind", kind, "value", value),
                 List.of(), "COMPLETE", context.now().toString());
     }
 
@@ -65,11 +75,17 @@ public final class RuntimeArtifacts {
     @SuppressWarnings("unchecked")
     public static void validate(Artifact artifact, String runId, Function<String, ToolResultLimits> limits,
                                 Consumer<Artifact> businessValidator) {
-        if (!TYPE.equals(artifact.type()) || !"1.0".equals(artifact.schemaVersion()) || !artifact.evidenceRefs().isEmpty()
+        if (!TYPE.equals(artifact.type()) || !Set.of("1.0", "2.0").contains(artifact.schemaVersion()) || !artifact.evidenceRefs().isEmpty()
                 || !"COMPLETE".equals(artifact.completeness()) || !artifact.payload().keySet().equals(Set.of("kind", "value"))
                 || !(artifact.payload().get("value") instanceof Map<?, ?>)) throw new IllegalArgumentException("INVALID_RUNTIME_RECORD");
         var value = (Map<String, Object>) artifact.payload().get("value");
         String raw = ProtocolJson.write(value);
+        if (artifact.schemaVersion().equals("2.0")) {
+            if (!"TOOL_EFFECT_REFERENCE".equals(artifact.payload().get("kind"))) throw new IllegalArgumentException("INVALID_RUNTIME_RECORD");
+            var effect = ProtocolCodec.readEffect(raw);
+            if (!runId.equals(effect.runId())) throw new IllegalArgumentException("RECEIPT_RUN_MISMATCH");
+            return;
+        }
         switch (String.valueOf(artifact.payload().get("kind"))) {
             case "TOOL_RESULT" -> {
                 var result = ProtocolCodec.readTool(raw, limits.apply(String.valueOf(value.get("toolId"))));
