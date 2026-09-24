@@ -50,6 +50,12 @@ class ProtocolCodecTest {
         assertThat(ProtocolCodec.readRequest(ProtocolCodec.write(value.request()))).isEqualTo(value.request());
         assertThat(ProtocolCodec.schemas()).hasSize(12);
         ProtocolCodec.schemas().values().forEach(schema -> assertThat(SchemaRegistry.compile(JSON.writeValueAsString(schema)).metrics().nodes()).isLessThanOrEqualTo(512));
+        var largePayload = Map.<String, Object>of("values", java.util.Collections.nCopies(12_000, Map.of("value", true)));
+        var large = new AgentRunSnapshot(value.schemaVersion(), value.runId(), value.revision(), value.status(),
+                request(largePayload), value.policy(), value.catalog(), value.budget(), value.phase(), largePayload,
+                value.artifacts(), value.entities(), value.leaseUntil(), value.runDeadline(), value.eventSequence(), value.reasonCode());
+        assertThat(ProtocolCodec.fingerprint(large))
+                .isEqualTo(ProtocolCodec.fingerprint(ProtocolCodec.readSnapshot(ProtocolCodec.write(large))));
     }
     @Test void inputNullsAndExactNumbersSurviveAndCallersCannotMutateThem() {
         var nested = new LinkedHashMap<String, Object>(); nested.put("unknown", null); nested.put("score", new BigDecimal("25.0000000000000001"));
