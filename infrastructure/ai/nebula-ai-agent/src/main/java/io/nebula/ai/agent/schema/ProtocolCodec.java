@@ -60,7 +60,9 @@ public final class ProtocolCodec {
     @SuppressWarnings("unchecked")
     public static String fingerprint(Object value) {
         var fields = JSON.readValue(write(value), Map.class);
-        return ProtocolJson.fingerprint(fields, ProtocolJson.MAX_ENVELOPE_BYTES);
+        return value instanceof AgentRunSnapshot
+                ? ProtocolJson.fingerprintSnapshot(fields)
+                : ProtocolJson.fingerprint(fields, ProtocolJson.MAX_ENVELOPE_BYTES);
     }
 
     /** 已校验的协议值转为标准 JSON 对象，用于受限执行记录；不暴露序列化 SDK。 */

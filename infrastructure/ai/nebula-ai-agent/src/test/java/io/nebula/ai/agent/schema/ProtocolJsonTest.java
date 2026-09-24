@@ -87,7 +87,15 @@ class ProtocolJsonTest {
         Object tooDeep = nested;
         assertThatThrownBy(() -> ProtocolJson.write(Map.of("v", tooDeep)))
                 .hasMessage("RUN_PROTOCOL_JSON_RESOURCE_LIMIT");
-        assertThatThrownBy(() -> ProtocolJson.write(Map.of("v", java.util.Collections.nCopies(65_536, true))))
+        var overPayloadNodes = Map.<String, Object>of("v", java.util.Collections.nCopies(65_536, true));
+        assertThatThrownBy(() -> ProtocolJson.write(overPayloadNodes))
+                .hasMessage("RUN_PROTOCOL_JSON_RESOURCE_LIMIT");
+        assertThatThrownBy(() -> ProtocolJson.fingerprint(overPayloadNodes, ProtocolJson.MAX_ENVELOPE_BYTES))
+                .hasMessage("RUN_PROTOCOL_JSON_RESOURCE_LIMIT");
+        assertThat(ProtocolJson.fingerprintSnapshot(overPayloadNodes)).hasSize(64);
+        assertThat(ProtocolJson.fingerprintSnapshot(Map.of("v", java.util.Collections.nCopies(131_069, true))))
+                .hasSize(64);
+        assertThatThrownBy(() -> ProtocolJson.fingerprintSnapshot(Map.of("v", java.util.Collections.nCopies(131_070, true))))
                 .hasMessage("RUN_PROTOCOL_JSON_RESOURCE_LIMIT");
     }
 }
