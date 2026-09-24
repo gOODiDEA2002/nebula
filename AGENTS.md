@@ -18,6 +18,8 @@
 
 ### 框架制品发布
 
+默认使用 SNAPSHOT 版本。除非用户明确要求发布 Nebula 正式版，否则不得将开发版本改为正式版本或触发正式制品发布。业务项目的提交、合并、生产部署及验收授权，不包含 Nebula 正式版发布授权；不得以生产可追溯或依赖修复为由自行发布正式版。
+
 Nebula 的发布对象为 Nexus/Maven Central 制品。正式发布从 `main` 已验证提交或其受保护 tag 构建，记录版本、提交和产物校验值。实验分支只能在获准的隔离版本/仓库验证，不覆盖业务正在使用的共享 SNAPSHOT；本地验证使用独立 Maven 仓库，未经明确授权不执行影响共享仓库的 `mvn install/deploy`。
 Maven Central 上传和正式 Publish 分开：保留 `autoPublish=false`，正式 Publish 由用户本人执行，不代办 Portal 账号操作；已发布版本不得覆盖，修复使用新版本。
 本节是流程要求，远端 main 保护、MR 检查和发布触发条件仍需实际核验；CI 配置存在不等于门禁有效，未验证不得触发共享制品发布。
@@ -218,7 +220,7 @@ mvn spring-boot:run -Dlogging.level.io.nebula=DEBUG
 ## 部署与发布
 
 ### 版本管理
-- 当前开发版本：`2.1.5-SNAPSHOT`
+- 当前开发版本：`2.1.6-SNAPSHOT`
 - 正式制品采用不可变坐标：2.1.3 的既有记录见 `docs/verification/agent-runtime/2026-09-12-release-2.1.3.md`；2.1.4 的发布提交和验证见 `docs/verification/agent-runtime/2026-09-14-release-2.1.4.md`。SIA 的依赖升级与生产部署分别验收。
 - 版本号只在根 `pom.xml` 的 `<revision>` 一处维护
 - `main` 上带 `-SNAPSHOT` 的版本发到 `maven-snapshots`，不带的发到 `maven-releases`；
