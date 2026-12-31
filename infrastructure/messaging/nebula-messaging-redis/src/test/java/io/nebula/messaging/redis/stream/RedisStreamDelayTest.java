@@ -89,10 +89,10 @@ class RedisStreamDelayTest extends RedisFixture {
         long start = System.nanoTime();
         var result = producer.sendDelayMessage(topic, "a", "text", Duration.ofMillis(400));
         assertThat(result.isSuccess()).isTrue();
-        assertThat(redis.opsForStream().size(key() + ":a")).isZero();
-        assertThat(client.pullOne(topic + ":a", Duration.ofMillis(60))).isNull();
-        assertThat(redis.opsForStream().size(key() + ":a")).isZero();
-        var message = client.pullOne(topic + ":a", Duration.ofSeconds(2));
+        assertThat(redis.opsForStream().size(queueKey("a"))).isZero();
+        assertThat(client.pullOne(topic, "a", Duration.ofMillis(60))).isNull();
+        assertThat(redis.opsForStream().size(queueKey("a"))).isZero();
+        var message = client.pullOne(topic, "a", Duration.ofSeconds(2));
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         assertThat(elapsed).isBetween(400L, 1500L);
         assertThat(message).isNotNull();
@@ -132,15 +132,15 @@ class RedisStreamDelayTest extends RedisFixture {
         client.unsubscribe(topic, "a");
         producer.sendDelayMessage(topic, "a", "unsubscribed", Duration.ofMillis(120));
         Thread.sleep(230);
-        assertThat(redis.opsForStream().size(key() + ":a")).isZero();
+        assertThat(redis.opsForStream().size(queueKey("a"))).isZero();
         client.stop();
         producer.sendDelayMessage(topic, "stopped", Duration.ofMillis(120));
         Thread.sleep(230);
         assertThat(redis.opsForStream().size(key())).isZero();
         assertThat(seen).isEmpty();
         var restarted = consumer();
-        for (String name : List.of(topic, topic + ":a")) {
-            var message = restarted.pullOne(name, Duration.ofMillis(500));
+        for (String queue : List.of("", "a")) {
+            var message = restarted.pullOne(topic, queue, Duration.ofMillis(500));
             assertThat(message).isNotNull();
             assertThat(restarted.ack(message)).isTrue();
         }

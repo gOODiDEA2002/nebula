@@ -1,0 +1,147 @@
+package io.nebula.data.cache.manager;
+
+import io.nebula.data.cache.manager.impl.DefaultCacheManager;
+import io.nebula.data.cache.manager.impl.LocalCacheManager;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.data.redis.core.RedisTemplate;
+
+import java.lang.reflect.Proxy;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class CacheCompatibilityTest {
+    private final LocalCacheManager local = new LocalCacheManager();
+    private final LocalCacheManager remote = new LocalCacheManager();
+    private final MultiLevelCacheConfig config = MultiLevelCacheConfig.readOnlyConfig();
+    private final MultiLevelCacheManager cache = new MultiLevelCacheManager(local, remote, config);
+
+    @AfterEach
+    void close() {
+        local.destroy();
+        remote.destroy();
+    }
+
+    @Test
+    void opaqueProxyPreservesLegacyAsyncDispatch() {
+        var invoked = new AtomicInteger();
+        var proxy = (CacheManager) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{CacheManager.class, AsyncTtlCache.class}, (instance, method, args) -> {
+                    if (method.getName().equals("getName")) return "proxy";
+                    assertThat(method.getName()).isEqualTo("setAsync");
+                    assertThat(args).containsExactly("k", "new");
+                    invoked.incrementAndGet();
+                    return CompletableFuture.completedFuture(null);
+                });
+        new MultiLevelCacheManager(local, proxy).setAsync("k", "new").join();
+        assertThat(invoked).hasValue(1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void redisDeleteHonoursVetoInsteadOfCallingRedisDirectly() {
+        RedisTemplate<String, Object> template = mock(RedisTemplate.class);
+        var calls = new AtomicInteger();
+        var backend = new DefaultCacheManager(template) {
+            @Override public boolean delete(String key) {
+                calls.incrementAndGet();
+                return false;
+            }
+        };
+        local.set("k", "old");
+        assertThat(new MultiLevelCacheManager(local, backend).delete("k")).isFalse();
+        assertThat(calls).hasValue(1);
+        verifyNoInteractions(template);
+        assertThat(local.exists("k")).isFalse();
+    }
+
+    @Test
+    void mostSpecificAsyncOverrideChoosesTheWritePolicy() {
+        class TtlWriter extends DefaultCacheManager {
+            TtlWriter() { super(new RedisTemplate<>()); }
+            @Override public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
+                return CompletableFuture.failedFuture(new IllegalStateException("ttl"));
+            }
+        }
+        class Legacy extends TtlWriter {
+            @Override public CompletableFuture<Void> setAsync(String key, Object value) {
+                return CompletableFuture.failedFuture(new IllegalArgumentException("legacy"));
+            }
+        }
+        var wrapped = new MultiLevelCacheManager(local, new Legacy() {});
+        assertThatThrownBy(() -> wrapped.setAsync("k", "v").join()).hasCauseInstanceOf(IllegalArgumentException.class);
+        var both = new Legacy() {
+            @Override public CompletableFuture<Void> setAsync(String key, Object value) {
+                return super.setAsync(key, value);
+            }
+            @Override public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
+                return super.setAsync(key, value, ttl);
+            }
+        };
+        assertThatThrownBy(() -> new MultiLevelCacheManager(local, both).setAsync("k", "v").join())
+                .hasCauseInstanceOf(IllegalStateException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"delete", "bulk", "deleteAsync", "set", "setAsync", "expire", "persist",
+            "clear", "clearL1", "remoteEvict", "remoteClear", "counterFailure", "localExpire", "localPersist"})
+    void readOnlyLocalCopiesStillExpireOnMutation(String action) {
+        config.setNullCachingEnabled(true);
+        local.set("k", MultiLevelCacheManager.NULL_SENTINEL);
+        remote.set("k", "old");
+        config.setL2WriteEnabled(!action.startsWith("local"));
+        switch (action) {
+            case "delete" -> assertThat(cache.delete("k")).isTrue();
+            case "bulk" -> assertThat(cache.delete(List.of("k", "absent"))).isOne();
+            case "deleteAsync" -> assertThat(cache.deleteAsync("k").join()).isTrue();
+            case "set" -> cache.set("k", "new");
+            case "setAsync" -> cache.setAsync("k", "new").join();
+            case "expire" -> cache.expire("k", Duration.ofMinutes(1));
+            case "persist" -> cache.persist("k");
+            case "clear" -> cache.clear();
+            case "clearL1" -> cache.clearL1();
+            case "remoteEvict" -> cache.onRemoteEvict("k");
+            case "remoteClear" -> cache.onRemoteClear();
+            case "counterFailure" -> assertThatThrownBy(() -> cache.increment("k"))
+                    .isInstanceOf(UnsupportedOperationException.class);
+            case "localExpire" -> assertThat(cache.expire("k", Duration.ofMinutes(1))).isFalse();
+            case "localPersist" -> assertThat(cache.persist("k")).isFalse();
+            default -> fail("未知操作");
+        }
+        assertThat(cache.get("k", String.class)).isEqualTo(remote.get("k", String.class));
+        assertThat(local.exists("k")).isFalse();
+    }
+
+    @Test
+    void readOnlyCleanupFailurePreservesRemoteOutcome() {
+        var broken = mock(CacheManager.class);
+        when(broken.delete("k")).thenThrow(new IllegalStateException("evict"));
+        doThrow(new IllegalStateException("clear")).when(broken).clear();
+        var manager = new MultiLevelCacheManager(broken, remote, config);
+        manager.set("k", "v");
+        assertThat(remote.get("k", String.class)).contains("v");
+        assertThat(manager.delete("k")).isTrue();
+        manager.setAsync("k", "v").join();
+        manager.clear();
+        assertThat(remote.exists("k")).isFalse();
+        verify(broken, times(3)).delete("k");
+        verify(broken).clear();
+    }
+
+    @Test
+    void fullyDisabledLocalCacheIsNotTouched() {
+        config.setL1ReadEnabled(false);
+        local.set("k", "old");
+        cache.set("k", "v");
+        cache.delete("k");
+        cache.clear();
+        assertThat(local.get("k", String.class)).contains("old");
+    }
+}

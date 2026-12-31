@@ -35,7 +35,7 @@ class RoundRobinIsolationTest {
         var b = pool(null, null, 9000);
         assertThat(balancer.choose(a)).isSameAs(a.getFirst());
         assertThat(balancer.choose(b)).isSameAs(b.getFirst());
-        assertThat(balancer.choose(a.reversed())).isSameAs(a.getFirst());
+        assertThat(balancer.choose(a.reversed())).isSameAs(a.getLast());
         assertThat(balancer.choose(b)).isSameAs(b.getLast());
     }
 
@@ -81,5 +81,42 @@ class RoundRobinIsolationTest {
         balancer.choose(pool("new", "prod", 8000));
         assertThat(balancer.choose(hot)).isSameAs(hot.getLast());
         assertThat(balancer.choose(stale)).isSameAs(stale.getFirst());
+    }
+
+    @Test
+    void reorderAndFreshInstancesKeepPhysicalRotation() {
+        var pair = pool("order", "main", 8000);
+        for (int i = 0; i < 100; i++) {
+            assertThat(balancer.choose(i % 2 == 0 ? pair : pair.reversed())).isSameAs(pair.get(i % 2));
+        }
+        var three = new java.util.ArrayList<>(pool("three", "main", 8000));
+        three.add(pool("three", "main", 9000).getFirst());
+        var order = List.copyOf(three);
+        for (int i = 0; i < 60; i++) {
+            assertThat(balancer.choose(three)).isSameAs(order.get(i % 3));
+            java.util.Collections.rotate(three, 1);
+        }
+        var fresh = pool("three", "main", 8000);
+        assertThat(balancer.choose(fresh.reversed())).isSameAs(fresh.getFirst());
+    }
+
+    @Test
+    void changedWeightsResetScoresButEquivalentSnapshotsKeepProgress() {
+        var weighted = new WeightedRoundRobinLoadBalancer();
+        var nodes = pool("orders", "prod", 8000);
+        nodes.getFirst().setWeight(1000);
+        nodes.getLast().setWeight(1);
+        for (int i = 0; i < 490; i++) weighted.choose(nodes);
+        nodes.getFirst().setWeight(1);
+        assertThat(IntStream.range(0, 400).filter(i -> weighted.choose(nodes) == nodes.getFirst()).count())
+                .isEqualTo(200);
+        int first = 0;
+        for (int i = 0; i < 400; i++) {
+            var fresh = pool("orders", "prod", 8000);
+            fresh.getFirst().setWeight(3);
+            fresh.getLast().setWeight(1);
+            if (weighted.choose(i % 2 == 0 ? fresh : fresh.reversed()) == fresh.getFirst()) first++;
+        }
+        assertThat(first).isEqualTo(300);
     }
 }

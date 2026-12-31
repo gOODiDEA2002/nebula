@@ -333,4 +333,60 @@ class NativeVectorStoreIntegrationTest {
                 .extracting(Document::getId).containsExactly("control", "text", "inactive");
         verifyNoInteractions(model);
     }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
+    void identicalContentAndMetadataCannotConfirmAnUndeliveredEmbedding() throws Exception {
+        var api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
+        var store = new NativeChromaVectorStore(api, model, collection, true);
+        var service = service(store);
+        store.afterPropertiesSet();
+        try {
+            var doc = Document.simple("original", "fixed");
+            when(model.embed(anyList(), any(), any()))
+                    .thenReturn(List.of(new float[]{1, 0, 0, 0}))
+                    .thenReturn(List.of(new float[]{0.5f, 0.5f, 0, 0}))
+                    .thenReturn(List.of(new float[]{0, 1, 0, 0}));
+            assertThat(service.update(doc)).isTrue();
+            assertThat(service.update(Document.simple("control", "other"))).isTrue();
+            var query = List.of(0d, 1d, 0d, 0d);
+            assertThat(service.searchByVector(query, 1).getDocumentIds()).containsExactly("control");
+            clearInvocations(api, model);
+            doThrow(new RuntimeException(new java.io.IOException("请求未送达")))
+                    .doAnswer(call -> {
+                        call.callRealMethod();
+                        throw new RuntimeException(new java.io.IOException("确认丢失"));
+                    }).when(api).upsertEmbeddings(any(), any(), any(), any());
+            assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class)
+                    .hasMessageContaining("结果未知").hasRootCauseMessage("请求未送达");
+            assertThat(service.searchByVector(query, 1).getDocumentIds()).containsExactly("control");
+            assertThat(service.update(doc)).isTrue();
+            assertThat(service.searchByVector(query, 1).getDocumentIds()).containsExactly("original");
+            verify(api, times(2)).upsertEmbeddings(any(), any(), any(), any());
+            verify(api, times(4)).getEmbeddings(any(), any(), any(), any());
+            verify(model, times(2)).embed(anyList(), any(), any());
+            verify(api, never()).deleteEmbeddings(any(), any(), any(), any());
+        } finally {
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+        }
+    }
+
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
+    void confirmedCosineReplacementAcceptsObservedRounding() throws Exception {
+        var api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
+        var store = new NativeChromaVectorStore(api, model, collection, true);
+        var service = service(store);
+        store.afterPropertiesSet();
+        try {
+            var doc = Document.simple("original", "fixed");
+            var vector = new float[]{0.1f, 0.12345678f, -1.2345678f, 120f, (float) Math.PI, 1.2345678e-5f};
+            when(model.embed(anyList(), any(), any())).thenReturn(List.of(vector));
+            assertThat(service.update(doc)).isTrue();
+            verify(model).embed(anyList(), any(), any());
+        } finally {
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+        }
+    }
 }

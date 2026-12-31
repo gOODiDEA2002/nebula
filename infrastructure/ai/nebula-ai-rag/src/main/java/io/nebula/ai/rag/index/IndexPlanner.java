@@ -3,6 +3,7 @@ package io.nebula.ai.rag.index;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -25,9 +26,22 @@ import java.util.Set;
 public class IndexPlanner {
 
     static List<SourceDocument> readSnapshot(DocumentSource source, String sourceName) {
-        List<SourceDocument> documents = Collections.unmodifiableList(new ArrayList<>(source.snapshot()));
+        // 数据源可能跨轮复用文档，管线计算的摘要只属于本轮快照。
+        var documents = new ArrayList<>(source.snapshot());
+        documents.replaceAll(doc -> {
+            if (doc == null) {
+                return null; // 由 uniqueIds 统一给出位置和来源
+            }
+            var copy = new SourceDocument(doc.getId(), doc.getContent(), doc.getFormat());
+            copy.setContentHash(doc.getContentHash());
+            var metadata = doc.getMetadata();
+            if (metadata != null) {
+                copy.setMetadata(new LinkedHashMap<>(metadata));
+            }
+            return copy;
+        });
         uniqueIds(sourceName, documents);
-        return documents;
+        return Collections.unmodifiableList(documents);
     }
 
     private static Set<String> uniqueIds(String source, List<SourceDocument> documents) {

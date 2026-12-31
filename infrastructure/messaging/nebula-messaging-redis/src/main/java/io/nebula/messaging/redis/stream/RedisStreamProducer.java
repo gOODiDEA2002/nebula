@@ -44,7 +44,7 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
     public SendResult send(Message<T> message) {
         long startTime = System.currentTimeMillis();
         try {
-            String streamKey = buildStreamKey(RedisMessageAddress.name(message.getTopic(), message.getQueue()));
+            String streamKey = buildStreamKey(message.getTopic(), message.getQueue());
             String messageId = generateMessageId();
             message.setId(messageId);
             message.setSendTime(LocalDateTime.now());
@@ -159,7 +159,7 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
             var now = LocalDateTime.now();
             var message = Message.<T>builder().id(id).topic(topic).queue(queue).payload(payload)
                     .createTime(now).sendTime(now).build();
-            StreamKeys keys = new StreamKeys(buildStreamKey(RedisMessageAddress.name(topic, queue)));
+            StreamKeys keys = new StreamKeys(buildStreamKey(topic, queue));
             StreamDelay.enqueue(redisTemplate, keys, delay, id, serializer.serialize(message));
             long elapsed = System.currentTimeMillis() - start;
             stats.recordSuccess(elapsed);
@@ -283,8 +283,8 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
     /**
      * 构建 Stream 键名
      */
-    private String buildStreamKey(String topic) {
-        return RedisMessageAddress.stream(properties.getChannelPrefix(), topic);
+    private String buildStreamKey(String topic, String queue) {
+        return RedisMessageAddress.stream(properties.getChannelPrefix(), topic, queue);
     }
 
     /**

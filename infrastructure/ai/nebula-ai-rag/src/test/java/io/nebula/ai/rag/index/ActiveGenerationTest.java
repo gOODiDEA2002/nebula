@@ -20,6 +20,51 @@ class ActiveGenerationTest {
     final Store b = new Store("b");
 
     @Test
+    void reusedSourceObjectGetsAFreshHashPerRunWithoutChangingTheSource() {
+        var doc = new SourceDocument("d", "v1", "markdown");
+        var src = mock(DocumentSource.class);
+        when(src.name()).thenReturn("src");
+        when(src.snapshot()).thenReturn(List.of(doc));
+        a.prepare("docs");
+        var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
+                List.of(a.sinkFor("docs")), repo, new IndexPlanner());
+        assertThat(pipeline.run(src).getAdded()).isOne();
+        doc.setContent("v2");
+        assertThat(pipeline.run(src).getUpdated()).isOne();
+        assertThat(pipeline.run(src).getUpdated()).isZero();
+        assertThat(a.writes).isEqualTo(2);
+        assertThat(a.stores.get("docs")).containsEntry("d#0", "v2");
+        assertThat(doc.getContentHash()).isNull();
+
+        doc.setContentHash("source-defined");
+        doc.setMetadata(new LinkedHashMap<>(Map.of("field", "original")));
+        var copy = IndexPlanner.readSnapshot(src, "src").getFirst();
+        copy.getMetadata().put("field", "changed");
+        assertThat(doc.getMetadata()).containsEntry("field", "original");
+        assertThat(pipeline.run(src).getUpdated()).isOne();
+        assertThat(repo.load("src").get("d").getContentHash()).isEqualTo("source-defined");
+    }
+
+    @Test
+    void failedRebuildAndResumeLeaveBlankSourceHashIntact() {
+        var doc = new SourceDocument("d", "v1", "markdown");
+        doc.setContentHash(" ");
+        var src = mock(DocumentSource.class);
+        when(src.name()).thenReturn("src");
+        when(src.snapshot()).thenReturn(List.of(doc));
+        var rebuild = new ReindexPipeline(src, List.of(a.target(), b.target()), repo,
+                new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2);
+        b.failIngest = true;
+        assertThat(rebuild.reindex().getFailureStage()).isEqualTo(ReindexReport.STAGE_INDEX);
+        assertThat(doc.getContentHash()).isEqualTo(" ");
+        b.failIngest = false;
+        assertThat(rebuild.reindex().isSuccessful()).isTrue();
+        assertThat(doc.getContentHash()).isEqualTo(" ");
+        assertThat(a.writes).isOne();
+        assertThat(b.data(1)).containsEntry("d#0", "v1");
+    }
+
+    @Test
     void incrementalReadsAndWritesOnlyTheActivePhysicalGeneration() {
         assertThat(rebuild().isSuccessful()).isTrue();
         source.text = "second";

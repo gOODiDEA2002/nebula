@@ -529,4 +529,24 @@ class MultiLevelRedisIntegrationTest {
             client.destroy();
         }
     }
+
+    @Test
+    void legacyRedisSubclassCanWrapWritesAndRejectDeletes() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var wrapped = new DefaultCacheManager(template) {
+            @Override public CompletableFuture<Void> setAsync(String key, Object value) {
+                return super.setAsync(key, "wrapped-" + value);
+            }
+            @Override public boolean delete(String key) { return false; }
+        };
+        wrapped.setKeyPrefix(prefix);
+        var manager = new MultiLevelCacheManager(first, wrapped);
+        manager.setAsync("legacy", "plain").join();
+        assertThat(remote.get("legacy", String.class)).contains("wrapped-plain");
+        assertThat(new StringRedisTemplate(factory).getExpire(prefix + "legacy")).isEqualTo(-1L);
+        assertThat(manager.delete("legacy")).isFalse();
+        assertThat(remote.exists("legacy")).isTrue();
+        assertThat(first.exists("legacy")).isFalse();
+    }
 }

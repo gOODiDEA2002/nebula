@@ -4,6 +4,7 @@ import io.nebula.messaging.core.consumer.MessageHandler;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.redis.config.RedisMessagingProperties;
 import io.nebula.messaging.redis.support.RedisMessageSerializer;
+import io.nebula.messaging.redis.support.RedisMessageAddress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -61,6 +62,10 @@ abstract class RedisFixture {
         return properties.getChannelPrefix() + "stream:" + topic;
     }
 
+    String queueKey(String queue) {
+        return RedisMessageAddress.stream(properties.getChannelPrefix(), topic, queue);
+    }
+
     MessageHandler<String> handler(Consumer<Message<String>> action) {
         return new MessageHandler<>() {
             public void handle(Message<String> message) { action.accept(message); }
@@ -74,8 +79,13 @@ abstract class RedisFixture {
         listener.stop();
         executor.close();
         List<String> keys = new ArrayList<>();
-        try (var cursor = redis.scan(ScanOptions.scanOptions().match("*" + topic + "*").count(100).build())) {
-            cursor.forEachRemaining(keys::add);
+        // 保留完整的三字节分组，匹配以本用例随机主题开头的所有编码地址。
+        String encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                topic.substring(0, topic.length() / 3 * 3).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        for (String token : List.of(topic, encoded)) {
+            try (var cursor = redis.scan(ScanOptions.scanOptions().match("*" + token + "*").count(100).build())) {
+                cursor.forEachRemaining(keys::add);
+            }
         }
         try {
             // 同一用例中不同队列的键可能分属不同槽。

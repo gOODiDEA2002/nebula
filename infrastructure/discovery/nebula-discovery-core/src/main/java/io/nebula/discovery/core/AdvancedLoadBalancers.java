@@ -15,7 +15,18 @@ import java.util.concurrent.atomic.AtomicLong;
 class WeightedRoundRobinLoadBalancer implements LoadBalancer {
     private record ServiceKey(String service, String group) {}
     private record InstanceKey(String cluster, String id, String ip, int port) {}
-    private record Round(Map<InstanceKey, Long> weights, int selected) {}
+    private record Round(Map<InstanceKey, Score> nodes, int selected) {}
+
+    private static final class Score {
+        final int weight;
+        final int index;
+        long current;
+
+        Score(int weight, int index) {
+            this.weight = weight;
+            this.index = index;
+        }
+    }
 
     private final Map<ServiceKey, Round> rounds = new ConcurrentHashMap<>();
 
@@ -36,34 +47,36 @@ class WeightedRoundRobinLoadBalancer implements LoadBalancer {
     }
 
     private Round nextRound(List<ServiceInstance> instances, Round last) {
-        Map<InstanceKey, Long> weights = HashMap.newHashMap(instances.size());
-        InstanceKey winner = null;
-        long highest = Long.MIN_VALUE;
-        long total = 0;
-        int selected = -1;
-        int index = -1;
+        // 只保存当轮的数值和位置，注册中心可原地修改实例。
+        var nodes = LinkedHashMap.<InstanceKey, Score>newLinkedHashMap(instances.size());
+        boolean resume = last != null;
+        int index = 0;
         for (ServiceInstance instance : instances) {
+            if (instance.isAvailable()) {
+                var key = new InstanceKey(instance.getClusterName(), instance.getInstanceId(),
+                        instance.getIp(), instance.getPort());
+                var score = new Score(Math.max(1, (int) instance.getWeight()), index);
+                if (resume) {
+                    Score previous = last.nodes.get(key);
+                    resume = previous != null && previous.weight == score.weight;
+                    if (resume) score.current = previous.current;
+                }
+                nodes.put(key, score);
+            }
             index++;
-            if (!instance.isAvailable()) {
-                continue;
-            }
-            var key = new InstanceKey(instance.getClusterName(), instance.getInstanceId(),
-                    instance.getIp(), instance.getPort());
-            int weight = Math.max(1, (int) instance.getWeight());
-            long current = weight + (last == null ? 0L : last.weights().getOrDefault(key, 0L));
-            weights.put(key, current);
-            total += weight;
-            if (current > highest) {
-                winner = key;
-                highest = current;
-                selected = index;
-            }
         }
-        if (winner == null) {
-            return null;
+        if (nodes.isEmpty()) return null;
+        // 任一权重变化或成员退出都要丢弃整组旧分数，单纯换序则继续。
+        resume = resume && last.nodes.size() == nodes.size();
+        Score winner = null;
+        long total = 0;
+        for (Score score : nodes.values()) {
+            score.current = score.weight + (resume ? score.current : 0L);
+            total += score.weight;
+            if (winner == null || score.current > winner.current) winner = score;
         }
-        weights.put(winner, weights.size() == 1 ? 0L : highest - total);
-        return new Round(weights, selected);
+        winner.current -= total;
+        return new Round(nodes, winner.index);
     }
 }
 

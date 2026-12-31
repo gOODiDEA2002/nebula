@@ -4,6 +4,7 @@ import io.nebula.data.cache.manager.impl.DefaultCacheManager;
 import io.nebula.data.cache.sync.CacheInvalidationBroadcaster;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.Assert;
+import org.springframework.util.ClassUtils;
 
 import java.time.Duration;
 import java.util.*;
@@ -46,17 +47,20 @@ public class MultiLevelCacheManager implements CacheManager {
     private final MultiLevelCacheConfig config;
     
     private final CacheWriteOrder<Load> writes = new CacheWriteOrder<>();
-    // 每个管理器独立跟踪当前线程的嵌套加载。null 表示仍在执行 supplier，
-    // 非空值只在通过可覆写的 set 入口提交加载结果时使用。
-    private final ThreadLocal<Map<String, Load>> loading = new ThreadLocal<>();
+    // 按进入顺序保存本线程拥有的加载，末项是发起下一次嵌套调用的父加载。
+    private final ThreadLocal<LinkedHashMap<String, Load>> loading = new ThreadLocal<>();
+    private final Object dependencies = new Object();
 
     private static final class RecursiveLoadException extends IllegalStateException {
         RecursiveLoadException(String key) {
-            super("同线程递归加载缓存键: " + key);
+            super("递归加载缓存键: " + key);
         }
     }
 
     private static final class Load {
+        // 同步嵌套调用只会同时依赖一个子加载。该字段只在 dependencies 锁下访问。
+        private Load child;
+        private boolean publishing;
         private final CompletableFuture<Object> result = new CompletableFuture<>();
         // 只有第一个等待者可接手。其余调用方始终等待同一个最终结果。
         private final AtomicBoolean hasStandby = new AtomicBoolean();
@@ -145,7 +149,8 @@ public class MultiLevelCacheManager implements CacheManager {
     private void store(String key, Object value, Duration duration) {
         long version = stripe(key).version;
         var active = loading.get();
-        Load publication = active == null ? null : active.get(key);
+        Load owner = active == null ? null : active.get(key);
+        Load publication = owner != null && owner.publishing ? owner : null;
         try (var turn = writes.reserveSet(key, publication)) {
             if (turn == null) {
                 return;
@@ -284,18 +289,26 @@ public class MultiLevelCacheManager implements CacheManager {
             stripe.version++;
             if (config.isL1WriteEnabled() && (unchanged || !config.isL2WriteEnabled())) {
                 write.run();
-            } else if (config.isL1WriteEnabled() || config.isL1WriteBackEnabled()) {
-                // 并发覆盖写入时无法推断 L2 的实际写入顺序，下次从 L2 重读。
-                l1Cache.delete(key);
+            } else if (canHaveLocalCopy()) {
+                // 只读副本和并发覆盖后的副本都需要从 L2 重读。
+                try {
+                    l1Cache.delete(key);
+                } catch (RuntimeException failure) {
+                    log.error("驱逐本地缓存失败: key={}", key, failure);
+                }
             }
         }
+    }
+
+    private boolean canHaveLocalCopy() {
+        return config.isL1ReadEnabled() || config.isL1WriteEnabled() || config.isL1WriteBackEnabled();
     }
 
     private boolean evictLocal(String key) {
         Stripe stripe = stripe(key);
         synchronized (stripe) {
             stripe.version++;
-            return (config.isL1WriteEnabled() || config.isL1WriteBackEnabled()) && l1Cache.delete(key);
+            return canHaveLocalCopy() && l1Cache.delete(key);
         }
     }
 
@@ -305,7 +318,7 @@ public class MultiLevelCacheManager implements CacheManager {
                 stripe.version++;
             }
         }
-        if (config.isL1WriteEnabled() || config.isL1WriteBackEnabled()) {
+        if (canHaveLocalCopy()) {
             l1Cache.clear();
         }
     }
@@ -342,14 +355,36 @@ public class MultiLevelCacheManager implements CacheManager {
         }
         Load mine = new Load();
         Load current = writes.joinLoad(key, mine);
-        if (current == null) {
-            return load(key, type, supplier, duration, mine, null);
+        Load target = current == null ? mine : current;
+        Load parent = active == null ? null : active.lastEntry().getValue();
+        if (parent != null) {
+            // 新建子加载也要登记，否则 A 同步加载 B，B 等 C，C 等 A 时会漏判。
+            synchronized (dependencies) {
+                for (Load node = target; node != null && !node.result.isDone(); node = node.child) {
+                    if (node == parent) {
+                        throw new RecursiveLoadException(key);
+                    }
+                }
+                parent.child = target;
+            }
         }
-        RuntimeException failure = current.awaitHandoff();
-        if (failure == null) {
-            return (T) current.awaitResult();
+        try {
+            RuntimeException failure = current == null ? null : current.awaitHandoff();
+            if (current != null && failure == null) {
+                return (T) current.awaitResult();
+            }
+            return load(key, type, supplier, duration, target, failure);
+        } finally {
+            unlink(parent);
         }
-        return load(key, type, supplier, duration, current, failure);
+    }
+
+    private void unlink(Load parent) {
+        if (parent != null) {
+            synchronized (dependencies) {
+                parent.child = null;
+            }
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -373,15 +408,15 @@ public class MultiLevelCacheManager implements CacheManager {
             if (cached == null) {
                 var active = loading.get();
                 if (active == null) {
-                    active = new HashMap<>();
+                    active = new LinkedHashMap<>();
                     loading.set(active);
                 }
-                active.put(key, null);
+                active.put(key, load);
                 try {
                     callingSupplier = true;
                     value = supplier.get();
                     callingSupplier = false;
-                    active.put(key, load);
+                    load.publishing = true;
                     cacheLoadedValue(key, value, duration);
                 } finally {
                     active.remove(key);
@@ -397,6 +432,11 @@ public class MultiLevelCacheManager implements CacheManager {
         } catch (Throwable failure) {
             if (firstFailure == null && callingSupplier && load.hasStandby.get()
                     && failure instanceof RuntimeException e && canRecover(e)) {
+                // 原调用方即将失败返回，先解除它的依赖，避免接手者反向调用时误判。
+                var active = loading.get();
+                if (active != null) {
+                    unlink(active.lastEntry().getValue());
+                }
                 load.handoff.complete(e);
             } else {
                 load.result.completeExceptionally(failure);
@@ -470,8 +510,7 @@ public class MultiLevelCacheManager implements CacheManager {
             turn.await();
             if (config.isL2WriteEnabled()) {
                 try {
-                    return l2Cache instanceof DefaultCacheManager redis
-                            ? redis.deleteConfirmed(key) : l2Cache.delete(key);
+                    return l2Cache.delete(key);
                 } finally {
                     invalidateCopies(key);
                 }
@@ -540,7 +579,7 @@ public class MultiLevelCacheManager implements CacheManager {
                 if (config.isL1WriteEnabled() && ttl.isPositive()) {
                     return l1Cache.expire(key, ttl);
                 }
-                if (config.isL1WriteEnabled() || config.isL1WriteBackEnabled()) {
+                if (canHaveLocalCopy()) {
                     l1Cache.delete(key);
                 }
                 return false;
@@ -579,7 +618,15 @@ public class MultiLevelCacheManager implements CacheManager {
         try (var turn = writes.reserveMutation(key)) {
             turn.await();
             if (!config.isL2WriteEnabled()) {
-                return config.isL1WriteEnabled() && l1Cache.persist(key);
+                if (!config.isL1WriteEnabled()) {
+                    evictCopy(key);
+                    return false;
+                }
+                Stripe stripe = stripe(key);
+                synchronized (stripe) {
+                    stripe.version++;
+                    return l1Cache.persist(key);
+                }
             }
             try {
                 return l2Cache.persist(key);
@@ -812,6 +859,28 @@ public class MultiLevelCacheManager implements CacheManager {
     }
     
     // ========== 异步操作 ==========
+
+    // Redis 基类新增 TTL 能力后，旧扩展可能只覆盖了两参数方法。由声明层级决定优先级，
+    // 不在 Redis 基类内部反向调用旧入口，否则旧扩展调用 super 时会递归。
+    private static final ClassValue<Boolean> USE_ASYNC_TTL = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            if (java.lang.reflect.Proxy.isProxyClass(type)) {
+                return false;
+            }
+            Class<?> userClass = ClassUtils.getUserClass(type);
+            if (!DefaultCacheManager.class.isAssignableFrom(userClass)) {
+                return true;
+            }
+            try {
+                var legacy = userClass.getMethod("setAsync", String.class, Object.class);
+                var timed = userClass.getMethod("setAsync", String.class, Object.class, Duration.class);
+                return legacy.getDeclaringClass().isAssignableFrom(timed.getDeclaringClass());
+            } catch (NoSuchMethodException | SecurityException e) {
+                return false;
+            }
+        }
+    };
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
@@ -821,7 +890,7 @@ public class MultiLevelCacheManager implements CacheManager {
             if (!config.isL2WriteEnabled()) {
                 return CompletableFuture.completedFuture(null);
             }
-            return l2Cache instanceof AsyncTtlCache backend
+            return l2Cache instanceof AsyncTtlCache backend && USE_ASYNC_TTL.get(backend.getClass())
                     ? backend.setAsync(key, value, ttl) : l2Cache.setAsync(key, value);
         }, (ignored, start) -> {
             storeLocal(key, value, ttl, start.version(), start.nanos());
@@ -919,10 +988,14 @@ public class MultiLevelCacheManager implements CacheManager {
             try {
                 clearLocal();
             } catch (RuntimeException failure) {
-                if (remoteFailure == null) {
+                if (remoteFailure != null) {
+                    combine(remoteFailure, failure);
+                } else if (config.isL2WriteEnabled() && !config.isL1WriteEnabled() && !config.isL1WriteBackEnabled()) {
+                    // 只读 L1 的清理不能改变已完成的远端操作结果。
+                    log.error("清理只读本地缓存失败", failure);
+                } else {
                     throw failure;
                 }
-                combine(remoteFailure, failure);
             } finally {
                 broadcastClear();
             }

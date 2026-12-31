@@ -1,6 +1,9 @@
 package io.nebula.discovery.core;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
@@ -62,9 +65,27 @@ class LoadBalanceContext {
  */
 class RoundRobinLoadBalancer implements LoadBalancer {
     private static final int MAX_GROUPS = 1024;
-    private final LinkedHashMap<ServiceKey, Integer> cursors = new LinkedHashMap<>(16, 0.75f, true);
+    private final LinkedHashMap<ServiceKey, Cursor> cursors = new LinkedHashMap<>(16, 0.75f, true);
 
-    private record Endpoint(String id, String cluster, String ip, int port) {}
+    private record Endpoint(String id, String cluster, String ip, int port) {
+        static Endpoint of(ServiceInstance instance) {
+            return new Endpoint(instance.getInstanceId(), instance.getClusterName(), instance.getIp(), instance.getPort());
+        }
+    }
+
+    private record Cursor(List<Endpoint> order, int next) {
+        boolean matches(List<ServiceInstance> available) {
+            if (order.size() != available.size()) return false;
+            for (int i = 0; i < order.size(); i++) {
+                var key = order.get(i);
+                var node = available.get(i);
+                if (key.port != node.getPort() || !Objects.equals(key.ip, node.getIp())
+                        || !Objects.equals(key.id, node.getInstanceId())
+                        || !Objects.equals(key.cluster, node.getClusterName())) return false;
+            }
+            return true;
+        }
+    }
 
     private record ServiceKey(String name, String group, Set<Endpoint> anonymous) {
         static ServiceKey of(List<ServiceInstance> instances) {
@@ -76,7 +97,7 @@ class RoundRobinLoadBalancer implements LoadBalancer {
             }
             // 手工组装的列表可能没有服务名。地址集合不随排序和健康状态改变。
             Set<Endpoint> endpoints = instances.stream()
-                    .map(i -> new Endpoint(i.getInstanceId(), i.getClusterName(), i.getIp(), i.getPort()))
+                    .map(Endpoint::of)
                     .collect(Collectors.toUnmodifiableSet());
             return new ServiceKey(null, group, endpoints);
         }
@@ -88,21 +109,38 @@ class RoundRobinLoadBalancer implements LoadBalancer {
             return null;
         }
         List<ServiceInstance> available = instances.stream().filter(ServiceInstance::isAvailable).toList();
-        if (available.isEmpty()) {
-            return null;
-        }
-        int index = nextIndex(ServiceKey.of(instances), available.size());
-        return available.get(index);
+        return available.isEmpty() ? null : next(ServiceKey.of(instances), available);
     }
 
-    private synchronized int nextIndex(ServiceKey key, int size) {
-        // 只保存下一位置，实例数量变化时重新取模，计数不会累积到溢出。
-        int current = cursors.getOrDefault(key, 0) % size;
-        cursors.put(key, (current + 1) % size);
-        if (cursors.size() > MAX_GROUPS) {
-            cursors.pollFirstEntry();
+    private synchronized ServiceInstance next(ServiceKey key, List<ServiceInstance> available) {
+        Cursor cursor = cursors.get(key);
+        ServiceInstance selected;
+        if (cursor != null && cursor.matches(available)) {
+            selected = available.get(cursor.next);
+        } else {
+            // 保留在线节点的顺序，下一候选下线时顺延。新节点按首次出现顺序追加。
+            var nodes = LinkedHashMap.<Endpoint, ServiceInstance>newLinkedHashMap(available.size());
+            for (var node : available) nodes.put(Endpoint.of(node), node);
+            var order = new ArrayList<Endpoint>(nodes.size());
+            var added = new LinkedHashSet<>(nodes.keySet());
+            int next = -1;
+            if (cursor != null) {
+                for (int i = 0; i < cursor.order.size(); i++) {
+                    Endpoint endpoint = cursor.order.get(i);
+                    if (added.remove(endpoint)) {
+                        if (i >= cursor.next && next < 0) next = order.size();
+                        order.add(endpoint);
+                    }
+                }
+            }
+            order.addAll(added);
+            cursor = new Cursor(order, Math.max(0, next));
+            Endpoint target = order.get(cursor.next);
+            selected = nodes.get(target);
         }
-        return current;
+        cursors.put(key, new Cursor(cursor.order, (cursor.next + 1) % cursor.order.size()));
+        if (cursors.size() > MAX_GROUPS) cursors.pollFirstEntry();
+        return selected;
     }
 }
 

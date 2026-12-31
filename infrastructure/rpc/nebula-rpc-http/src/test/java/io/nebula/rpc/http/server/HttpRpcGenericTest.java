@@ -87,4 +87,50 @@ class HttpRpcGenericTest {
         server.registerService("svc", Base.class, new Base<>());
         assertThat(send("nested", List.class, List.of(List.of(new Item("a")))).getStatusCode().value()).isEqualTo(400);
     }
+
+    public interface Overloaded extends Service {
+        String save(String value);
+        String array(String[] values);
+    }
+
+    public static class OverloadedImpl extends Impl implements Overloaded {
+        public String save(String value) { return "text-" + value; }
+        public String array(String[] values) { return "strings"; }
+        public String hidden(Item value) { return "hidden"; }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "jdk", "cglib", "plainJdk"})
+    void resolvesConcreteSignaturesOnExposedOverloads(String mode) {
+        var target = new OverloadedImpl();
+        var calls = new AtomicInteger();
+        Overloaded service = target;
+        if (mode.equals("plainJdk")) {
+            service = (Overloaded) java.lang.reflect.Proxy.newProxyInstance(Overloaded.class.getClassLoader(),
+                    new Class<?>[]{Overloaded.class}, (proxy, method, args) -> {
+                        calls.incrementAndGet();
+                        return method.invoke(target, args);
+                    });
+        } else if (!mode.equals("direct")) {
+            var factory = new ProxyFactory(target);
+            factory.setProxyTargetClass(mode.equals("cglib"));
+            factory.addAdvice((MethodInterceptor) call -> {
+                calls.incrementAndGet();
+                return call.proceed();
+            });
+            service = (Overloaded) factory.getProxy();
+        }
+        server.registerService("svc", Overloaded.class, service);
+        Item item = new Item("ok");
+        assertThat(send("save", Item.class, item).getBody().getResult()).isEqualTo("ok");
+        assertThat(send("save", Object.class, item).getBody().getResult()).isEqualTo("ok");
+        assertThat(send("save", String.class, "ok").getBody().getResult()).isEqualTo("text-ok");
+        assertThat(send("array", Item[].class, new Item[]{item}).getBody().getResult()).isEqualTo("Item");
+        assertThat(send("save", null, item).getStatusCode().value()).isEqualTo(404);
+        assertThat(send("save", Item.class, List.of(item)).getStatusCode().value()).isEqualTo(400);
+        if (mode.equals("jdk") || mode.equals("plainJdk")) {
+            assertThat(send("hidden", Item.class, item).getStatusCode().value()).isEqualTo(404);
+        }
+        assertThat(calls.get()).isEqualTo(mode.equals("direct") ? 0 : 4);
+    }
 }

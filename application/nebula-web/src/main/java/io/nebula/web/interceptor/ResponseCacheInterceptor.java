@@ -2,6 +2,7 @@ package io.nebula.web.interceptor;
 
 import io.nebula.web.autoconfigure.WebProperties;
 import io.nebula.web.cache.CacheKeyGenerator;
+import io.nebula.web.cache.DefaultCacheKeyGenerator;
 import io.nebula.web.cache.CachedResponse;
 import io.nebula.web.cache.ResponseCache;
 import io.nebula.web.cache.ResponseCacheable;
@@ -35,6 +36,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
 
     private final ResponseCache responseCache;
     private final CacheKeyGenerator keyGenerator;
+    private final boolean headerDeclarationApplies;
     private final WebProperties.Cache config;
     private final LongSupplier clock;
 
@@ -50,6 +52,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
         this.clock = clock;
         this.responseCache = responseCache;
         this.keyGenerator = keyGenerator;
+        this.headerDeclarationApplies = headerDeclarationApplies(keyGenerator);
         this.config = config;
     }
 
@@ -179,8 +182,22 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 .allMatch(header -> supportsVary(header.getValue()));
     }
 
+    // 旧子类改写键算法后，父类声明的请求头可能已不在实际键中。
+    private static boolean headerDeclarationApplies(CacheKeyGenerator generator) {
+        if (java.lang.reflect.Proxy.isProxyClass(generator.getClass())) return false;
+        if (!(generator instanceof DefaultCacheKeyGenerator)) return true;
+        Class<?> type = org.springframework.util.ClassUtils.getUserClass(generator);
+        try {
+            Class<?> algorithm = type.getMethod("generateKey", HttpServletRequest.class).getDeclaringClass();
+            Class<?> coverage = type.getMethod("includesHeader", String.class).getDeclaringClass();
+            return algorithm.isAssignableFrom(coverage);
+        } catch (ReflectiveOperationException | SecurityException e) {
+            return false;
+        }
+    }
+
     private boolean supportsVary(String value) {
-        if (value == null) return false;
+        if (value == null || !headerDeclarationApplies) return false;
         for (String field : value.split(",", -1)) {
             String name = field.trim().toLowerCase(Locale.ROOT);
             if (!VARY_HEADERS.contains(name) || !keyGenerator.includesHeader(name)) {

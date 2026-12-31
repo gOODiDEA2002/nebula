@@ -140,6 +140,21 @@ class ResponseFreshnessTest {
         var handler = new HandlerMethod(this, getClass().getMethod("endpoint"));
         var partial = new DefaultCacheKeyGenerator("partial", new String[]{"Accept"});
         var full = new DefaultCacheKeyGenerator("full");
+        class Declared extends DefaultCacheKeyGenerator {
+            Declared() { super("declared"); }
+            public String generateKey(jakarta.servlet.http.HttpServletRequest request) {
+                return super.generateKey(request);
+            }
+            public boolean includesHeader(String name) { return super.includesHeader(name); }
+        }
+        var explicit = new Declared();
+        var inherited = new Declared() {
+            public String generateKey(jakarta.servlet.http.HttpServletRequest request) { return "no-language"; }
+        };
+        var legacy = new DefaultCacheKeyGenerator("legacy") {
+            public String generateKey(jakarta.servlet.http.HttpServletRequest request) { return "uri"; }
+        };
+        var unchanged = new DefaultCacheKeyGenerator("unchanged") {};
         CacheKeyGenerator custom = request -> "fixed";
         CacheKeyGenerator declared = new CacheKeyGenerator() {
             public String generateKey(jakarta.servlet.http.HttpServletRequest request) {
@@ -148,7 +163,7 @@ class ResponseFreshnessTest {
             public boolean includesHeader(String name) { return full.includesHeader(name); }
         };
         try {
-            for (var keys : java.util.List.of(full, partial, custom, declared)) {
+            for (var keys : java.util.List.of(full, partial, custom, declared, explicit, unchanged, legacy, inherited)) {
                 var interceptor = new ResponseCacheInterceptor(cache, keys, config);
                 for (String lang : new String[]{"en", "fr", "en"}) {
                     var request = new MockHttpServletRequest("GET", "/");
@@ -168,7 +183,8 @@ class ResponseFreshnessTest {
                         }
                     });
                     assertThat(client.getContentAsString()).isEqualTo(lang);
-                    assertThat(cache.exists(keys.generateKey(request))).isEqualTo(keys == full || keys == declared);
+                    assertThat(cache.exists(keys.generateKey(request))).isEqualTo(keys == full || keys == declared
+                            || keys == explicit || keys == unchanged);
                 }
             }
             var request = new MockHttpServletRequest("GET", "/");

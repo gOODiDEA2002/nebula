@@ -26,7 +26,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -394,7 +393,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
             }
             return updateOnce(document.getId(), replacement::write, replacement::matches, true);
         }
-        return updateOnce(document.getId(), () -> vectorStore.add(List.of(expected)), () -> {
+        return updateOnce(document.getId(), () -> vectorStore.add(List.of(expected)), acknowledged -> {
             Document actual = get(document.getId());
             return actual != null && document.getContent().equals(actual.getContent())
                     && expected.getMetadata().entrySet().stream().allMatch(entry ->
@@ -402,7 +401,12 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         }, false);
     }
 
-    private boolean updateOnce(String id, Runnable write, BooleanSupplier matches, boolean verifySuccess) {
+    @FunctionalInterface
+    private interface WriteVerification {
+        boolean matches(boolean acknowledged);
+    }
+
+    private boolean updateOnce(String id, Runnable write, WriteVerification verification, boolean verifySuccess) {
         RuntimeException unknown = null;
         try {
             write.run();
@@ -420,7 +424,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
             unknown = e;
         }
         try {
-            if (matches.getAsBoolean()) {
+            if (verification.matches(unknown == null)) {
                 return true;
             }
         } catch (RuntimeException readFailure) {
@@ -436,7 +440,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         if (unknown != null) {
             throw new VectorStoreException("向量文档更新结果未知: " + id, unknown);
         }
-        throw new VectorStoreException("向量文档更新后内容或元数据不符: " + id);
+        throw new VectorStoreException("向量文档更新后向量、内容或元数据不符: " + id);
     }
 
     private static boolean sameValue(Object expected, Object actual) {

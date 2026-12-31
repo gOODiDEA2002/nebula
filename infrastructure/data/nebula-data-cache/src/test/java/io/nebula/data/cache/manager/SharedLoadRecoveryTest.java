@@ -4,6 +4,8 @@ import io.nebula.data.cache.manager.impl.LocalCacheManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -300,5 +302,57 @@ class SharedLoadRecoveryTest {
         assertThat(first.get()).isNull();
         assertThat(local.get("key", String.class)).contains("new");
         assertThat(remote.get("key", String.class)).contains("new");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3})
+    void crossThreadCyclesReleaseFollowersAndNestedLoads(int count) throws Exception {
+        CountDownLatch ready = new CountDownLatch(count);
+        var results = new ArrayList<FutureTask<String>>();
+        for (int i = 0; i < count; i++) {
+            String key = "k" + i;
+            String next = "k" + ((i + 1) % count);
+            var task = new FutureTask<>(() -> cache.getOrSet(key, String.class, () -> {
+                ready.countDown();
+                await(release);
+                Supplier<String> join = () -> cache.getOrSet(next, String.class, () -> "unexpected");
+                return count == 3 ? cache.getOrSet("nested-" + key, String.class, join) : join.get();
+            }));
+            results.add(task);
+            workers.add(Thread.ofPlatform().daemon().start(task));
+        }
+        assertThat(ready.await(3, TimeUnit.SECONDS)).isTrue();
+        var follower = new FutureTask<>(() -> cache.getOrSet("k0", String.class, () -> "unexpected"));
+        results.add(follower);
+        workers.add(Thread.ofPlatform().daemon().start(follower));
+        allWaiting();
+        assertThat(cache.getOrSet("other", String.class, () -> "parallel")).isEqualTo("parallel");
+        release.countDown();
+        for (var task : results) {
+            assertThatThrownBy(() -> task.get(3, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
+        }
+        assertThat(cache.getOrSet("k0", String.class, () -> "fresh")).isEqualTo("fresh");
+    }
+
+    @Test
+    void standbyKeepsParentDependencyWhenTakingOver() throws Exception {
+        var leader = first(cache, SharedLoadRecoveryTest::fail);
+        var peer = new FutureTask<>(() -> cache.getOrSet("peer", String.class, () -> {
+            await(retry);
+            return cache.getOrSet("outer", String.class, () -> "unexpected");
+        }));
+        workers.add(Thread.ofPlatform().daemon().start(peer));
+        var outer = new FutureTask<>(() -> cache.getOrSet("outer", String.class, () ->
+                cache.getOrSet("key", String.class, () -> {
+                    retry.countDown();
+                    return cache.getOrSet("peer", String.class, () -> "unexpected");
+                })));
+        workers.add(Thread.ofPlatform().daemon().start(outer));
+        allWaiting();
+        release.countDown();
+        assertThatThrownBy(leader::get).hasCauseInstanceOf(IllegalStateException.class);
+        for (var task : List.of(outer, peer)) {
+            assertThatThrownBy(() -> task.get(3, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
+        }
     }
 }

@@ -261,4 +261,44 @@ class NativeChromaVectorStoreTest {
     private GetEmbeddingResponse ids(String... ids) {
         return new GetEmbeddingResponse(List.of(ids), null, null, null);
     }
+
+    @Test
+    void missingMalformedAndStaleEmbeddingsCannotConfirmAReplacement() {
+        var document = Document.simple("id", "new");
+        var metadata = Map.of("nebula_id", "id", "nebula_created_at", document.getCreatedAt().toString(),
+                "nebula_updated_at", document.getUpdatedAt().toString());
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0}));
+        for (List<float[]> vectors : java.util.Arrays.<List<float[]>>asList(null, List.of(),
+                List.of(new float[]{1, 0}, new float[]{1, 0}), List.of(new float[]{1}),
+                List.of(new float[]{Float.NaN, 0}), List.of(new float[]{Float.POSITIVE_INFINITY, 0}),
+                List.of(new float[]{Math.nextDown(1f), 0}))) {
+            var invalid = new GetEmbeddingResponse(List.of("id"), vectors, List.of("new"), List.of(metadata));
+            when(api.getEmbeddings(any(), any(), any(), any())).thenReturn(ids(), invalid);
+            assertThatThrownBy(() -> service.update(document)).isInstanceOf(VectorStoreException.class)
+                    .hasMessageContaining("向量");
+        }
+    }
+
+
+    @Test
+    void cosineToleratesAtMostTwoFloatStepsOnlyAfterAcknowledgement() {
+        when(api.getCollection(any(), any(), any())).thenReturn(
+                new ChromaApi.Collection("collection-id", "books", Map.of("hnsw:space", "cosine")));
+        var doc = Document.simple("id", "new");
+        var metadata = Map.of("nebula_id", "id", "nebula_created_at", doc.getCreatedAt().toString(),
+                "nebula_updated_at", doc.getUpdatedAt().toString());
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, -1}));
+        float low = Math.nextDown(Math.nextDown(1f));
+        var rounded = new GetEmbeddingResponse(List.of("id"), List.of(new float[]{low, -low}),
+                List.of("new"), List.of(metadata));
+        var wrong = new GetEmbeddingResponse(List.of("id"), List.of(new float[]{Math.nextDown(low), -1}),
+                List.of("new"), List.of(metadata));
+        when(api.getEmbeddings(any(), any(), any(), any())).thenReturn(ids(), rounded, ids(), wrong, ids(), rounded);
+        doNothing().doNothing().doThrow(new RuntimeException(new java.io.IOException("确认丢失")))
+                .when(api).upsertEmbeddings(any(), any(), any(), any());
+        assertThat(service.update(doc)).isTrue();
+        assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class);
+        assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class)
+                .hasMessageContaining("结果未知").hasRootCauseMessage("确认丢失");
+    }
 }

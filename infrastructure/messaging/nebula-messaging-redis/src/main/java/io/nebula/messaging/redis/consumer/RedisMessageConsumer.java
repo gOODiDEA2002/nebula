@@ -22,7 +22,6 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -83,9 +82,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
 
     private synchronized void register(SubscriptionKey key, MessageHandler<T> handler) {
         String name = key.kind == Kind.QUEUE ? RedisMessageAddress.name(key.topic, key.selector) : key.topic;
-        String tag = key.kind == Kind.TAG ? key.selector : null;
-        MessageListener delegate = createMessageListener(name, tag, handler.getMessageType(),
-                (raw, message) -> handler.handle(message));
+        MessageListener delegate = createMessageListener(key, handler.getMessageType(), handler::handle);
         SubscriptionInfo existing = subscriptions.get(key);
         if (existing != null) {
             // 保留容器中的同一个监听器，避免替换期间漏收或双发。
@@ -238,16 +235,11 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
         String channel = buildChannel(topic);
         Topic target = pattern ? new PatternTopic(channel) : new ChannelTopic(channel);
         AtomicBoolean active = new AtomicBoolean(true);
-        MessageListener listener = createMessageListener(topic, null, payloadType, (rawMessage, envelope) -> {
-            if (!active.get()) {
-                return;
+        var key = new SubscriptionKey(pattern ? Kind.PATTERN : Kind.TOPIC, topic, null);
+        MessageListener listener = createMessageListener(key, payloadType, envelope -> {
+            if (active.get()) {
+                handler.accept(envelope);
             }
-            // 模式订阅用实际频道寻址，拒绝正文与投递频道不符的消息。
-            String name = RedisMessageAddress.name(envelope.getTopic(), envelope.getQueue());
-            if (name == null || !buildChannel(name).equals(new String(rawMessage.getChannel(), StandardCharsets.UTF_8))) {
-                throw new IllegalArgumentException("消息主题与 Redis 频道不匹配");
-            }
-            handler.accept(envelope);
         });
         Runnable cancel = () -> {
             active.set(false);
@@ -266,8 +258,24 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
         }
     }
 
-    private <P> MessageListener createMessageListener(String topic, String tag, Class<P> payloadType,
-            BiConsumer<org.springframework.data.redis.connection.Message, Message<P>> handler) {
+    private boolean matches(SubscriptionKey key, byte[] channel, Message<Void> envelope) {
+        String topic = envelope.getTopic();
+        String queue = envelope.getQueue();
+        if (topic == null || !buildChannel(RedisMessageAddress.name(topic, queue))
+                .equals(new String(channel, StandardCharsets.UTF_8))) {
+            throw new IllegalArgumentException("消息主题与 Redis 频道不匹配");
+        }
+        if (key.kind == Kind.PATTERN) {
+            return true;
+        }
+        return key.topic.equals(topic) && (key.kind == Kind.QUEUE
+                ? key.selector.equals(queue) : queue == null || queue.isBlank());
+    }
+
+    private <P> MessageListener createMessageListener(SubscriptionKey key, Class<P> payloadType,
+            Consumer<Message<P>> handler) {
+        String topic = key.topic;
+        String tag = key.kind == Kind.TAG ? key.selector : null;
         return (message, pattern) -> {
             if (paused.get()) {
                 log.debug("消费者已暂停，忽略消息");
@@ -279,6 +287,10 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
 
             try {
                 String json = new String(message.getBody(), StandardCharsets.UTF_8);
+                // 同一物理频道可以承载多个逻辑地址，先核对信封再转换业务类型。
+                if (!matches(key, message.getChannel(), serializer.deserialize(json, Void.class))) {
+                    return;
+                }
                 Message<P> msg = tag == null ? serializer.deserialize(json, payloadType)
                         : serializer.deserializeTagged(json, payloadType, tag);
                 if (tag != null && msg == null) {
@@ -286,7 +298,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
                 }
 
                 log.debug("收到消息: topic={}, messageId={}", topic, msg.getId());
-                handler.accept(message, msg);
+                handler.accept(msg);
 
                 long elapsed = System.currentTimeMillis() - startTime;
                 stats.recordSuccess(elapsed);

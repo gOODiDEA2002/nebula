@@ -36,10 +36,11 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
     public void afterPropertiesSet() throws Exception {
         super.afterPropertiesSet();
         if (collectionId == null) {
-            collectionId = resolveTarget();
-            if (collectionId == null) {
+            var target = resolveTarget();
+            if (target == null) {
                 throw new IllegalStateException("Chroma 初始化后未找到集合: " + collection);
             }
+            collectionId = target.id();
         }
     }
 
@@ -48,7 +49,7 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
         return collection;
     }
 
-    private String resolveTarget() {
+    private ChromaApi.Collection resolveTarget() {
         var target = api.getCollection(TENANT, DATABASE, collection);
         if (target == null) {
             return null;
@@ -56,25 +57,23 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
         if (!collection.equals(target.name()) || target.id() == null || target.id().isBlank()) {
             throw new IllegalStateException("未能定位 Chroma 集合: " + collection);
         }
-        return target.id();
+        if (collectionId != null && !target.id().equals(collectionId)) {
+            throw new IllegalStateException("Chroma 目标集合已切换: " + collection);
+        }
+        return target;
     }
 
     @Override
     public boolean collectionExists() {
-        String actual = resolveTarget();
-        if (actual == null) {
-            return false;
-        }
-        if (collectionId != null && !actual.equals(collectionId)) {
-            throw new IllegalStateException("Chroma 目标集合已切换: " + collection);
-        }
-        return true;
+        return resolveTarget() != null;
     }
 
-    private void checkTarget() {
-        if (collectionId == null || !collectionExists()) {
+    private ChromaApi.Collection checkTarget() {
+        var target = collectionId == null ? null : resolveTarget();
+        if (target == null) {
             throw new IllegalStateException("Chroma 集合不存在或未初始化: " + collection);
         }
+        return target;
     }
 
     @Override
@@ -108,7 +107,14 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
             }
         }
         var vectors = embeddingModel.embed(List.of(document), EmbeddingOptions.builder().build(), batchingStrategy);
-        var request = new ChromaApi.AddEmbeddingsRequest(id, vectors.getFirst(), document.getMetadata(), document.getText());
+        if (vectors.size() != 1 || vectors.getFirst().length == 0) {
+            throw new VectorStoreException("Chroma 替换需要一个非空向量");
+        }
+        float[] vector = vectors.getFirst().clone();
+        for (float value : vector) {
+            if (!Float.isFinite(value)) throw new VectorStoreException("Chroma 向量包含非有限值");
+        }
+        var request = new ChromaApi.AddEmbeddingsRequest(id, vector, document.getMetadata(), document.getText());
         var metadata = request.metadata().getFirst();
         var expected = Map.copyOf(metadata);
         // Spring AI 2.0 构造请求时会把 null 转为字符串 "null"，必须在构造后补入删除标记。
@@ -124,24 +130,43 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
     final class Replacement {
         private final ChromaApi.AddEmbeddingsRequest request;
         private final Map<String, Object> expected;
+        private final float[] vector;
 
         private Replacement(ChromaApi.AddEmbeddingsRequest request, Map<String, Object> expected) {
             this.request = request;
             this.expected = expected;
+            this.vector = request.embeddings().getFirst().clone();
         }
 
         void write() {
             api.upsertEmbeddings(TENANT, DATABASE, collectionId, request);
         }
 
-        boolean matches() {
+        boolean matches(boolean acknowledged) {
             // GetEmbeddingResponse 将标量都读成字符串。用服务端有类型的条件核对值，另查是否有多余字段。
             var query = new ChromaApi.GetEmbeddingsRequest(request.ids(), where(expected), 1, 0,
-                    List.of(Include.DOCUMENTS, Include.METADATAS));
+                    List.of(Include.DOCUMENTS, Include.METADATAS, Include.EMBEDDINGS));
             var response = api.getEmbeddings(TENANT, DATABASE, collectionId, query);
-            checkTarget();
+            var metadata = checkTarget().metadata();
+            boolean allowRounding = acknowledged && metadata != null && "cosine".equals(metadata.get("hnsw:space"));
             return request.ids().equals(response.ids()) && request.documents().equals(response.documents())
-                    && response.metadata().getFirst().keySet().equals(expected.keySet());
+                    && response.metadata() != null && response.metadata().size() == 1
+                    && response.metadata().getFirst().keySet().equals(expected.keySet())
+                    && response.embeddings() != null && response.embeddings().size() == 1
+                    && matchesVector(response.embeddings().getFirst(), allowRounding);
+        }
+
+        private boolean matchesVector(float[] stored, boolean allowRounding) {
+            if (stored == null || stored.length != vector.length) return false;
+            for (int i = 0; i < stored.length; i++) {
+                float value = vector[i];
+                if (Float.compare(stored[i], value) == 0) continue;
+                // cosine 归一化往返实测最多相差两个相邻单精度值。通信异常时只接受精确匹配。
+                if (!allowRounding || !Float.isFinite(stored[i])
+                        || stored[i] < Math.nextDown(Math.nextDown(value))
+                        || stored[i] > Math.nextUp(Math.nextUp(value))) return false;
+            }
+            return true;
         }
     }
 

@@ -155,21 +155,43 @@ public class HttpRpcController {
             }
         }
 
-        // 策略2: 名称 + 参数数量匹配（类型名对不上，如客户端发送运行时具体类型 ArrayList 而声明为 List，或类型名缺失）
+        // JDK 代理可能只暴露擦除签名。按目标类绑定后的参数类型区分重载，
+        // 仅返回原代理可见的方法；没有具体签名时仍要求业务方法唯一。
         Method candidate = null;
         Method business = null;
-        for (Method m : clazz.getMethods()) {
-            if (!m.getName().equals(methodName)) continue;
-            if (paramCount >= 0 && m.getParameterCount() != paramCount) continue;
-            Method actual = businessMethod(m, target);
-            if (business != null && !business.equals(actual)) {
-                log.warn("RPC 请求签名无法区分重载: method={}", methodName);
-                return null;
+        boolean ambiguous = false;
+        boolean matched = false;
+        for (Method exposed : clazz.getMethods()) {
+            if (!exposed.getName().equals(methodName)) continue;
+            if (paramCount >= 0 && exposed.getParameterCount() != paramCount) continue;
+            Method actual = businessMethod(exposed, target);
+            boolean exact = parameterTypes != null && matchesBoundSignature(actual, target, parameterTypes);
+            if (matched && !exact) continue;
+            if (exact && !matched) {
+                matched = true;
+                ambiguous = false;
+            } else if (business != null && !business.equals(actual)) {
+                ambiguous = true;
             }
             business = actual;
-            candidate = m;
+            candidate = exposed;
+        }
+        if (ambiguous) {
+            log.warn("RPC 请求签名无法区分重载: method={}", methodName);
+            return null;
         }
         return candidate;
+    }
+
+    private static boolean matchesBoundSignature(Method method, Class<?> target, String[] signature) {
+        if (method.isBridge()) return false;
+        var owner = ResolvableType.forClass(target).as(method.getDeclaringClass());
+        Type[] types = method.getGenericParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            Class<?> resolved = ResolvableType.forType(types[i], owner).resolve();
+            if (resolved == null || !resolved.getName().equals(signature[i])) return false;
+        }
+        return true;
     }
 
     // 只借用实现类的参数声明，实际调用始终使用原代理上的可见方法。
