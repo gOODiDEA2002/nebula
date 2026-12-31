@@ -1,6 +1,8 @@
 package io.nebula.web.performance;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,11 +40,20 @@ class PerformanceMetricsResetTest {
     @Test
     void monitorResetDelegatesToMetrics() {
         DefaultPerformanceMonitor monitor = new DefaultPerformanceMonitor(1000);
+        var request = new MockHttpServletRequest("GET", "/api/test");
+        var response = new MockHttpServletResponse();
+        for (int i = 0; i < 5; i++) {
+            long start = monitor.recordRequestStart(request);
+            monitor.recordRequestComplete(request, response, start);
+        }
+        assertThat(monitor.getMetrics().getTotalRequests()).isEqualTo(5);
+        long initialTime = monitor.getMetrics().getTotalResponseTime();
         monitor.getMetrics().addResponseTime(80);
-        assertThat(monitor.getMetrics().getTotalResponseTime()).isEqualTo(80);
+        assertThat(monitor.getMetrics().getTotalResponseTime()).isEqualTo(initialTime + 80);
 
         monitor.resetMetrics();
 
+        assertThat(monitor.getMetrics().getTotalRequests()).isZero();
         assertThat(monitor.getMetrics().getTotalResponseTime()).isZero();
     }
 }

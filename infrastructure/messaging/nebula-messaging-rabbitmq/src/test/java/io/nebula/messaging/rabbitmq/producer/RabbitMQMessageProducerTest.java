@@ -244,11 +244,6 @@ class RabbitMQMessageProducerTest {
     }
     
     @Test
-    void testStart() {
-        assertThatCode(() -> producer.start()).doesNotThrowAnyException();
-    }
-    
-    @Test
     void testStop() {
         assertThatCode(() -> producer.stop()).doesNotThrowAnyException();
     }

@@ -34,18 +34,11 @@ class JwtUtilsTest {
         assertThat(key.getAlgorithm()).isEqualTo("HmacSHA256");
         assertThat(key.getEncoded()).isNotEmpty();
     }
-    
-    @Test
-    void testKeyToBase64() {
-        String base64Key = JwtUtils.keyToBase64(testKey);
-        
-        assertThat(base64Key).isNotEmpty();
-        assertThat(base64Key).isBase64();
-    }
-    
+
     @Test
     void testKeyFromBase64() {
         String base64Key = JwtUtils.keyToBase64(testKey);
+        assertThat(base64Key).isNotEmpty().isBase64();
         SecretKey restoredKey = JwtUtils.keyFromBase64(base64Key);
         
         assertThat(restoredKey.getEncoded()).isEqualTo(testKey.getEncoded());
@@ -54,35 +47,7 @@ class JwtUtilsTest {
     // ====================
     // Token生成测试
     // ====================
-    
-    @Test
-    void testGenerateToken() {
-        String token = JwtUtils.generateToken("user-123", testKey);
-        
-        assertThat(token).isNotEmpty();
-        assertThat(token.split("\\.")).hasSize(3);  // JWT格式：header.payload.signature
-    }
-    
-    @Test
-    void testGenerateTokenWithClaims() {
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("username", "testuser");
-        claims.put("role", "admin");
-        
-        String token = JwtUtils.generateToken("user-123", claims, testKey);
-        
-        assertThat(token).isNotEmpty();
-    }
-    
-    @Test
-    void testGenerateTokenWithExpiration() {
-        Duration expiration = Duration.ofHours(2);
-        
-        String token = JwtUtils.generateToken("user-123", null, expiration, testKey);
-        
-        assertThat(token).isNotEmpty();
-    }
-    
+
     // ====================
     // Token解析测试
     // ====================
@@ -91,6 +56,7 @@ class JwtUtilsTest {
     void testParseToken() {
         String token = JwtUtils.generateToken("user-123", testKey);
         
+        assertThat(token.split("\\.")).hasSize(3);
         JwtParseResult result = JwtUtils.parseToken(token, testKey);
         
         assertThat(result.isValid()).isTrue();
@@ -125,18 +91,16 @@ class JwtUtilsTest {
     }
     
     @Test
-    void testParseTokenExpired() throws InterruptedException {
-        Duration expiration = Duration.ofMillis(100);
+    void testParseTokenExpired() {
+        Duration expiration = Duration.ofSeconds(-1);
         String token = JwtUtils.generateToken("user-123", null, expiration, testKey);
-        
-        // 等待token过期
-        Thread.sleep(200);
-        
+
         JwtParseResult result = JwtUtils.parseToken(token, testKey);
         
         assertThat(result.isValid()).isFalse();
         assertThat(result.isExpired()).isTrue();
         assertThat(result.getErrorMessage()).contains("过期");
+        assertThat(result.getRemainingTime()).isNull();
     }
     
     @Test
@@ -272,20 +236,6 @@ class JwtUtilsTest {
         Duration remaining = result.getRemainingTime();
         
         assertThat(remaining.toMinutes()).isCloseTo(60, within(1L));
-    }
-    
-    @Test
-    void testGetRemainingTimeExpired() throws InterruptedException {
-        Duration expiration = Duration.ofMillis(100);
-        String token = JwtUtils.generateToken("user-123", null, expiration, testKey);
-        
-        Thread.sleep(200);
-        
-        JwtParseResult result = JwtUtils.parseToken(token, testKey);
-        Duration remaining = result.getRemainingTime();
-        
-        // 对于已过期的token，getRemainingTime应该返回ZERO
-        assertThat(remaining).isNull();  // 因为token无效
     }
 }
 

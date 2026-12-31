@@ -3,6 +3,7 @@ package io.nebula.rpc.grpc.client;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import io.grpc.ManagedChannel;
+import io.nebula.rpc.core.context.RpcContext;
 import io.nebula.rpc.grpc.config.GrpcRpcProperties;
 import io.nebula.rpc.grpc.proto.GenericRpcServiceGrpc;
 import io.nebula.rpc.grpc.proto.RpcRequest;
@@ -12,6 +13,7 @@ import io.nebula.rpc.grpc.test.TestUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -56,6 +58,55 @@ class GrpcRpcClientTest {
         // Mock channel 行为
         lenient().when(mockChannel.isShutdown()).thenReturn(false);
         lenient().when(mockStub.withDeadlineAfter(anyLong(), any())).thenReturn(mockStub);
+    }
+
+    private interface ProfileService {
+        TestUser update(String name, int version, boolean active, TestUser user, String note);
+    }
+
+    @Test
+    void proxyPreservesDeclaredTypesAndArgumentOrder() {
+        when(mockStub.call(any())).thenReturn(RpcResponse.newBuilder()
+                .setSuccess(true).setResult("{\"id\":333,\"name\":\"ResultUser\",\"age\":32}").build());
+
+        var user = new TestUser(123L, "ParamUser", 30);
+        TestUser result = grpcRpcClient.createProxy(ProfileService.class)
+                .update("draft", 42, true, user, null);
+
+        var sent = ArgumentCaptor.forClass(RpcRequest.class);
+        verify(mockStub).call(sent.capture());
+        RpcRequest request = sent.getValue();
+        assertThat(request.getRequestId()).isNotBlank();
+        assertThat(request.getTimestamp()).isPositive();
+        assertThat(request.getServiceName()).isEqualTo(ProfileService.class.getName());
+        assertThat(request.getMethodName()).isEqualTo("update");
+        assertThat(request.getParameterTypesList()).containsExactly(
+                "java.lang.String", "int", "boolean", TestUser.class.getName(), "java.lang.String");
+        assertThat(request.getParametersCount()).isEqualTo(5);
+        assertThat(request.getParameterTypesCount()).isEqualTo(5);
+        assertThat(request.getParametersList().subList(0, 3)).containsExactly("\"draft\"", "42", "true");
+        assertThat(objectMapper.readTree(request.getParameters(3)))
+                .isEqualTo(objectMapper.readTree("{\"id\":123,\"name\":\"ParamUser\",\"age\":30}"));
+        assertThat(request.getParameters(4)).isEqualTo("null");
+        assertThat(result).usingRecursiveComparison().isEqualTo(new TestUser(333L, "ResultUser", 32));
+    }
+
+    @Test
+    void proxyPropagatesMetadataAndDecodesNullResult() {
+        when(mockStub.call(any())).thenReturn(RpcResponse.newBuilder().setSuccess(true).setResult("null").build());
+        var previous = RpcContext.getAll();
+        try {
+            RpcContext.set("traceId", "trace-123");
+            RpcContext.set("userId", "user-456");
+            assertThat(grpcRpcClient.createProxy(TestRpcService.class).getUser(123L)).isNull();
+            var sent = ArgumentCaptor.forClass(RpcRequest.class);
+            verify(mockStub).call(sent.capture());
+            assertThat(sent.getValue().getMetadataMap())
+                    .containsEntry("traceId", "trace-123").containsEntry("userId", "user-456");
+        } finally {
+            RpcContext.clear();
+            RpcContext.setAll(previous);
+        }
     }
 
     /**

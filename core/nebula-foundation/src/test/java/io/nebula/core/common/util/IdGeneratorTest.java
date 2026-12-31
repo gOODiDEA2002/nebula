@@ -60,14 +60,7 @@ class IdGeneratorTest {
     // ====================
     // 雪花算法ID测试
     // ====================
-    
-    @Test
-    void testSnowflakeId() {
-        long id = IdGenerator.snowflakeId();
-        
-        assertThat(id).isPositive();
-    }
-    
+
     @Test
     void testSnowflakeIdString() {
         String id = IdGenerator.snowflakeIdString();
@@ -96,6 +89,7 @@ class IdGeneratorTest {
         long id3 = IdGenerator.snowflakeId();
         
         // 验证雪花ID递增性
+        assertThat(id1).isPositive();
         assertThat(id2).isGreaterThan(id1);
         assertThat(id3).isGreaterThan(id2);
     }
@@ -134,19 +128,9 @@ class IdGeneratorTest {
         
         assertThat(orderNo).hasSize(20);  // yyyyMMddHHmmss(14位) + 6位随机数
         assertThat(orderNo).matches("^\\d{20}$");
+        assertThat(Integer.parseInt(orderNo.substring(0, 4))).isBetween(2020, 2100);
     }
-    
-    @Test
-    void testOrderNoFormat() {
-        String orderNo = IdGenerator.orderNo();
-        String datePrefix = orderNo.substring(0, 8);  // yyyyMMdd
-        
-        // 验证日期部分格式正确
-        assertThat(datePrefix).matches("^\\d{8}$");
-        int year = Integer.parseInt(datePrefix.substring(0, 4));
-        assertThat(year).isBetween(2020, 2100);
-    }
-    
+
     @Test
     void testUserId() {
         String userId = IdGenerator.userId();
@@ -287,6 +271,7 @@ class IdGeneratorTest {
         
         long value1 = generator.nextValue();
         long value2 = generator.nextValue();
+        assertThat(generator.currentValue()).isEqualTo(3);
         long value3 = generator.nextValue();
         
         assertThat(value1).isEqualTo(1);
@@ -305,18 +290,7 @@ class IdGeneratorTest {
         long value = generator.nextValue();
         assertThat(value).isEqualTo(1);
     }
-    
-    @Test
-    void testSequenceGeneratorCurrentValue() {
-        IdGenerator.SequenceGenerator generator = new IdGenerator.SequenceGenerator(1, 100);
-        
-        generator.nextValue();
-        generator.nextValue();
-        
-        long current = generator.currentValue();
-        assertThat(current).isEqualTo(3);
-    }
-    
+
     @Test
     void testSequenceGeneratorInvalidArguments() {
         assertThatThrownBy(() -> new IdGenerator.SequenceGenerator(-1, 100))

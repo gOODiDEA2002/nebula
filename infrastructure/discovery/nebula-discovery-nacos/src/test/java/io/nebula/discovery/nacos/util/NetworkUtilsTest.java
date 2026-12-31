@@ -24,6 +24,9 @@ class NetworkUtilsTest {
         assertThat(localHost).isNotEqualTo("0.0.0.0");
         
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+        for (String octet : localHost.split("\\.")) {
+            assertThat(Integer.parseInt(octet)).isBetween(0, 255);
+        }
     }
     
     @Test
@@ -94,27 +97,6 @@ class NetworkUtilsTest {
         String localHost = NetworkUtils.getLocalHost(preferredNetworks, null);
         
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
-    }
-    
-    @Test
-    void testGetLocalHostIsValidIPFormat() {
-        // 测试返回值是有效的IPv4格式
-        String localHost = NetworkUtils.getLocalHost();
-        
-        // 分割成4个部分
-        String[] parts = localHost.split("\\.");
-        
-        assertThat(parts)
-                .as("IP address should have 4 parts")
-                .hasSize(4);
-        
-        // 验证每个部分都是有效的数字
-        for (String part : parts) {
-            int value = Integer.parseInt(part);
-            assertThat(value)
-                    .as("Each part of IP should be between 0 and 255")
-                    .isBetween(0, 255);
-        }
     }
 }
 

@@ -7,10 +7,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.awaitility.Awaitility.await;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -33,33 +36,23 @@ class TaskEngineTest {
         taskEngine.shutdown();
     }
     
-    /**
-     * 测试注册任务执行器
-     */
     @Test
-    void testRegisterExecutor() {
-        String taskName = "test-task";
-        TaskExecutor executor = new TestTaskExecutor(taskName);
-        
-        taskRegistry.registerExecutor(executor);
-        
-        verify(taskRegistry, times(1)).registerExecutor(executor);
+    void testRegistryIndexesSupportedTaskTypesAndName() {
+        TaskRegistry registry = new TaskRegistry();
+        TaskExecutor executor = new TestTaskExecutor("manual") {
+            @Override
+            public boolean supports(TaskType type) {
+                return type == TaskType.MANUAL;
+            }
+        };
+        registry.registerExecutor(executor);
+
+        assertThat(registry.findExecutor("manual")).isSameAs(executor);
+        assertThat(registry.findExecutor(TaskType.MANUAL, "manual")).isSameAs(executor);
+        assertThat(registry.findExecutor(TaskType.SCHEDULED, "manual")).isNull();
+        assertThat(registry.findExecutor("missing")).isNull();
     }
-    
-    /**
-     * 测试查找执行器
-     */
-    @Test
-    void testFindExecutor() {
-        String taskName = "test-task";
-        TaskExecutor executor = new TestTaskExecutor(taskName);
-        when(taskRegistry.findExecutor(taskName)).thenReturn(executor);
-        
-        TaskExecutor result = taskRegistry.findExecutor(taskName);
-        
-        assertThat(result.getExecutorName()).isEqualTo(taskName);
-    }
-    
+
     /**
      * 测试同步执行任务
      */
@@ -93,55 +86,73 @@ class TaskEngineTest {
         assertThat(result.getMessage()).contains("找不到任务执行器");
     }
     
-    /**
-     * 测试异步执行任务
-     */
     @Test
-    void testExecuteAsync() throws InterruptedException {
-        String taskName = "test-task";
-        TaskExecutor executor = new TestTaskExecutor(taskName);
-        Map<String, Object> parameters = new HashMap<>();
-        
-        when(taskRegistry.findExecutor(taskName)).thenReturn(executor);
-        
-        taskEngine.executeAsync(taskName, parameters, 1001, System.currentTimeMillis());
-        
-        // 等待异步任务完成
-        Thread.sleep(100);
-        
-        // 验证任务被查找
-        verify(taskRegistry, atLeastOnce()).findExecutor(taskName);
-    }
-    
-    /**
-     * 测试检查任务是否运行中
-     */
-    @Test
-    void testIsTaskRunning() throws InterruptedException {
+    void testExecuteAsyncTracksRunningTaskUntilCompletion() throws InterruptedException {
         String taskName = "long-running-task";
-        TaskExecutor executor = new LongRunningTaskExecutor(taskName);
-        Map<String, Object> parameters = new HashMap<>();
-        
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TaskExecutor executor = new TestTaskExecutor(taskName) {
+            @Override
+            public TaskResult execute(TaskContext context) {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        return TaskResult.failure(context, "等待释放任务超时");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return TaskResult.failure(context, e);
+                }
+                return TaskResult.success(context);
+            }
+        };
         when(taskRegistry.findExecutor(taskName)).thenReturn(executor);
-        
-        // 异步执行任务
-        taskEngine.executeAsync(taskName, parameters, 1001, System.currentTimeMillis());
-        
-        // 稍等一下，让任务开始执行
-        Thread.sleep(50);
-        
-        // 检查任务是否运行中
-        boolean isRunning = taskEngine.isTaskRunning(taskName);
-        assertThat(isRunning).isTrue();
-        
-        // 等待任务完成
-        Thread.sleep(200);
-        
-        // 再次检查，任务应该已经完成
-        isRunning = taskEngine.isTaskRunning(taskName);
-        assertThat(isRunning).isFalse();
+
+        try {
+            taskEngine.executeAsync(taskName, Map.of(), 1001, System.currentTimeMillis());
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            verify(taskRegistry).findExecutor(taskName);
+            assertThat(taskEngine.isTaskRunning(taskName)).isTrue();
+        } finally {
+            release.countDown();
+        }
+        await().until(() -> !taskEngine.isTaskRunning(taskName));
     }
-    
+
+    @Test
+    void testSuccessfulCallbacksRunInOrder() {
+        TaskExecutor executor = spy(new TestTaskExecutor("callbacks"));
+        when(taskRegistry.findExecutor("callbacks")).thenReturn(executor);
+
+        TaskResult result = taskEngine.executeSync("callbacks", Map.of(), 1001, System.currentTimeMillis());
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(result.getTaskId()).isEqualTo("1001");
+        var order = inOrder(executor);
+        var context = org.mockito.ArgumentCaptor.forClass(TaskContext.class);
+        order.verify(executor).beforeExecute(context.capture());
+        order.verify(executor).execute(same(context.getValue()));
+        order.verify(executor).afterExecute(same(context.getValue()), same(result));
+        verify(executor, never()).handleException(any(), any());
+    }
+
+    @Test
+    void testExecutionFailureUsesCustomExceptionHandler() {
+        RuntimeException failure = new RuntimeException("测试异常");
+        TaskExecutor executor = mock(TaskExecutor.class);
+        when(taskRegistry.findExecutor("failing")).thenReturn(executor);
+        when(executor.execute(any())).thenThrow(failure);
+        when(executor.handleException(any(), same(failure)))
+                .thenAnswer(call -> TaskResult.failure(call.<TaskContext>getArgument(0), "自定义异常处理"));
+
+        TaskResult result = taskEngine.executeSync("failing", Map.of(), 1001, System.currentTimeMillis());
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getException()).isSameAs(failure);
+        assertThat(result.getMessage()).isEqualTo("自定义异常处理");
+        verify(executor, never()).afterExecute(any(), any());
+    }
+
     /**
      * 测试获取任务日志
      */
@@ -184,32 +195,4 @@ class TaskEngineTest {
             return executorName;
         }
     }
-    
-    /**
-     * 长时间运行的任务执行器 - 用于测试异步任务
-     */
-    static class LongRunningTaskExecutor implements TaskExecutor {
-        
-        private final String executorName;
-        
-        LongRunningTaskExecutor(String executorName) {
-            this.executorName = executorName;
-        }
-        
-        @Override
-        public TaskResult execute(TaskContext context) {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return TaskResult.success(context);
-        }
-
-        @Override
-        public String getExecutorName() {
-            return executorName;
-        }
-    }
 }
-

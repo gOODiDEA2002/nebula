@@ -27,25 +27,6 @@ class ResponseCacheTest {
     }
 
     @Test
-    void testGetCachedResponse() {
-        // 准备测试数据
-        String key = "test-key";
-        String content = "test content";
-        CachedResponse response = createCachedResponse(content);
-        
-        // 缓存响应
-        responseCache.put(key, response, 60);
-        
-        assertThat(responseCache.size()).isEqualTo(1);
-
-        // 获取缓存
-        CachedResponse cached = responseCache.get(key);
-        
-        // 验证获取成功
-        assertThat(cached.getBody()).isEqualTo(content.getBytes());
-    }
-    
-    @Test
     void testEvictCache() {
         // 准备测试数据
         String key = "evict-key";
@@ -104,6 +85,7 @@ class ResponseCacheTest {
         
         // 首次缓存
         responseCache.put(key, response1, 60);
+        assertThat(responseCache.size()).isEqualTo(1);
         assertThat(responseCache.get(key).getBody()).isEqualTo("original content".getBytes());
         
         // 更新缓存

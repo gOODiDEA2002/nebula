@@ -356,44 +356,21 @@ class DateUtilsTest {
     // ====================
     
     @Test
-    void testToTimestamp() {
-        LocalDateTime dateTime = LocalDateTime.of(2025, 1, 1, 0, 0, 0);
-        
-        long timestamp = DateUtils.toTimestamp(dateTime, DateUtils.UTC_ZONE);
-        
-        assertThat(timestamp).isPositive();
+    void testUtcTimestamp() {
+        LocalDateTime dateTime = LocalDateTime.of(2025, 1, 1, 0, 0);
+        long timestamp = 1735689600L;
+        assertThat(DateUtils.toTimestamp(dateTime, DateUtils.UTC_ZONE)).isEqualTo(timestamp);
+        assertThat(DateUtils.fromTimestamp(timestamp, DateUtils.UTC_ZONE)).isEqualTo(dateTime);
     }
     
     @Test
-    void testToTimestampMillis() {
-        LocalDateTime dateTime = LocalDateTime.of(2025, 1, 1, 0, 0, 0);
-        
-        long timestamp = DateUtils.toTimestampMillis(dateTime, DateUtils.UTC_ZONE);
-        
-        assertThat(timestamp).isPositive();
-        assertThat(timestamp).isGreaterThan(1640995200000L);
+    void testUtcTimestampMillis() {
+        LocalDateTime dateTime = LocalDateTime.of(2025, 1, 1, 0, 0);
+        long timestamp = 1735689600000L;
+        assertThat(DateUtils.toTimestampMillis(dateTime, DateUtils.UTC_ZONE)).isEqualTo(timestamp);
+        assertThat(DateUtils.fromTimestampMillis(timestamp, DateUtils.UTC_ZONE)).isEqualTo(dateTime);
     }
-    
-    @Test
-    void testFromTimestamp() {
-        long timestamp = 1735689600L;  // 2025-01-01 00:00:00 UTC
-        
-        LocalDateTime dateTime = DateUtils.fromTimestamp(timestamp, DateUtils.UTC_ZONE);
-        
-        assertThat(dateTime.getYear()).isEqualTo(2025);
-        assertThat(dateTime.getMonthValue()).isEqualTo(1);
-        assertThat(dateTime.getDayOfMonth()).isEqualTo(1);
-    }
-    
-    @Test
-    void testFromTimestampMillis() {
-        long timestamp = 1735689600000L;  // 2025-01-01 00:00:00 UTC
-        
-        LocalDateTime dateTime = DateUtils.fromTimestampMillis(timestamp, DateUtils.UTC_ZONE);
-        
-        assertThat(dateTime.getYear()).isEqualTo(2025);
-    }
-    
+
     @Test
     void testTimestampRoundTrip() {
         LocalDateTime original = LocalDateTime.of(2025, 1, 15, 14, 30, 45);
@@ -431,16 +408,7 @@ class DateUtilsTest {
         
         assertThat(localDateTime.toLocalDate()).isToday();
     }
-    
-    @Test
-    void testToDate() {
-        LocalDate localDate = LocalDate.of(2025, 1, 15);
-        
-        Date date = DateUtils.toDate(localDate);
-        
-        assertThat(date).isNotNull();
-    }
-    
+
     @Test
     void testToDateFromLocalDateTime() {
         LocalDateTime localDateTime = LocalDateTime.of(2025, 1, 15, 14, 30);

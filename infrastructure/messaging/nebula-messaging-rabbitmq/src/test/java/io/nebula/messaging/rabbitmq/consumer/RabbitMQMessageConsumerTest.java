@@ -169,11 +169,6 @@ class RabbitMQMessageConsumerTest {
     }
     
     @Test
-    void testStart() {
-        assertThatCode(() -> consumer.start()).doesNotThrowAnyException();
-    }
-    
-    @Test
     void testStop() {
         assertThatCode(() -> consumer.stop()).doesNotThrowAnyException();
     }
@@ -188,14 +183,9 @@ class RabbitMQMessageConsumerTest {
     }
     
     @Test
-    void testPause() {
+    void testPauseAndResume() {
         consumer.pause();
         assertThat(consumer.isPaused()).isTrue();
-    }
-    
-    @Test
-    void testResume() {
-        consumer.pause();
         consumer.resume();
         assertThat(consumer.isPaused()).isFalse();
     }

@@ -12,7 +12,6 @@ import io.nebula.rpc.grpc.proto.RpcRequest;
 import io.nebula.rpc.grpc.proto.RpcResponse;
 import io.nebula.rpc.grpc.test.TestRpcService;
 import org.junit.jupiter.api.Test;
-import org.opentest4j.AssertionFailedError;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -27,7 +26,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
@@ -39,8 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
  * 按目标地址缓存 Channel 的无锁版本。本测试从行为上证明:
  * <ol>
  *   <li>{@link #concurrentCallsThroughCallWithTargetDoNotSerialize} 无锁版并发不互斥(正向见证);</li>
- *   <li>{@link #synchronizedDefaultWouldSerializeAndTimeOut} 复刻 synchronized 默认版必然串行超时(负向注入),
- *       且以 {@link AssertionFailedError}(Failure 而非 Error) 形态呈现;</li>
  *   <li>{@link #concurrentCallsToDifferentTargetsDoNotCrossTalk} 并发打不同地址时请求落到正确实例(不串台)。</li>
  * </ol>
  * 服务端用真实 Netty(shaded) gRPC server, 客户端经 {@code NettyChannelBuilder.forTarget} 连接。
@@ -148,44 +144,6 @@ class GrpcRpcClientConcurrencyTest {
                 }
             });
             assertThat(results).hasSize(concurrency).containsOnly("node");
-        } finally {
-            pool.shutdownNow();
-            client.close();
-            server.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
-        }
-    }
-
-    /**
-     * 负向注入: 复刻 ConfigurableRpcClient 默认的 synchronized(this){ setTargetAddress + call } 行为,
-     * 断言它确实把并发调用串行化 —— 集合点永远凑不齐, 抢占超时以 AssertionFailedError(Failure) 抛出。
-     * 这正是无锁化要消除的病灶。
-     */
-    @Test
-    void synchronizedDefaultWouldSerializeAndTimeOut() throws Exception {
-        final int concurrency = 4;
-        CountDownLatch rendezvous = new CountDownLatch(concurrency);
-        Server server = startServer(new RendezvousService("node", rendezvous, 30_000L));
-        String target = "localhost:" + server.getPort();
-        GrpcRpcClient client = newClient();
-        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
-        try {
-            AssertionFailedError timeout = assertThrows(AssertionFailedError.class, () ->
-                    assertTimeoutPreemptively(Duration.ofSeconds(8), () -> {
-                        List<Future<?>> futures = new ArrayList<>();
-                        for (int i = 0; i < concurrency; i++) {
-                            futures.add(pool.submit(() -> {
-                                // 等价于默认 default 方法: 持有 client 监视器期间跑完整个 RPC 往返
-                                synchronized (client) {
-                                    client.setTargetAddress(target);
-                                    return client.call(TestRpcService.class, "sayHello", "x");
-                                }
-                            }));
-                        }
-                        for (Future<?> f : futures) {
-                            f.get();
-                        }
-                    }));
-            assertThat(timeout).hasMessageContaining("timed out");
         } finally {
             pool.shutdownNow();
             client.close();

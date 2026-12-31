@@ -88,26 +88,6 @@ class PerformanceMonitorTest {
     }
     
     @Test
-    void testResetMetrics() {
-        // 记录一些请求
-        when(response.getStatus()).thenReturn(200);
-        
-        for (int i = 0; i < 5; i++) {
-            long startTime = performanceMonitor.recordRequestStart(request);
-            performanceMonitor.recordRequestComplete(request, response, startTime);
-        }
-        
-        PerformanceMetrics metrics = performanceMonitor.getMetrics();
-        assertThat(metrics.getTotalRequests()).isEqualTo(5);
-        
-        // 重置指标
-        performanceMonitor.resetMetrics();
-        
-        // 注意: 根据实现，reset可能不会清零计数器，只是记录重置事件
-        // 这里只验证reset方法被正常调用
-    }
-    
-    @Test
     void testSystemMetrics() {
         // 获取系统指标
         SystemMetrics systemMetrics = performanceMonitor.getSystemMetrics();

@@ -6,6 +6,7 @@ import io.nebula.messaging.core.consumer.MessageConsumer;
 import io.nebula.messaging.core.manager.MessageManager;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.core.producer.MessageProducer;
+import io.nebula.messaging.rabbitmq.consumer.RabbitMQMessageConsumer.RabbitMQConsumerConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -49,18 +50,6 @@ class MessageHandlerAnnotationTest {
     }
     
     @Test
-    void testMessageHandlerRegistration() {
-        // 创建带@MessageHandler注解的测试Bean
-        TestMessageHandler testHandler = new TestMessageHandler();
-        
-        // 处理Bean（模拟Spring容器调用）
-        processor.postProcessAfterInitialization(testHandler, "testMessageHandler");
-        
-        // 验证注册了处理器
-        verify(consumer).subscribe(eq("test.topic"), eq("test.queue"), any());
-    }
-    
-    @Test
     void testHandlerInvocation() throws Exception {
         // 创建测试Bean
         TestMessageHandler testHandler = new TestMessageHandler();
@@ -94,6 +83,10 @@ class MessageHandlerAnnotationTest {
     
     @Test
     void testHandlerWithConcurrency() {
+        RabbitMQConsumerConfig config = new RabbitMQConsumerConfig();
+        config.setConcurrency(1);
+        when(consumer.getConfig()).thenReturn(config);
+
         // 创建带并发配置的测试Bean
         ConcurrentMessageHandler testHandler = new ConcurrentMessageHandler();
         
@@ -102,6 +95,7 @@ class MessageHandlerAnnotationTest {
         
         // 验证注册了处理器
         verify(consumer).subscribe(eq("concurrent.topic"), eq("concurrent.queue"), any());
+        assertThat(config.getConcurrency()).isEqualTo(5);
     }
     
     @Test
@@ -131,6 +125,10 @@ class MessageHandlerAnnotationTest {
     
     @Test
     void testHandlerWithAutoAck() {
+        RabbitMQConsumerConfig config = new RabbitMQConsumerConfig();
+        config.setAutoAck(false);
+        when(consumer.getConfig()).thenReturn(config);
+
         // 创建带autoAck配置的测试Bean
         AutoAckMessageHandler testHandler = new AutoAckMessageHandler();
         
@@ -139,6 +137,7 @@ class MessageHandlerAnnotationTest {
         
         // 验证注册了处理器
         verify(consumer).subscribe(eq("autoack.topic"), eq("autoack.topic"), any());
+        assertThat(config.isAutoAck()).isTrue();
     }
     
     @Test
