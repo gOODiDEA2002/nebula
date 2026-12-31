@@ -3,7 +3,12 @@ local boundary = redis.call('GET', KEYS[2])
 if boundary and not string.match(boundary, '^%d+%-%d+$') then
     return redis.error_reply('invalid stream recovery boundary')
 end
-if boundary and redis.call('EXISTS', KEYS[1]) == 1 then return boundary end
+if boundary then
+    -- 边界不会随消费组删除。只取一条待确认记录来检查流和组均存在。
+    redis.call('XPENDING', KEYS[1], ARGV[1], '-', '+', 1)
+    return boundary
+end
+if ARGV[2] == 'verify' then return redis.error_reply('missing stream recovery boundary') end
 
 local result = redis.pcall('XGROUP', 'CREATE', KEYS[1], ARGV[1], '0-0', 'MKSTREAM')
 local last = '0-0'

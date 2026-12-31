@@ -71,6 +71,88 @@ class MultiLevelRedisIntegrationTest {
     }
 
     @Test
+    void expireNeverExtendsAReplacedCopy() {
+        var peer = new MultiLevelCacheManager(second, remote, config);
+        var events = mock(CacheInvalidationBroadcaster.class);
+        cache.setInvalidationBroadcaster(events);
+        doAnswer(call -> {
+            peer.onRemoteEvict(call.getArgument(0));
+            return null;
+        }).when(events).publishEvict(anyString());
+        for (String key : new String[]{"missing", "shorter", "longer"}) {
+            remote.set(key, "old", Duration.ofSeconds(10));
+            assertThat(cache.get(key, String.class)).contains("old");
+            assertThat(peer.get(key, String.class)).contains("old");
+            if (key.equals("missing")) remote.delete(key);
+            else remote.set(key, "new");
+            var ttl = Duration.ofSeconds(key.equals("shorter") ? 3 : 30);
+            assertThat(cache.expire(key, ttl)).isEqualTo(!key.equals("missing"));
+            assertThat(first.exists(key)).isFalse();
+            assertThat(second.exists(key)).isFalse();
+            verify(events).publishEvict(key);
+            if (!key.equals("missing")) {
+                assertThat(cache.get(key, String.class)).contains("new");
+                assertThat(first.getExpire(key)).isPositive().isLessThanOrEqualTo(ttl);
+            }
+        }
+    }
+
+    @Test
+    void syncWriteRequiresConfirmationButSuccessfulLoadsStillReturn() {
+        var client = connection();
+        var writer = new MultiLevelCacheManager(first, backend(client, new RedisTemplate<>()), config);
+        var events = mock(CacheInvalidationBroadcaster.class);
+        writer.setInvalidationBroadcaster(events);
+        client.destroy();
+        remote.set("k", "old");
+        first.set("k", "old");
+        assertThatThrownBy(() -> writer.set("k", "new")).hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(first.exists("k")).isFalse();
+        assertThat(remote.get("k", String.class)).contains("old");
+        verify(events).publishEvict("k");
+        first.set("bad-expiry", "stale");
+        assertThat(writer.expire("bad-expiry", Duration.ofSeconds(3))).isFalse();
+        assertThat(first.exists("bad-expiry")).isFalse();
+        config.setNullCachingEnabled(true);
+        assertThat(writer.getOrSet("load", String.class, () -> "value")).isEqualTo("value");
+        assertThat(writer.getOrSet("empty", String.class, () -> null)).isNull();
+        for (String key : new String[]{"load", "empty"}) {
+            assertThat(first.exists(key)).isFalse();
+            verify(events).publishEvict(key);
+        }
+    }
+
+    @Test
+    void lostSyncReplyDoesNotRepeatSetOrPublishLocalValue() {
+        var lost = new IllegalStateException("确认丢失");
+        var template = new RedisTemplate<String, Object>() {
+            int commands;
+            @Override public <T> T execute(RedisCallback<T> action, boolean expose, boolean pipeline) {
+                var result = super.execute(action, expose, pipeline);
+                if (++commands == 1) throw lost;
+                return result;
+            }
+        };
+        var writer = new MultiLevelCacheManager(first, backend(factory, template), config);
+        var events = mock(CacheInvalidationBroadcaster.class);
+        doThrow(new IllegalStateException("广播失败")).when(events).publishEvict("sync");
+        writer.setInvalidationBroadcaster(events);
+        first.set("sync", "old");
+        var ttl = Duration.ofSeconds(20);
+        assertThatThrownBy(() -> writer.set("sync", "new", ttl)).hasCause(lost);
+        assertThat(template.commands).isOne();
+        verify(events).publishEvict("sync");
+        assertThat(first.exists("sync")).isFalse();
+        assertThat(remote.get("sync", String.class)).contains("new");
+        assertThat(remote.getExpire("sync")).isPositive().isLessThanOrEqualTo(ttl);
+        reset(events);
+        writer.set("sync", "next", ttl);
+        assertThat(template.commands).isEqualTo(2);
+        assertThat(first.get("sync", String.class)).contains("next");
+        assertThat(remote.get("sync", String.class)).contains("next");
+    }
+
+    @Test
     void shortTtlBoundsAllReadPaths() throws Exception {
         for (String key : new String[]{"sync", "async", "load"}) {
             remote.set(key, "v", Duration.ofMillis(600));

@@ -34,6 +34,59 @@ class NativeVectorStoreIntegrationTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
+    void chromaReplacesMetadataAndVerifiesLostAcknowledgement() throws Exception {
+        var api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
+        var store = new NativeChromaVectorStore(api, model, collection, true);
+        var service = service(store);
+        store.afterPropertiesSet();
+        try {
+            when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+            assertThat(service.update(Document.simple("id", "first").withMetadata(
+                    Map.of("region", "a", "source", "old", "revision", 1, "active", true)))).isTrue();
+            clearInvocations(api);
+            when(model.embed(anyList(), any(), any())).thenAnswer(call -> {
+                List<org.springframework.ai.document.Document> docs = call.getArgument(0);
+                assertThat(docs.getFirst().getMetadata()).doesNotContainKey("source");
+                return List.of(new float[]{0, 1, 0, 0});
+            });
+            long start = System.nanoTime();
+            assertThat(service.update(Document.simple("id", "second").withMetadata(
+                    Map.of("region", "b", "revision", 2, "active", true)))).isTrue();
+            double millis = (System.nanoTime() - start) / 1_000_000d;
+            verify(api, times(2)).getEmbeddings(any(), any(), any(), any());
+            verify(api, times(3)).getCollection(any(), any(), any());
+            var doc = service.get("id");
+            assertThat(doc.getContent()).isEqualTo("second");
+            assertThat(doc.getMetadata()).doesNotContainKey("source").containsEntry("region", "b");
+            verify(api).upsertEmbeddings(any(), any(), any(), any());
+            System.out.printf("chroma-update upserts=1 documentReads=2 collectionChecks=3 elapsedMs=%.3f%n", millis);
+            var target = api.getCollection("SpringAiTenant", "SpringAiDatabase", collection);
+            var raw = api.getEmbeddings("SpringAiTenant", "SpringAiDatabase", target.id(),
+                    new ChromaApi.GetEmbeddingsRequest(List.of("id"), null, 1, 0,
+                            List.of(ChromaApi.QueryRequest.Include.EMBEDDINGS)));
+            assertThat(raw.embeddings().getFirst()).containsExactly(0, 1, 0, 0);
+            var old = Map.<String, Object>of("source", "old");
+            assertThat(service.searchByVector(List.of(0d, 1d, 0d, 0d), 1, old).getDocumentIds()).isEmpty();
+            assertThat(service.count(old)).isZero();
+            assertThat(service.deleteByFilter(old)).isZero();
+            assertThat(service.count(Map.of("region", "b", "revision", 2, "active", true))).isOne();
+
+            clearInvocations(api);
+            doAnswer(call -> {
+                call.callRealMethod();
+                throw new RuntimeException(new java.io.IOException("确认丢失"));
+            }).when(api).upsertEmbeddings(any(), any(), any(), any());
+            assertThat(service.update(Document.simple("id", "third"))).isTrue();
+            verify(api).upsertEmbeddings(any(), any(), any(), any());
+            verify(api, never()).deleteEmbeddings(any(), any(), any(), any());
+            assertThat(service.get("id").getMetadata()).containsOnlyKeys("nebula_id", "nebula_created_at", "nebula_updated_at");
+        } finally {
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
     void chroma() throws Exception {
         ChromaApi api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
         var store = new NativeChromaVectorStore(api, model, collection, true);

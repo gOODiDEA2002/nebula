@@ -3,6 +3,7 @@ package io.nebula.ai.spring.vectorstore;
 import io.nebula.ai.core.embedding.EmbeddingService;
 import io.nebula.ai.core.exception.VectorStoreException;
 import io.nebula.ai.core.model.Document;
+import io.nebula.ai.core.model.Document;
 import io.nebula.ai.spring.config.VectorStoreProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,40 @@ class NativeChromaVectorStoreTest {
         var backend = new NativeChromaVectorStore(api, model, "books", false);
         backend.afterPropertiesSet();
         service = new SpringAIVectorStoreService(backend, mock(EmbeddingService.class), properties);
+    }
+
+    @Test
+    void failedPreReadAndIdentityConflictCannotReachEmbeddingOrWrite() {
+        when(api.getEmbeddings(any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("读取失败"))
+                .thenReturn(new GetEmbeddingResponse(List.of("id"), null, List.of("old"),
+                        List.of(Map.of("nebula_id", "other"))));
+        assertThatThrownBy(() -> service.update(Document.simple("id", "new")))
+                .isInstanceOf(VectorStoreException.class).hasRootCauseMessage("读取失败");
+        assertThatThrownBy(() -> service.update(Document.simple("id", "new")))
+                .isInstanceOf(VectorStoreException.class).hasRootCauseMessage("Chroma 旧文档身份不符: id");
+        verifyNoInteractions(model);
+        verify(api, never()).upsertEmbeddings(any(), any(), any(), any());
+    }
+
+    @Test
+    void extraKeysRejectBothAcknowledgedAndUncertainUpdates() {
+        var document = Document.simple("id", "new");
+        var old = new GetEmbeddingResponse(List.of("id"), null, List.of("old"), List.of(Map.of("source", "old")));
+        var stale = new GetEmbeddingResponse(List.of("id"), null, List.of("new"),
+                List.of(Map.of("nebula_id", "id", "source", "old",
+                        "nebula_created_at", document.getCreatedAt().toString(),
+                        "nebula_updated_at", document.getUpdatedAt().toString())));
+        when(api.getEmbeddings(any(), any(), any(), any())).thenReturn(old, stale, old, stale);
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0}));
+        doNothing().doThrow(new RuntimeException(new java.io.IOException("确认丢失")))
+                .when(api).upsertEmbeddings(any(), any(), any(), any());
+        assertThatThrownBy(() -> service.update(document)).isInstanceOf(VectorStoreException.class)
+                .hasMessageContaining("元数据不符");
+        assertThatThrownBy(() -> service.update(document)).isInstanceOf(VectorStoreException.class)
+                .hasMessageContaining("结果未知").hasRootCauseMessage("确认丢失");
+        verify(api, times(2)).upsertEmbeddings(any(), any(), any(), any());
+        verify(api, never()).deleteEmbeddings(any(), any(), any(), any());
     }
 
     @Test

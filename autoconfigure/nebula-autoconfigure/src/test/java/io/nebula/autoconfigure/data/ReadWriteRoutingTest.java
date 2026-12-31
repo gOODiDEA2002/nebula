@@ -33,7 +33,7 @@ class ReadWriteRoutingTest {
         return runner(Config.class);
     }
 
-    private ApplicationContextRunner runner(Class<?> configuration) {
+    static ApplicationContextRunner runner(Class<?> configuration) {
         var runner = new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(DataPersistenceAutoConfiguration.class,
                         ReadWriteDataSourceAutoConfiguration.class))
@@ -190,7 +190,7 @@ class ReadWriteRoutingTest {
         });
     }
 
-    private List<Integer> events(DataSourceManager sources, String name) {
+    static List<Integer> events(DataSourceManager sources, String name) {
         return new JdbcTemplate(sources.getDataSource(name)).queryForList("select id from events order by id", Integer.class);
     }
 

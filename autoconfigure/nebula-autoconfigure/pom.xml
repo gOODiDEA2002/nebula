@@ -15,17 +15,6 @@
     <name>Nebula AutoConfiguration</name>
     <description>Centralized auto-configuration for all Nebula modules</description>
 
-    <!-- 同时装配存储和爬虫时，统一使用压缩解码器需要的 Commons IO。 -->
-    <dependencyManagement>
-        <dependencies>
-            <dependency>
-                <groupId>commons-io</groupId>
-                <artifactId>commons-io</artifactId>
-                <version>2.20.0</version>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
-
     <dependencies>
         <!-- Spring Boot Starter -->
         <dependency>
@@ -140,13 +129,6 @@
             <artifactId>nebula-messaging-rocketmq</artifactId>
             <version>${project.version}</version>
             <optional>true</optional>
-            <!-- 仅排除本模块可选链路中与 OkHttp 4 重复定义相同类的 OkHttp 5。 -->
-            <exclusions>
-                <exclusion>
-                    <groupId>com.squareup.okhttp3</groupId>
-                    <artifactId>okhttp-jvm</artifactId>
-                </exclusion>
-            </exclusions>
         </dependency>
 
         <!-- Messaging Redis (可选) -->

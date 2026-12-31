@@ -27,6 +27,18 @@
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-client</artifactId>
+            <!-- 遥测发送器与其他模块共用 OkHttp 4，避免两套 okhttp3 类同时加载。 -->
+            <exclusions>
+                <exclusion>
+                    <groupId>com.squareup.okhttp3</groupId>
+                    <artifactId>okhttp-jvm</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <scope>runtime</scope>
         </dependency>
 
         <!-- RocketMQ ACL: 5.x 已合并进 rocketmq-client (RIP-77), 不再单独依赖 -->

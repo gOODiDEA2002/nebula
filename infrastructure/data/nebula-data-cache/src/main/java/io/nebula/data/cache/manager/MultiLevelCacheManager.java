@@ -138,7 +138,21 @@ public class MultiLevelCacheManager implements CacheManager {
             turn.await();
             long start = System.nanoTime();
             if (config.isL2WriteEnabled()) {
-                l2Cache.set(key, value, duration);
+                try {
+                    if (l2Cache instanceof DefaultCacheManager redis) {
+                        redis.setConfirmed(key, value, duration);
+                    } else {
+                        l2Cache.set(key, value, duration);
+                    }
+                } catch (RuntimeException failure) {
+                    invalidateCopies(key);
+                    // 回源已经完成，缓存写入失败不应重试业务查询或丢弃本次查询结果。
+                    if (publication != null) {
+                        log.warn("回源结果未写入缓存: key={}", key, failure);
+                        return;
+                    }
+                    throw failure;
+                }
             }
             updateLocal(key, version, () -> {
                 Duration ttl = getL1Duration(duration);
@@ -475,30 +489,27 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public boolean expire(String key, Duration duration) {
-        boolean l1Result = false;
-        boolean l2Result = false;
-        
         try (var turn = writes.reserveMutation(key)) {
             turn.await();
-            long start = System.nanoTime();
             if (config.isL2WriteEnabled()) {
-                l2Result = l2Cache.expire(key, duration);
+                try {
+                    return l2Cache.expire(key, duration);
+                } finally {
+                    invalidateCopies(key);
+                }
             }
             Stripe stripe = stripe(key);
             synchronized (stripe) {
                 stripe.version++;
                 Duration ttl = getL1Duration(duration);
-                if (config.isL2WriteEnabled() && duration != null) {
-                    ttl = limitDuration(ttl, duration.toMillis(), start);
+                if (config.isL1WriteEnabled() && ttl.isPositive()) {
+                    return l1Cache.expire(key, ttl);
                 }
-                if (config.isL1WriteEnabled() && ttl.isPositive() && (!config.isL2WriteEnabled() || l2Result)) {
-                    l1Result = l1Cache.expire(key, ttl);
-                } else if (config.isL1WriteEnabled() || config.isL1WriteBackEnabled()) {
+                if (config.isL1WriteEnabled() || config.isL1WriteBackEnabled()) {
                     l1Cache.delete(key);
                 }
+                return false;
             }
-            broadcastEvict(key);
-            return l1Result || l2Result;
         } catch (Exception e) {
             log.error("Error setting expiration for cache key: {}", key, e);
             return false;
@@ -538,7 +549,7 @@ public class MultiLevelCacheManager implements CacheManager {
             try {
                 return l2Cache.persist(key);
             } finally {
-                invalidateAfterPersist(key);
+                invalidateCopies(key);
             }
         } catch (Exception e) {
             log.error("Error persisting cache key: {}", key, e);
@@ -547,16 +558,16 @@ public class MultiLevelCacheManager implements CacheManager {
     }
 
     // 远端键可能已被替换或删除。两项清理分别执行，失败时保留远端操作结果。
-    private void invalidateAfterPersist(String key) {
+    private void invalidateCopies(String key) {
         try {
             evictLocal(key);
         } catch (RuntimeException e) {
-            log.error("移除过期时间后驱逐本地缓存失败: key={}", key, e);
+            log.error("驱逐本地缓存失败: key={}", key, e);
         }
         try {
             broadcastEvict(key);
         } catch (RuntimeException e) {
-            log.error("移除过期时间后广播失效失败: key={}", key, e);
+            log.error("广播失效失败: key={}", key, e);
         }
     }
 

@@ -28,8 +28,12 @@ final class StreamDelay {
     }
 
     static long promote(StringRedisTemplate redis, StreamKeys keys, int batchSize, long maxLen) {
+        return promote(redis, keys, batchSize, maxLen, "");
+    }
+
+    static long promote(StringRedisTemplate redis, StreamKeys keys, int batchSize, long maxLen, String group) {
         Long next = redis.execute(PROMOTE, List.of(keys.stream(), keys.delayed()),
-                Integer.toString(batchSize), Long.toString(maxLen));
+                Integer.toString(batchSize), Long.toString(maxLen), group);
         return next == null || next < 0 ? Long.MAX_VALUE : next;
     }
 }

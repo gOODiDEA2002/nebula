@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -376,32 +377,61 @@ public class SpringAIVectorStoreService implements VectorStoreService {
             backend.nativeId(document.getId());
         }
         var expected = convertToSpringDocument(document);
+        if (backend instanceof NativeChromaVectorStore chroma) {
+            NativeChromaVectorStore.Replacement replacement;
+            try {
+                replacement = chroma.prepareReplacement(expected);
+            } catch (RuntimeException e) {
+                if (getRootCause(e) instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new VectorStoreException("准备更新 Chroma 文档失败: " + document.getId(), e);
+            }
+            return updateOnce(document.getId(), replacement::write, replacement::matches, true);
+        }
+        return updateOnce(document.getId(), () -> vectorStore.add(List.of(expected)), () -> {
+            Document actual = get(document.getId());
+            return actual != null && document.getContent().equals(actual.getContent())
+                    && expected.getMetadata().entrySet().stream().allMatch(entry ->
+                            sameValue(entry.getValue(), actual.getMetadata().get(entry.getKey())));
+        }, false);
+    }
+
+    private boolean updateOnce(String id, Runnable write, BooleanSupplier matches, boolean verifySuccess) {
+        RuntimeException unknown = null;
         try {
-            // 两个内置后端都按主键覆写，向量生成失败时旧文档保持不变。
-            vectorStore.add(List.of(expected));
-            return true;
+            write.run();
+            if (!verifySuccess) {
+                return true;
+            }
         } catch (RuntimeException e) {
             if (getRootCause(e) instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
-                throw new VectorStoreException("向量文档更新被中断，结果未知: " + document.getId(), e);
+                throw new VectorStoreException("向量文档更新被中断，结果未知: " + id, e);
             }
             if (!unknownWriteResult(e)) {
-                throw new VectorStoreException("更新向量文档失败: " + document.getId(), e);
+                throw new VectorStoreException("更新向量文档失败: " + id, e);
             }
-            try {
-                Document actual = get(document.getId());
-                if (actual != null && document.getContent().equals(actual.getContent())
-                        && expected.getMetadata().entrySet().stream().allMatch(entry ->
-                                sameValue(entry.getValue(), actual.getMetadata().get(entry.getKey())))) {
-                    return true;
-                }
-            } catch (RuntimeException readFailure) {
-                if (readFailure != e) {
-                    e.addSuppressed(readFailure);
-                }
-            }
-            throw new VectorStoreException("向量文档更新结果未知: " + document.getId(), e);
+            unknown = e;
         }
+        try {
+            if (matches.getAsBoolean()) {
+                return true;
+            }
+        } catch (RuntimeException readFailure) {
+            if (getRootCause(readFailure) instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (unknown == null) {
+                unknown = readFailure;
+            } else if (readFailure != unknown) {
+                unknown.addSuppressed(readFailure);
+            }
+        }
+        if (unknown != null) {
+            throw new VectorStoreException("向量文档更新结果未知: " + id, unknown);
+        }
+        throw new VectorStoreException("向量文档更新后内容或元数据不符: " + id);
     }
 
     private static boolean sameValue(Object expected, Object actual) {

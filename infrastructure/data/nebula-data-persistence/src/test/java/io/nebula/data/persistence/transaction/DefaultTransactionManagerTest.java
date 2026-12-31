@@ -1,5 +1,7 @@
 package io.nebula.data.persistence.transaction;
 
+import io.nebula.data.persistence.readwrite.DataSourceContextHolder;
+import io.nebula.data.persistence.readwrite.DataSourceType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -7,8 +9,10 @@ import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Propagation;
@@ -16,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
@@ -51,6 +56,41 @@ class DefaultTransactionManagerTest {
     @AfterEach
     void shutdown() {
         jdbc.execute("shutdown");
+    }
+
+    @Test
+    void beginCommitAndRollbackErrorsRestoreOuterReadRoute() {
+        var failing = new DataSourceTransactionManager(spring.getDataSource()) {
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                super.doCommit(status);
+                throw new TransactionSystemException("提交失败");
+            }
+            @Override
+            protected void doRollback(DefaultTransactionStatus status) {
+                super.doRollback(status);
+                throw new IllegalStateException("回滚失败");
+            }
+        };
+        var tx = new DefaultTransactionManager(failing, Runnable::run);
+        try (var ignored = DataSourceContextHolder.use("other", DataSourceType.READ, false)) {
+            var mandatory = new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_MANDATORY);
+            assertThatThrownBy(() -> tx.beginTransaction(mandatory))
+                    .isInstanceOf(IllegalTransactionStateException.class);
+            assertThat(DataSourceContextHolder.isRead()).isTrue();
+            var first = tx.beginTransaction();
+            assertThat(DataSourceContextHolder.isRead()).isFalse();
+            assertThatThrownBy(() -> tx.commit(first)).hasMessage("提交失败");
+            assertThat(DataSourceContextHolder.isRead()).isTrue();
+            var second = tx.beginTransaction();
+            assertThatThrownBy(() -> tx.rollback(second)).hasMessage("回滚失败");
+            assertThat(DataSourceContextHolder.isRead()).isTrue();
+            assertThatThrownBy(() -> tx.executeInTransaction(status -> {})).hasMessage("提交失败");
+            assertThat(DataSourceContextHolder.isRead()).isTrue();
+            assertThat(DataSourceContextHolder.getClusterName()).isEqualTo("other");
+            assertThat(tx.getCurrentTransactionStatus()).isNull();
+        }
+        assertThat(DataSourceContextHolder.getClusterName()).isNull();
     }
 
     @Test

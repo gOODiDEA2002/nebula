@@ -4,7 +4,9 @@ import io.nebula.ai.core.exception.VectorStoreException;
 import org.springframework.ai.chroma.vectorstore.ChromaApi;
 import org.springframework.ai.chroma.vectorstore.ChromaApi.QueryRequest.Include;
 import org.springframework.ai.chroma.vectorstore.ChromaVectorStore;
+import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.embedding.EmbeddingOptions;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -92,6 +94,55 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
                     metadata == null ? Map.of() : new HashMap<>(metadata)));
         }
         return result;
+    }
+
+    /** 仅供完整文档更新使用。调用方须串行化同一 ID 的更新。 */
+    Replacement prepareReplacement(Document document) {
+        checkTarget();
+        String id = document.getId();
+        List<Row> old = read(List.of(id));
+        if (!old.isEmpty()) {
+            Row row = old.getFirst();
+            if (old.size() != 1 || !id.equals(row.id()) || !id.equals(row.metadata().getOrDefault("nebula_id", id))) {
+                throw new VectorStoreException("Chroma 旧文档身份不符: " + id);
+            }
+        }
+        var vectors = embeddingModel.embed(List.of(document), EmbeddingOptions.builder().build(), batchingStrategy);
+        var request = new ChromaApi.AddEmbeddingsRequest(id, vectors.getFirst(), document.getMetadata(), document.getText());
+        var metadata = request.metadata().getFirst();
+        var expected = Map.copyOf(metadata);
+        // Spring AI 2.0 构造请求时会把 null 转为字符串 "null"，必须在构造后补入删除标记。
+        if (!old.isEmpty()) {
+            for (String key : old.getFirst().metadata().keySet()) {
+                metadata.putIfAbsent(key, null);
+            }
+        }
+        checkTarget();
+        return new Replacement(request, expected);
+    }
+
+    final class Replacement {
+        private final ChromaApi.AddEmbeddingsRequest request;
+        private final Map<String, Object> expected;
+
+        private Replacement(ChromaApi.AddEmbeddingsRequest request, Map<String, Object> expected) {
+            this.request = request;
+            this.expected = expected;
+        }
+
+        void write() {
+            api.upsertEmbeddings(TENANT, DATABASE, collectionId, request);
+        }
+
+        boolean matches() {
+            // GetEmbeddingResponse 将标量都读成字符串。用服务端有类型的条件核对值，另查是否有多余字段。
+            var query = new ChromaApi.GetEmbeddingsRequest(request.ids(), where(expected), 1, 0,
+                    List.of(Include.DOCUMENTS, Include.METADATAS));
+            var response = api.getEmbeddings(TENANT, DATABASE, collectionId, query);
+            checkTarget();
+            return request.ids().equals(response.ids()) && request.documents().equals(response.documents())
+                    && response.metadata().getFirst().keySet().equals(expected.keySet());
+        }
     }
 
     private static Map<String, Object> where(Map<String, Object> filter) {

@@ -31,7 +31,15 @@ final class StreamRecovery {
     }
 
     void initialize(StreamKeys keys) {
-        String boundary = redis.execute(INITIALIZE, List.of(keys.stream(), keys.boundary(group)), group);
+        checkGroup(keys, "initialize");
+    }
+
+    void verify(StreamKeys keys) {
+        checkGroup(keys, "verify");
+    }
+
+    private void checkGroup(StreamKeys keys, String action) {
+        String boundary = redis.execute(INITIALIZE, List.of(keys.stream(), keys.boundary(group)), group, action);
         if (boundary == null) {
             throw new IllegalStateException("未取得消费组启用边界: " + keys.stream() + "/" + group);
         }

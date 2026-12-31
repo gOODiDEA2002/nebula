@@ -8,7 +8,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
-import org.springframework.data.redis.core.SetSpec;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
@@ -686,15 +685,23 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
-        return CompletableFuture.runAsync(() -> {
-            // 普通 set 不返回结果，使用同一条无条件 SET 的带确认入口。
-            Boolean written = redisTemplate.opsForValue().set(buildKey(key), value, SetSpec::always);
-            if (!Boolean.TRUE.equals(written)) {
-                throw new IllegalStateException("Redis 未确认写入结果");
-            }
-        });
+        return CompletableFuture.runAsync(() -> setConfirmed(key, value, null));
     }
-    
+
+    /** 多级缓存和异步写入需要明确的 SET 结果，普通同步入口仍保留原有容错行为。 */
+    public void setConfirmed(String key, Object value, Duration ttl) {
+        Boolean written = redisTemplate.opsForValue().set(buildKey(key), value,
+                spec -> {
+                    spec.always();
+                    if (ttl != null) {
+                        spec.expire(ttl);
+                    }
+                });
+        if (!Boolean.TRUE.equals(written)) {
+            throw new IllegalStateException("Redis 未确认写入结果");
+        }
+    }
+
     @Override
     public <T> CompletableFuture<Optional<T>> getAsync(String key, Class<T> type) {
         return CompletableFuture.supplyAsync(() -> get(key, type));

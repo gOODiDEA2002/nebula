@@ -4,11 +4,14 @@ import io.nebula.ai.rag.chunking.DocumentChunk;
 import io.nebula.ai.rag.chunking.parse.MarkdownStructureParser;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class ActiveGenerationTest {
     final Source source = new Source();
@@ -145,6 +148,70 @@ class ActiveGenerationTest {
         assertThat(repo.load("src#generation").get("src").getBinding().targets()).containsOnlyKeys("a", "b");
         assertThat(a.data(1)).isEmpty();
         assertThat(b.data(1)).isEmpty();
+    }
+
+    @Test
+    void invalidDocumentsRejectTheEntireSnapshotBeforeAnyMutation() {
+        assertThat(rebuild().isSuccessful()).isTrue();
+        repo.save("src@g1", new DocIndexState("absent"));
+        var repository = spy(repo);
+        var store = spy(a);
+        var other = spy(b);
+        var docs = new ArrayList<>(List.of(new SourceDocument("d", "changed", "markdown"),
+                new SourceDocument(" new ", "new", "markdown")));
+        var snapshot = new DocumentSource() {
+            public String name() { return "src"; }
+            public List<SourceDocument> snapshot() { return docs; }
+        };
+        var planner = new IndexPlanner();
+        var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null, List.of(store, other),
+                repository, planner, List.of(store.target(), other.target()));
+        var reindex = new ReindexPipeline(snapshot, List.of(store.target(), other.target()), repository, planner,
+                List.of(new MarkdownStructureParser()), null, 2);
+        clearInvocations(repository, store, other);
+        for (var bad : new SourceDocument[]{null, new SourceDocument(null, "x", "markdown"),
+                new SourceDocument("", "x", "markdown"), new SourceDocument("  ", "x", "markdown")}) {
+            for (int i = 0; i < 3; ++i) {
+                docs.add(i, bad);
+                String location = "位置 " + (i + 1);
+                assertThatThrownBy(() -> pipeline.run(snapshot)).isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("src").hasMessageContaining(location);
+                assertThatThrownBy(() -> planner.plan(docs, Map.of(), Set.of()))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(location);
+                assertThat(reindex.reindex().getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
+                docs.remove(i);
+            }
+        }
+        verify(repository, never()).save(any(), any());
+        verify(repository, never()).remove(any(), any());
+        verify(repository, never()).removePartition(any());
+        verifyNoInteractions(store, other);
+        assertThat(repository.load("src@g1")).containsOnlyKeys("d", "absent");
+        assertThat(pipeline.run(snapshot).getFailed()).isZero();
+        assertThat(repository.load("src@g1")).containsOnlyKeys("d", " new ");
+        docs.clear();
+        assertThat(pipeline.run(snapshot).getDeleted()).isEqualTo(2);
+    }
+
+    @Test
+    void invalidSnapshotCannotResumeAnUnfinishedGeneration() {
+        b.failCreation = true;
+        assertThat(rebuild().isSuccessful()).isFalse();
+        b.failCreation = false;
+        var bad = new DocumentSource() {
+            public String name() { return "src"; }
+            public List<SourceDocument> snapshot() { return List.of(new SourceDocument(" ", "bad", "markdown")); }
+        };
+        var report = new ReindexPipeline(bad, List.of(a.target(), b.target()), repo, new IndexPlanner(),
+                List.of(new MarkdownStructureParser()), null, 2).reindex();
+        assertThat(report.getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
+        assertThat(a.data(1)).isEmpty();
+        assertThat(b.stores).isEmpty();
+        assertThat(a.current).isNull();
+        assertThat(b.current).isNull();
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(a.data(1)).containsEntry("d#0", "first");
+        assertThat(b.data(1)).containsEntry("d#0", "first");
     }
 
     @Test

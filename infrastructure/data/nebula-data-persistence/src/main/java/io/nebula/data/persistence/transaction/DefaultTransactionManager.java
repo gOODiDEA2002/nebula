@@ -1,5 +1,6 @@
 package io.nebula.data.persistence.transaction;
 
+import io.nebula.data.persistence.readwrite.DataSourceContextHolder;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.datasource.JdbcTransactionObjectSupport;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -26,7 +27,8 @@ public class DefaultTransactionManager implements TransactionManager {
     
     private final ThreadLocal<Scope> current = new ThreadLocal<>();
 
-    private record Scope(TransactionStatus status, TransactionStatus enclosingAspect, Scope parent, boolean manual) {
+    private record Scope(TransactionStatus status, TransactionStatus enclosingAspect, Scope parent,
+                         DataSourceContextHolder.Scope manualRoute) {
     }
 
     // 只取本管理器的声明式边界，避免误用同一线程上其他数据源的事务。
@@ -38,8 +40,8 @@ public class DefaultTransactionManager implements TransactionManager {
         }
     }
 
-    private Scope enter(TransactionStatus status, boolean manual) {
-        Scope scope = new Scope(status, DeclarativeBoundary.status(platformTransactionManager), current.get(), manual);
+    private Scope enter(TransactionStatus status, DataSourceContextHolder.Scope manualRoute) {
+        Scope scope = new Scope(status, DeclarativeBoundary.status(platformTransactionManager), current.get(), manualRoute);
         current.set(scope);
         return scope;
     }
@@ -96,16 +98,22 @@ public class DefaultTransactionManager implements TransactionManager {
     @Override
     public <T> T executeInTransaction(TransactionCallback<T> callback, TransactionDefinition transactionDef) {
         TransactionTemplate transactionTemplate = new TransactionTemplate(platformTransactionManager, transactionDef);
-        return transactionTemplate.execute(status -> {
-            Scope scope = enter(status, false);
-            try {
-                return callback.doInTransaction(status);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            } finally {
-                restore(scope);
-            }
-        });
+        try (var ignored = route(transactionTemplate)) {
+            return transactionTemplate.execute(status -> {
+                Scope scope = enter(status, null);
+                try {
+                    return callback.doInTransaction(status);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    restore(scope);
+                }
+            });
+        }
+    }
+
+    private DataSourceContextHolder.Scope route(TransactionDefinition definition) {
+        return DataSourceContextHolder.useTransaction(definition, DataSourceContextHolder.getClusterName(), null);
     }
     
     @Override
@@ -120,9 +128,15 @@ public class DefaultTransactionManager implements TransactionManager {
 
     @Override
     public TransactionStatus beginTransaction(TransactionDefinition definition) {
-        TransactionStatus status = platformTransactionManager.getTransaction(definition);
-        enter(status, true);
-        return status;
+        var route = route(definition == null ? TransactionDefinition.withDefaults() : definition);
+        try {
+            TransactionStatus status = platformTransactionManager.getTransaction(definition);
+            enter(status, route);
+            return status;
+        } catch (RuntimeException | Error failure) {
+            route.close();
+            throw failure;
+        }
     }
 
     @Override
@@ -137,7 +151,7 @@ public class DefaultTransactionManager implements TransactionManager {
 
     private void complete(TransactionStatus status, boolean commit) {
         Scope scope = current.get();
-        if (scope == null || !scope.manual() || scope.status() != status || status.isCompleted()
+        if (scope == null || scope.manualRoute() == null || scope.status() != status || status.isCompleted()
                 || (status.hasTransaction() ? getCurrentTransactionStatus() != status : isInTransaction())) {
             throw new IllegalStateException("只能按后进先出顺序结束当前线程中本管理器开启的手动事务");
         }
@@ -149,6 +163,7 @@ public class DefaultTransactionManager implements TransactionManager {
             }
         } finally {
             restore(scope);
+            scope.manualRoute().close();
         }
     }
 

@@ -1,5 +1,8 @@
 package io.nebula.data.persistence.readwrite;
 
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
 import java.util.function.Supplier;
 
 /**
@@ -58,6 +61,23 @@ public class DataSourceContextHolder {
                 CONTEXT.set(previous);
             }
         };
+    }
+
+    /** 在获取连接前处理传播规则。无显式路由且不需要保护写入时保留外层上下文。 */
+    public static Scope useTransaction(TransactionDefinition tx, String cluster, DataSourceType type) {
+        int propagation = tx == null ? TransactionDefinition.PROPAGATION_SUPPORTS : tx.getPropagationBehavior();
+        boolean write = tx != null && !tx.isReadOnly()
+                && propagation != TransactionDefinition.PROPAGATION_NOT_SUPPORTED
+                && propagation != TransactionDefinition.PROPAGATION_NEVER
+                && (propagation != TransactionDefinition.PROPAGATION_SUPPORTS
+                        || TransactionSynchronizationManager.isActualTransactionActive());
+        if (type == null && !write) {
+            return () -> {};
+        }
+        boolean independent = propagation == TransactionDefinition.PROPAGATION_REQUIRES_NEW
+                || propagation == TransactionDefinition.PROPAGATION_NOT_SUPPORTED;
+        // 隐式写类型保留上下文约定，动态数据源按所选集群的主库取连接。
+        return use(cluster, write && type == DataSourceType.READ ? null : type, independent);
     }
 
     private static Route resolve(String cluster, DataSourceType type, boolean independent) {

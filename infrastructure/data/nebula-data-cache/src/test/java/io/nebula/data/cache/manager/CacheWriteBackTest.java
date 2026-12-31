@@ -31,11 +31,25 @@ class CacheWriteBackTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void missingSyncConfirmationMustNotPublishLocally() {
+        RedisTemplate<String, Object> redis = mock(RedisTemplate.class);
+        ValueOperations<String, Object> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        var unconfirmed = new MultiLevelCacheManager(local, new DefaultCacheManager(redis));
+        local.set("k", "old");
+        assertThatThrownBy(() -> unconfirmed.set("k", "new"))
+                .hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(local.exists("k")).isFalse();
+    }
+
+    @Test
     void disabledRemoteWritesUseOnlyLocalCache() {
         cache.getConfig().setL2WriteEnabled(false);
         cache.setAsync("k", "value").join();
         assertThat(local.get("k", String.class)).contains("value");
-        local.expire("k", Duration.ofSeconds(30));
+        assertThat(cache.expire("k", Duration.ofSeconds(30))).isTrue();
+        verify(remote, never()).expire(anyString(), any());
         assertThat(cache.persist("k")).isTrue();
         assertThat(local.getExpire("k")).isEqualTo(Duration.ofSeconds(-1));
         assertThat(cache.deleteAsync("k").join()).isTrue();
@@ -45,7 +59,7 @@ class CacheWriteBackTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"increment", "delete", "deleteAsync", "persist", "set", "evict", "clear", "remoteClear"})
+    @ValueSource(strings = {"increment", "delete", "deleteAsync", "persist", "expire", "set", "evict", "clear", "remoteClear"})
     void invalidationWhileReadingPreventsOldValueFromReturningToLocalCache(String operation) throws Exception {
         CountDownLatch read = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
@@ -60,6 +74,7 @@ class CacheWriteBackTest {
             switch (operation) {
                 case "increment" -> cache.increment("k");
                 case "persist" -> cache.persist("k");
+                case "expire" -> cache.expire("k", Duration.ofSeconds(8));
                 case "delete" -> cache.delete("k");
                 case "deleteAsync" -> {
                     when(remote.deleteAsync("k")).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(true));
