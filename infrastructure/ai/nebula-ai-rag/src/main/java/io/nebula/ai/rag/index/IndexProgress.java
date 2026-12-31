@@ -57,10 +57,8 @@ public record IndexProgress(String targetVersion, Map<String, Blocks> backends) 
                 && (state.getChunkIds() == null || state.getSinkStatus().containsValue(SinkStatus.PENDING)))) {
             throw new IllegalStateException("索引状态版本未知或缺少未完成的块清单");
         }
-        if (version == null && state.getSchemaVersion() == 1 && state.getContentHash() == null
-                && (state.getChunkIds() == null || state.getChunkIds().isEmpty())
-                && state.getSinkStatus().containsValue(SinkStatus.DONE)) {
-            throw new IllegalStateException("旧版部分写入未记录块 ID，请核对后端或重建索引");
+        if (state.getSchemaVersion() == 1 && previous == null) {
+            requireLegacyManifest(state);
         }
         Set<String> missing = new LinkedHashSet<>(state.getSinkStatus().keySet());
         if (previous != null) {
@@ -82,6 +80,20 @@ public record IndexProgress(String targetVersion, Map<String, Blocks> backends) 
         }
         state.setSchemaVersion(2);
         state.setProgress(new IndexProgress(version, next));
+    }
+
+    private static void requireLegacyManifest(DocIndexState state) {
+        var status = state.getSinkStatus();
+        if (status.isEmpty() && state.getGeneration() == 0 && state.getContentHash() == null) return;
+        var ids = state.getChunkIds();
+        if (ids != null && !ids.isEmpty()) return;
+        // 明确保存的空清单和已提交版本一起，才可以证明上次确实是零块。
+        if (ids != null && state.getContentHash() != null && !state.getContentHash().isBlank()
+                && !status.isEmpty() && status.values().stream().allMatch(value -> value == SinkStatus.DONE)) {
+            return;
+        }
+        throw new IllegalStateException("旧版后端 " + status.keySet()
+                + " 缺少可确认的原块 ID 清单，请核对后端或重建索引");
     }
 
     IndexProgress with(String name, Blocks blocks) {

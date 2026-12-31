@@ -608,7 +608,7 @@ public class RagAutoConfiguration {
             List<ReindexTarget> reindexTargets = properties.getIndexing().getReindex().isEnabled()
                     ? targets.orderedStream().toList() : List.of();
             return new IndexingPipeline(parserList, packOptions, sinkList, stateRepository,
-                    indexPlanner, reindexTargets);
+                    indexPlanner, reindexTargets, properties.getIndexing().targetPolicy());
         }
     }
 
@@ -800,9 +800,9 @@ public class RagAutoConfiguration {
             packOptions.setCodeSummaryToContent(chunking.isCodeSummary());
             log.info("配置 Nebula ReindexPipeline - 切换目标: {}, switch-order: {}, keep-generations: {}",
                     targets.stream().map(ReindexTarget::name).toList(), reindex.getSwitchOrder(),
-                    reindex.getKeepGenerations());
+                    reindex.getKeepGenerations(), true, properties.getIndexing().targetPolicy());
             return new ReindexPipeline(source, targets, stateRepository, planner, parsers, packOptions,
-                    reindex.getKeepGenerations());
+                    reindex.getKeepGenerations(), true, properties.getIndexing().targetPolicy());
         }
 
         /**

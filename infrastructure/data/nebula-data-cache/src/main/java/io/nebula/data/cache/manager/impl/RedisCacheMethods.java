@@ -32,6 +32,7 @@ public final class RedisCacheMethods {
     private final boolean strictSnapshot;
     private final boolean asyncTtl;
     private final boolean publishAsync;
+    final boolean customDelete;
     final boolean confirmedDelete;
     final boolean plainOverride;
     final boolean timedOverride;
@@ -49,8 +50,10 @@ public final class RedisCacheMethods {
         Class<?> regular = user.getMethod("getWithTtl", String.class, Class.class).getDeclaringClass();
         Class<?> strict = user.getMethod("getWithTtlConfirmed", String.class, Class.class).getDeclaringClass();
 
-        confirmedDelete = user.getMethod("delete", String.class).getDeclaringClass()
-                .isAssignableFrom(user.getMethod("deleteConfirmed", String.class).getDeclaringClass());
+        Class<?> delete = user.getMethod("delete", String.class).getDeclaringClass();
+        Class<?> strictDelete = user.getMethod("deleteConfirmed", String.class).getDeclaringClass();
+        confirmedDelete = delete.isAssignableFrom(strictDelete);
+        customDelete = delete != BASE || strictDelete != BASE;
         confirmedWrite = timed.isAssignableFrom(confirmed);
         nativeFill = confirmed == BASE;
         conditionalFill = plain.isAssignableFrom(fill) && timed.isAssignableFrom(fill)
@@ -74,9 +77,11 @@ public final class RedisCacheMethods {
     private RedisCacheMethods() {
         confirmedWrite = nativeFill = snapshot = strictSnapshot = asyncTtl = publishAsync = false;
         confirmedDelete = conditionalFill = customAsyncTtl = timedOverride = false;
-        plainOverride = customRead = true;
+        plainOverride = customRead = customDelete = true;
     }
 
+    public boolean plainOnly() { return plainOverride && !timedOverride; }
+    public boolean conditionalFill() { return conditionalFill; }
     public boolean confirmedWrite() { return confirmedWrite; }
     public boolean nativeFill() { return nativeFill; }
     public boolean customRead() { return customRead; }

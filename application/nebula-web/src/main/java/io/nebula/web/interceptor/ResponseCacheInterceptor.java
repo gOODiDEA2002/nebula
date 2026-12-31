@@ -185,6 +185,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
     private static boolean headerDeclarationApplies(CacheKeyGenerator generator) {
         if (java.lang.reflect.Proxy.isProxyClass(generator.getClass())) return false;
         Class<?> type = org.springframework.util.ClassUtils.getUserClass(generator);
+        if (type != generator.getClass()) return false;
         try {
             Class<?> algorithm = type.getMethod("generateKey", HttpServletRequest.class).getDeclaringClass();
             Class<?> coverage = type.getMethod("includesHeader", String.class).getDeclaringClass();

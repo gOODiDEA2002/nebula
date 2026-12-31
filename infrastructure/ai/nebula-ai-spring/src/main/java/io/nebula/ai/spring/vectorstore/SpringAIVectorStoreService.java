@@ -5,6 +5,7 @@ import io.nebula.ai.core.exception.VectorStoreException;
 import io.nebula.ai.core.model.Document;
 import io.nebula.ai.core.model.SearchRequest;
 import io.nebula.ai.core.model.SearchResult;
+import io.nebula.ai.core.vectorstore.CheckedBatchUpsert;
 import io.nebula.ai.core.vectorstore.VectorStoreService;
 import io.nebula.ai.spring.config.VectorStoreProperties;
 
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -37,7 +39,7 @@ import java.util.stream.Collectors;
  * @since 2.0.0
  */
 @ConditionalOnMissingBean(name = "vectorStoreService")
-public class SpringAIVectorStoreService implements VectorStoreService {
+public class SpringAIVectorStoreService implements VectorStoreService, CheckedBatchUpsert {
 
     private static final Logger log = LoggerFactory.getLogger(SpringAIVectorStoreService.class);
 
@@ -92,6 +94,27 @@ public class SpringAIVectorStoreService implements VectorStoreService {
     }
 
     @Override
+    public void upsertChecked(List<Document> documents, Consumer<String> onSuccess) {
+        if (nativeStore instanceof NativeQdrantVectorStore qdrant) {
+            var points = documents.stream().map(this::convertToSpringDocument).map(this::pointDocument).toList();
+            var write = qdrant.prepareAdd(points, mapping);
+            for (int i = 0; i < points.size(); i++) {
+                write.accept(List.of(points.get(i)));
+                onSuccess.accept(documents.get(i).getId());
+            }
+        } else {
+            for (var document : documents) {
+                if (!upsert(document)) throw new VectorStoreException("向量写入失败: " + document.getId());
+                onSuccess.accept(document.getId());
+            }
+        }
+    }
+
+    private org.springframework.ai.document.Document pointDocument(org.springframework.ai.document.Document document) {
+        return mapping == null ? document : mapping.toPointDocument(document);
+    }
+
+    @Override
     public int addAll(List<Document> documents) {
         try {
             log.debug("批量添加文档到向量存储: {} 条", documents.size());
@@ -100,10 +123,15 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                     .map(this::convertToSpringDocument)
                     .collect(Collectors.toList());
 
+            Consumer<List<org.springframework.ai.document.Document>> write = vectorStore::add;
+            if (nativeStore instanceof NativeQdrantVectorStore qdrant) {
+                springDocuments = springDocuments.stream().map(this::pointDocument).toList();
+                write = qdrant.prepareAdd(springDocuments, mapping);
+            }
             // 检查是否启用批处理
             if (!properties.isBatchingEnabled() || documents.size() <= properties.getBatchSize()) {
                 // 不启用批处理或文档数量小于批大小，直接添加
-                addWithRetry(springDocuments);
+                addWithRetry(springDocuments, write);
                 return documents.size();
             }
 
@@ -121,7 +149,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                         batch.size());
                 
                 // 带重试的添加操作
-                addWithRetry(batch);
+                addWithRetry(batch, write);
                 totalProcessed += batch.size();
                 
                 // 批次间延迟
@@ -149,11 +177,12 @@ public class SpringAIVectorStoreService implements VectorStoreService {
      * @param documents Spring AI 文档列表
      * @throws VectorStoreException 所有重试失败后抛出
      */
-    private void addWithRetry(List<org.springframework.ai.document.Document> documents) throws VectorStoreException {
+    private void addWithRetry(List<org.springframework.ai.document.Document> documents,
+                              Consumer<List<org.springframework.ai.document.Document>> write) throws VectorStoreException {
         if (!properties.isRetryEnabled()) {
             // 不启用重试，直接添加
             log.debug("重试未启用，直接添加 {} 个文档", documents.size());
-            vectorStore.add(documents);
+            write.accept(documents);
             return;
         }
         
@@ -167,7 +196,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                 log.debug("尝试添加文档 (第 {}/{} 次), 文档数量: {}", attempt, maxAttempts, documents.size());
                 
                 // 调用向量存储添加文档
-                vectorStore.add(documents);
+                write.accept(documents);
                 
                 long attemptElapsedTime = System.currentTimeMillis() - attemptStartTime;
                 if (attempt > 1) {
@@ -180,6 +209,8 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                 }
                 return; // 成功，直接返回
                 
+            } catch (NativeQdrantVectorStore.TargetChanged e) {
+                throw e;
             } catch (Exception e) {
                 lastException = e;
                 long attemptElapsedTime = System.currentTimeMillis() - attemptStartTime;
@@ -274,9 +305,9 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                         throw new VectorStoreException("向量库返回了未请求或重复的主键: " + row.id());
                     }
                     if (nativeUuid) nativeSearchId(key, row.metadata());
-                    else verifyId(row, "nebula_id", id);
-                    if (mapping != null) {
-                        verifyId(row, mapping.getOriginalDocIdField(), id);
+                    else if (mapping == null) verifyId(row, "nebula_id", id);
+                    else if (!id.equals(mapping.verifiedId(key, row.metadata()))) {
+                        throw new VectorStoreException("文档身份冲突: " + key);
                     }
                     found.put(key, row);
                 }
@@ -302,15 +333,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     // 物理 UUID 按规范形式核对。搜索保留写入时的拼写，数值点仍按原值校验。
     private String nativeSearchId(String pointId, Map<String, Object> metadata) {
-        if (!metadata.containsKey("nebula_id")) return pointId;
-        if (metadata.get("nebula_id") instanceof String original) {
-            if (pointId.equals(original)) return original;
-            if (pointId.equalsIgnoreCase(original)) {
-                nativeStore.nativeId(pointId);
-                return original;
-            }
-        }
-        throw new VectorStoreException("文档身份冲突: " + pointId + ", nebula_id");
+        return ((NativeQdrantVectorStore) nativeStore).verifiedId(pointId, metadata);
     }
 
     private static void verifyId(NativeVectorStore.Row row, String field, String id) {
@@ -415,7 +438,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         }
         if (backend instanceof NativeQdrantVectorStore qdrant) {
             var replacement = prepare("Qdrant", document.getId(), () ->
-                    qdrant.prepareReplacement(mapping == null ? expected : mapping.toPointDocument(expected)));
+                    qdrant.prepareReplacement(pointDocument(expected), mapping));
             return updateOnce(document.getId(), replacement::write, ignored -> replacement.matches(), false);
         }
         throw new VectorStoreException("向量后端不支持单文档更新");
@@ -583,15 +606,8 @@ public class SpringAIVectorStoreService implements VectorStoreService {
     private SearchResult.DocumentResult convertHit(NativeVectorStore.Hit hit) {
         var row = hit.row();
         String id = row.id();
-        if (mapping != null) {
-            Object original = row.metadata().get(mapping.getOriginalDocIdField());
-            if (!(original instanceof String businessId) || businessId.isBlank()
-                    || !mapping.toPointId(businessId).equals(row.id())) {
-                throw new VectorStoreException("文档身份冲突: " + row.id());
-            }
-            id = businessId;
-        }
-        if (nativeUuidMode()) id = nativeSearchId(id, row.metadata());
+        if (mapping != null) id = mapping.verifiedId(id, row.metadata());
+        else if (nativeUuidMode()) id = nativeSearchId(id, row.metadata());
         else verifyId(row, "nebula_id", id);
         var document = Document.builder().id(id).content(row.content()).metadata(row.metadata()).build();
         return SearchResult.DocumentResult.fromDocument(document, hit.score());

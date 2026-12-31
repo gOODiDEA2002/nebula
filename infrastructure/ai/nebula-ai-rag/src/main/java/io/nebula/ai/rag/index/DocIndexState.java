@@ -38,6 +38,17 @@ public class DocIndexState {
 
     private int schemaVersion = 1;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String chunkIdFormat;
+
+    public String getChunkIdFormat() {
+        return chunkIdFormat;
+    }
+
+    public void setChunkIdFormat(String chunkIdFormat) {
+        this.chunkIdFormat = chunkIdFormat;
+    }
+
     private IndexGenerationBinding binding;
 
     /** 仅用于源级代际记录，普通文档不额外写入空的清单字段。 */
@@ -91,6 +102,7 @@ public class DocIndexState {
         copy.generation = generation;
         copy.schemaVersion = schemaVersion;
         copy.binding = binding;
+        copy.chunkIdFormat = chunkIdFormat;
         copy.generationHistory = generationHistory;
         copy.progress = progress; // 不可变快照
         return copy;

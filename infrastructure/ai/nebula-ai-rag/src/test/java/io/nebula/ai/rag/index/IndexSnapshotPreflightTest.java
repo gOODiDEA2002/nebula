@@ -20,9 +20,9 @@ class IndexSnapshotPreflightTest {
         a.prepare("live");
         var parser = new MarkdownStructureParser();
         var pipeline = new IndexingPipeline(List.of(parser), null,
-                List.of(a.sinkFor("live")), repo, new IndexPlanner());
+                List.of(a.sinkFor("live")), repo, new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("docs"));
         var rebuild = new ReindexPipeline(source, List.of(a.target()), repo, new IndexPlanner(),
-                List.of(parser), null, 1);
+                List.of(parser), null, 1, true, IndexTargetPolicy.legacy("docs"));
         var first = new SourceDocument("old", "old", "markdown");
         when(source.snapshot()).thenReturn(List.of(first));
         assertThat(pipeline.run(source).getAdded()).isOne();

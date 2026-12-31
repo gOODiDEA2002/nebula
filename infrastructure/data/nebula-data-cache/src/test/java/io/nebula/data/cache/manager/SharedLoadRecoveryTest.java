@@ -355,4 +355,66 @@ class SharedLoadRecoveryTest {
             assertThatThrownBy(() -> task.get(3, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
         }
     }
+
+    private <T> FutureTask<T> typedWaiter(Class<T> type, Supplier<T> loader) throws Exception {
+        var task = new FutureTask<>(() -> cache.getOrSet("key", type, () -> {
+            calls.incrementAndGet();
+            return loader.get();
+        }));
+        workers.add(Thread.ofPlatform().daemon().start(task));
+        allWaiting();
+        return task;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anotherTypeRechecksBeforeTakingOver(boolean externalWrite) throws Exception {
+        var leader = first(cache, SharedLoadRecoveryTest::fail);
+        var candidate = typedWaiter(Integer.class, () -> 7);
+        var follower = typedWaiter(Integer.class, () -> 9);
+        if (externalWrite) remote.set("key", 42);
+        release.countDown();
+        assertThatThrownBy(leader::get).hasRootCauseMessage("first");
+        assertThat(candidate.get()).isEqualTo(externalWrite ? 42 : 7);
+        assertThat(follower.get()).isEqualTo(candidate.get());
+        assertThat(calls).hasValue(externalWrite ? 1 : 2);
+    }
+
+    @Test
+    void differentTypesCannotEachStartARecovery() throws Exception {
+        var leader = first(cache, SharedLoadRecoveryTest::fail);
+        var candidate = typedWaiter(Integer.class, () -> { throw new IllegalArgumentException("second"); });
+        var follower = typedWaiter(Long.class, () -> 9L);
+        release.countDown();
+        assertThatThrownBy(leader::get).hasRootCauseMessage("first");
+        assertThatThrownBy(candidate::get).hasRootCauseMessage("second");
+        assertThatThrownBy(follower::get).hasRootCauseMessage("second");
+        assertThat(calls).hasValue(2);
+        assertThat(cache.getOrSet("key", String.class, () -> "next")).isEqualTo("next");
+    }
+
+    @Test
+    void sameTypeStandbyHasPriorityAndOtherTypesRecheckInsteadOfCasting() throws Exception {
+        var leader = first(cache, SharedLoadRecoveryTest::fail);
+        var integer = typedWaiter(Integer.class, () -> 99);
+        var follower = typedWaiter(String.class, () -> {
+            remote.set("key", 42);
+            throw new IllegalArgumentException("second");
+        });
+        release.countDown();
+        assertThatThrownBy(leader::get).hasRootCauseMessage("first");
+        assertThatThrownBy(follower::get).hasRootCauseMessage("second");
+        assertThat(integer.get()).isEqualTo(42);
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void cancellationDoesNotHandOffToAnotherType() throws Exception {
+        var leader = first(cache, () -> { throw new CancellationException(); });
+        var candidate = typedWaiter(Integer.class, () -> 7);
+        release.countDown();
+        assertThatThrownBy(leader::get).hasCauseInstanceOf(CancellationException.class);
+        assertThatThrownBy(candidate::get).hasCauseInstanceOf(CancellationException.class);
+        assertThat(calls).hasValue(1);
+    }
 }

@@ -2,6 +2,7 @@ package io.nebula.ai.rag.index;
 
 import io.nebula.ai.core.model.Document;
 import io.nebula.ai.core.vectorstore.VectorStoreService;
+import io.nebula.ai.core.vectorstore.CheckedBatchUpsert;
 import io.nebula.ai.rag.chunking.DocumentChunk;
 
 import java.util.ArrayList;
@@ -49,6 +50,15 @@ public class VectorStoreIndexSink implements IndexSink {
             return;
         }
         List<String> succeeded = new ArrayList<>(chunks.size());
+        if (vectorStoreService instanceof CheckedBatchUpsert batch) {
+            try {
+                batch.upsertChecked(chunks.stream().map(chunk -> toDocument(docId, chunk)).toList(), succeeded::add);
+                if (succeeded.size() != chunks.size()) throw new IllegalStateException("批量写入确认数不匹配");
+                return;
+            } catch (RuntimeException e) {
+                throw new IndexSinkException(NAME, docId, succeeded, "批量写入异常: " + e.getMessage(), e);
+            }
+        }
         for (DocumentChunk chunk : chunks) {
             try {
                 boolean ok = vectorStoreService.upsert(toDocument(docId, chunk));

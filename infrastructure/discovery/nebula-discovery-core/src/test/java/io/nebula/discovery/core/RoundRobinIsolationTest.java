@@ -73,6 +73,13 @@ class RoundRobinIsolationTest {
 
     @Test
     void evictsTheLeastRecentlyUsedCursorAfter1024Groups() {
+        var draws = new java.util.concurrent.atomic.AtomicInteger();
+        var balancer = new RoundRobinLoadBalancer() {
+            @Override int firstIndex(int size) {
+                draws.incrementAndGet();
+                return 1;
+            }
+        };
         var hot = pool("s0", "prod", 8000);
         var stale = pool("s1", "prod", 8000);
         for (int i = 0; i < 1024; i++) balancer.choose(pool("s" + i, "prod", 8000));
@@ -80,7 +87,11 @@ class RoundRobinIsolationTest {
         assertThat(balancer.choose(hot)).isSameAs(hot.getFirst());
         balancer.choose(pool("new", "prod", 8000));
         assertThat(balancer.choose(hot)).isSameAs(hot.getLast());
+        int before = draws.get();
+        assertThat(balancer.choose(stale)).isSameAs(stale.getLast());
+        assertThat(draws.get()).isEqualTo(before + 1);
         assertThat(balancer.choose(stale)).isSameAs(stale.getFirst());
+        assertThat(draws.get()).isEqualTo(before + 1);
     }
 
     @Test

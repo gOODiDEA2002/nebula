@@ -37,6 +37,7 @@ public class IndexingPipeline {
     private final IndexStateRepository stateRepository;
     private final IndexPlanner planner;
     private final IndexStateFormat stateFormat;
+    private final IndexTargetPolicy policy;
     private final Set<String> sinkNames;
     private final List<ReindexTarget> targets;
 
@@ -49,7 +50,13 @@ public class IndexingPipeline {
     public IndexingPipeline(List<StructureParser> parsers, PackOptions packOptions,
                             List<IndexSink> sinks, IndexStateRepository stateRepository,
                             IndexPlanner planner, List<ReindexTarget> targets) {
-        this(packOptions, sinks, stateRepository, planner, targets, parserTable(parsers));
+        this(parsers, packOptions, sinks, stateRepository, planner, targets, IndexTargetPolicy.shared());
+    }
+
+    public IndexingPipeline(List<StructureParser> parsers, PackOptions packOptions,
+                            List<IndexSink> sinks, IndexStateRepository stateRepository,
+                            IndexPlanner planner, List<ReindexTarget> targets, IndexTargetPolicy policy) {
+        this(packOptions, sinks, stateRepository, planner, targets, parserTable(parsers), policy);
     }
 
     static Map<String, StructureParser> parserTable(List<StructureParser> parsers) {
@@ -65,7 +72,9 @@ public class IndexingPipeline {
 
     // 重建先按本轮解析器表预检快照，再将同一张表交给绑定物理目标的管线。
     IndexingPipeline(PackOptions packOptions, List<IndexSink> sinks, IndexStateRepository stateRepository,
-                     IndexPlanner planner, List<ReindexTarget> targets, Map<String, StructureParser> parsersByFormat) {
+                     IndexPlanner planner, List<ReindexTarget> targets, Map<String, StructureParser> parsersByFormat,
+                     IndexTargetPolicy policy) {
+        this.policy = java.util.Objects.requireNonNull(policy);
         if (sinks == null || sinks.isEmpty()) {
             throw new IllegalArgumentException("至少需要一个 IndexSink");
         }
@@ -82,7 +91,7 @@ public class IndexingPipeline {
         this.packSignature = PackSignature.of(effectiveOptions);
         this.sinks = List.copyOf(sinks);
         this.stateRepository = stateRepository;
-        this.stateFormat = new IndexStateFormat(stateRepository);
+        this.stateFormat = new IndexStateFormat(stateRepository, policy);
         this.planner = planner;
         Map<String, Boolean> names = new LinkedHashMap<>();
         for (IndexSink sink : this.sinks) {
@@ -102,15 +111,18 @@ public class IndexingPipeline {
      */
     public IndexRunReport run(DocumentSource source) {
         String sourceName = GenerationRouting.sourceName(source);
+        policy.requireSource(sourceName, false);
         var snapshot = IndexPlanner.readSnapshot(source, sourceName);
         var preflight = validateFormats(sourceName, snapshot, parsersByFormat);
         if (preflight.getFailed() != 0) {
             return preflight;
         }
         IndexGenerationState state = GenerationRouting.load(stateRepository, sourceName);
+        if (state.recorded) policy.requireFormat(sourceName, state.getChunkIdFormat());
         if (state.getActiveGeneration() == 0 && state.getBuildingGeneration() == 0) {
             return runPartition(sourceName, snapshot, sourceName, sinks, stateFormat);
         }
+        policy.requireSource(sourceName, true);
         String partition = GenerationRouting.partition(sourceName, state.getActiveGeneration());
         if (state.getActiveGeneration() > 0) {
             GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
@@ -122,6 +134,7 @@ public class IndexingPipeline {
         if (!verified.equals(state.getBinding())) {
             if (state.getSchemaVersion() >= 3) stateFormat.verifyGeneration();
             else stateFormat.verify();
+            state.setChunkIdFormat(policy.chunkIdFormat());
             state.setBinding(verified);
             state.setSchemaVersion(Math.max(2, state.getSchemaVersion()));
             GenerationRouting.checkpoint(stateRepository, state);
@@ -158,6 +171,12 @@ public class IndexingPipeline {
         }
 
         Map<String, DocIndexState> states = stateRepository.load(partition);
+        try {
+            policy.verifyPartition(sourceName, states);
+        } catch (IllegalStateException e) {
+            report.recordFailure(sourceName, "state", e.getMessage());
+            return report;
+        }
         IndexPlan plan = planner.plan(snapshot, states, sinkNames);
         var recheck = packingChanges(snapshot, states, plan);
         if (!recheck.isEmpty() || !plan.getToAdd().isEmpty() || !plan.getToUpdate().isEmpty() || !plan.getToDelete().isEmpty()) {
@@ -208,6 +227,7 @@ public class IndexingPipeline {
         String stage = "parse";
         try {
             List<DocumentChunk> chunks = removing ? List.of() : parseAndPack(doc);
+            if (!removing) policy.assign(report.getSourceName(), doc.getId(), chunks);
             List<String> ids = chunks.stream().map(DocumentChunk::getId).toList();
             var version = removing ? null : packSignature.version(doc, chunks);
             if (recheck && state.getProgress() == null && version.signature().equals(state.getIndexedPackSignature())
@@ -215,6 +235,7 @@ public class IndexingPipeline {
                 return;
             }
             stage = "state";
+            state.setChunkIdFormat(policy.chunkIdFormat());
             IndexProgress.begin(state, sinkNames, removing ? null : version.target(), ids);
             // 任何一次远端调用都可能已经部分生效，必须先把待处理范围安全落库。
             stateRepository.save(partition, state);

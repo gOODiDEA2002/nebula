@@ -65,9 +65,9 @@ class IndexingPipelineTest {
         pipeline.run(new MutableSource("src", List.of(
                 doc("d1", "# 标题\n\n正文", "markdown"))));
 
-        // 强制确定性 ID：<docId>#<index>
+        // 独立计算的 SHA-256 测试向量，来源 src，文档 d1。
         assertThat(sink.chunksFor("d1")).extracting(DocumentChunk::getId)
-                .allSatisfy(id -> assertThat(id).startsWith("d1#"));
+                .containsExactly("v2-5da3b2f87ba42c4c5ef5c457e7b570f24ce70ecd2c60a8816e4f48b9c58b1f31-0");
     }
 
     @Test

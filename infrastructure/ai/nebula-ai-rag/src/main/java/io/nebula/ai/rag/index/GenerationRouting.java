@@ -73,6 +73,8 @@ final class GenerationRouting {
             throw new IllegalStateException("受管清单与代际版本不一致: " + source);
         }
         if (history != null) history.validate(active, building, binding);
+        state.recorded = true;
+        state.setChunkIdFormat(encoded.getChunkIdFormat());
         state.setGenerationHistory(history);
         state.setActiveGeneration(active);
         state.setBuildingGeneration(building);
@@ -83,6 +85,7 @@ final class GenerationRouting {
 
     static void save(IndexStateRepository repo, IndexGenerationState state) {
         DocIndexState encoded = new DocIndexState(state.getSourceName());
+        encoded.setChunkIdFormat(state.getChunkIdFormat());
         encoded.setGeneration(state.getActiveGeneration());
         encoded.setContentHash(Long.toString(state.getBuildingGeneration()));
         encoded.setBinding(state.getBinding());
@@ -95,6 +98,7 @@ final class GenerationRouting {
         save(repo, expected);
         IndexGenerationState stored = load(repo, expected.getSourceName());
         if (stored.getSchemaVersion() != expected.getSchemaVersion()
+                || !Objects.equals(expected.getChunkIdFormat(), stored.getChunkIdFormat())
                 || stored.getActiveGeneration() != expected.getActiveGeneration()
                 || stored.getBuildingGeneration() != expected.getBuildingGeneration()
                 || !expected.getBinding().equals(stored.getBinding())

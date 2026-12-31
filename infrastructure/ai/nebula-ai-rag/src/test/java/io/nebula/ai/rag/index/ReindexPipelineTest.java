@@ -68,7 +68,7 @@ class ReindexPipelineTest {
         ReindexPipeline pipeline = new ReindexPipeline(source("src"),
                 List.of(target(search, always -> new RecordingSink(SearchServiceIndexSink.NAME)),
                         target(vector, p -> new AlwaysFailingSink("vector-store"))),
-                repo, new IndexPlanner(), List.of(MARKDOWN), null, 2);
+                repo, new IndexPlanner(), List.of(MARKDOWN), null, 2, true, IndexTargetPolicy.legacy("src"));
 
         ReindexReport report = pipeline.reindex();
 
@@ -172,7 +172,7 @@ class ReindexPipelineTest {
             targets.add(target(s, p -> new RecordingSink(s.name)));
         }
         return new ReindexPipeline(source("src"), targets, repo, new IndexPlanner(),
-                List.of(MARKDOWN), null, keepGenerations);
+                List.of(MARKDOWN), null, keepGenerations, true, IndexTargetPolicy.legacy("src"));
     }
 
     private static ReindexTarget target(FakeSwitcher switcher, SinkFactory sinkFactory) {

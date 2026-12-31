@@ -1,6 +1,9 @@
 package io.nebula.ai.spring.vectorstore;
 
 import io.grpc.Status;
+import io.nebula.ai.core.exception.VectorStoreException;
+import io.qdrant.client.WithPayloadSelectorFactory;
+import io.qdrant.client.WithVectorsSelectorFactory;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
@@ -15,16 +18,21 @@ import io.qdrant.client.grpc.Points;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingOptions;
+import org.springframework.ai.observation.conventions.VectorStoreProvider;
+import org.springframework.ai.vectorstore.observation.VectorStoreObservationContext;
 import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 
 import java.lang.reflect.Array;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeVectorStore {
@@ -53,19 +61,138 @@ final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeV
         return canonical;
     }
 
-    Replacement prepareReplacement(Document document) {
-        var vectors = embeddingModel.embed(List.of(document), EmbeddingOptions.builder().build(), batchingStrategy);
-        if (vectors.size() != 1 || vectors.getFirst().length == 0) {
-            throw new IllegalArgumentException("Qdrant 替换需要一个非空向量");
+    String verifiedId(String pointId, Map<String, Object> metadata) {
+        if (!metadata.containsKey("nebula_id")) return pointId;
+        if (metadata.get("nebula_id") instanceof String original) {
+            if (pointId.equals(original)) return original;
+            if (pointId.equalsIgnoreCase(original)) {
+                nativeId(pointId);
+                return original;
+            }
         }
+        throw new VectorStoreException("文档身份冲突: " + pointId + ", nebula_id");
+    }
+
+    // 父类在操作前查询模型维度，部分模型会为此发起一次嵌入，早于身份预检。
+    @Override
+    public VectorStoreObservationContext.Builder createObservationContextBuilder(String operation) {
+        return VectorStoreObservationContext.builder(VectorStoreProvider.QDRANT.value(), operation)
+                .collectionName(collection);
+    }
+
+    @Override
+    public void doAdd(List<Document> documents) {
+        prepareAdd(documents, null).accept(documents);
+    }
+
+    // 全批预检一次，分批和重试始终使用同一物理集合。
+    Consumer<List<Document>> prepareAdd(List<Document> documents, QdrantIdMappingVectorStore mapping) {
+        if (documents.isEmpty()) return ignored -> {};
+        String target = checkDocuments(documents, mapping);
+        return batch -> {
+            checkTarget(target);
+            var points = embed(batch);
+            checkTarget(target);
+            confirm(await(client.upsertAsync(target, points)));
+            checkTarget(target);
+        };
+    }
+
+    private String checkDocuments(List<Document> documents, QdrantIdMappingVectorStore mapping) {
+        var requested = new LinkedHashMap<String, String>();
+        var unique = new HashMap<String, Document>();
+        for (Document document : documents) {
+            String key = nativeId(document.getId());
+            String id = mapping == null ? verifiedId(key, document.getMetadata())
+                    : mapping.verifiedId(key, document.getMetadata());
+            requested.put(key, id);
+            var prior = unique.putIfAbsent(key, document);
+            if (prior != null && (!Objects.equals(prior.getText(), document.getText())
+                    || !encodeMap(prior.getMetadata()).equals(encodeMap(document.getMetadata())))) {
+                throw new VectorStoreException("同一向量主键存在冲突写入: " + key);
+            }
+        }
+        return preflight(requested, mapping);
+    }
+
+    @Override
+    public void doDelete(List<String> ids) {
+        deleteById(ids, null);
+    }
+
+    void deleteById(List<String> ids, QdrantIdMappingVectorStore mapping) {
+        if (ids.isEmpty()) return;
+        var requested = new LinkedHashMap<String, String>();
+        for (String id : ids) {
+            String key = mapping == null ? nativeId(id) : mapping.toPointId(id);
+            String previous = requested.putIfAbsent(key, id);
+            if (mapping != null && previous != null && !previous.equals(id)) {
+                throw new VectorStoreException("多个业务 ID 指向同一向量主键: " + key);
+            }
+        }
+        String target = preflight(requested, mapping);
+        checkTarget(target);
+        confirm(await(client.deleteAsync(target, pointIds(List.copyOf(requested.keySet())))));
+        checkTarget(target);
+    }
+
+    private static List<Common.PointId> pointIds(List<String> keys) {
+        return keys.stream().map(UUID::fromString).map(PointIdFactory::id).toList();
+    }
+
+    private String preflight(Map<String, String> requested, QdrantIdMappingVectorStore mapping) {
+        var fields = mapping == null || "nebula_id".equals(mapping.getOriginalDocIdField())
+                ? List.of("nebula_id") : List.of("nebula_id", mapping.getOriginalDocIdField());
+        String target = resolveTarget();
+        var keys = List.copyOf(requested.keySet());
+        for (int i = 0; i < keys.size(); i += PAGE_SIZE) {
+            var batch = keys.subList(i, Math.min(keys.size(), i + PAGE_SIZE));
+            var pending = new HashSet<>(batch);
+            var rows = await(client.retrieveAsync(target, pointIds(batch),
+                    WithPayloadSelectorFactory.include(fields), WithVectorsSelectorFactory.enable(false), null));
+            for (var row : rows) {
+                String key = nativeId(row.getId().getUuid());
+                if (!pending.remove(key)) {
+                    throw new VectorStoreException("向量库返回了未请求或重复的主键: " + key);
+                }
+                var metadata = unpack(row.getPayloadMap());
+                if (mapping == null) {
+                    verifiedId(key, metadata);
+                } else if (!requested.get(key).equals(mapping.verifiedId(key, metadata))) {
+                    throw new VectorStoreException("文档身份冲突: " + key);
+                }
+            }
+        }
+        return target;
+    }
+
+    Replacement prepareReplacement(Document document, QdrantIdMappingVectorStore mapping) {
+        var documents = List.of(document);
+        String target = checkDocuments(documents, mapping);
+        checkTarget(target);
+        var point = embed(documents).getFirst();
+        checkTarget(target);
+        return new Replacement(target, point);
+    }
+
+    private List<Points.PointStruct> embed(List<Document> documents) {
+        var vectors = embeddingModel.embed(documents, EmbeddingOptions.builder().build(), batchingStrategy);
+        if (vectors.size() != documents.size()) {
+            throw new IllegalArgumentException("Qdrant 向量数量与文档不符");
+        }
+        return IntStream.range(0, documents.size()).mapToObj(i -> point(documents.get(i), vectors.get(i))).toList();
+    }
+
+    private Points.PointStruct point(Document document, float[] vector) {
+        if (vector.length == 0) throw new IllegalArgumentException("Qdrant 需要非空向量");
         var payload = encodeMap(document.getMetadata());
         payload.put(DEFAULT_CONTENT_FIELD_NAME, ValueFactory.value(Objects.requireNonNullElse(document.getText(), "")));
         var point = Points.PointStruct.newBuilder().setId(PointIdFactory.id(UUID.fromString(document.getId())))
-                .putAllPayload(payload).setVectors(VectorsFactory.vectors(vectors.getFirst())).build();
+                .putAllPayload(payload).setVectors(VectorsFactory.vectors(vector)).build();
         for (float value : point.getVectors().getVector().getDense().getDataList()) {
             if (!Float.isFinite(value)) throw new IllegalArgumentException("Qdrant 向量包含非有限值");
         }
-        return new Replacement(resolveTarget(), point);
+        return point;
     }
 
     // Spring AI 2.0 的 QdrantValueFactory 为包内类。与 add 保持相同编码，特别是 Long 按字符串存储。
@@ -112,6 +239,7 @@ final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeV
                 throw new IllegalStateException("Qdrant 拒绝更新: " + status);
             }
             if (status != Points.UpdateStatus.Completed) throw new UnconfirmedWrite(status);
+            checkTarget(target);
         }
 
         boolean matches() {
@@ -134,7 +262,7 @@ final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeV
 
     @Override
     public List<Row> read(List<String> ids) {
-        var points = ids.stream().map(UUID::fromString).map(PointIdFactory::id).toList();
+        var points = pointIds(ids);
         return await(client.retrieveAsync(collection, points, null)).stream().map(point -> {
             Map<String, Object> payload = unpack(point.getPayloadMap());
             String text = (String) payload.remove(DEFAULT_CONTENT_FIELD_NAME);
@@ -281,9 +409,15 @@ final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeV
         }
     }
 
+    static final class TargetChanged extends IllegalStateException {
+        TargetChanged(String collection) {
+            super("Qdrant 目标集合已切换: " + collection);
+        }
+    }
+
     private void checkTarget(String target) {
         if (!target.equals(resolveTarget())) {
-            throw new IllegalStateException("Qdrant 目标集合已切换: " + collection);
+            throw new TargetChanged(collection);
         }
     }
 

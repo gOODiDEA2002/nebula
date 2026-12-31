@@ -44,7 +44,7 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
     public SendResult send(Message<T> message) {
         long startTime = System.currentTimeMillis();
         try {
-            String streamKey = buildStreamKey(message.getTopic(), message.getQueue());
+            String streamKey = new StreamKeys(buildStreamKey(message.getTopic(), message.getQueue())).stream();
             String messageId = generateMessageId();
             message.setId(messageId);
             message.setSendTime(LocalDateTime.now());

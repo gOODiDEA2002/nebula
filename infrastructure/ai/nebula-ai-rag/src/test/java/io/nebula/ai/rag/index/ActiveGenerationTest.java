@@ -27,7 +27,7 @@ class ActiveGenerationTest {
         when(src.snapshot()).thenReturn(List.of(doc));
         a.prepare("docs");
         var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
-                List.of(a.sinkFor("docs")), repo, new IndexPlanner());
+                List.of(a.sinkFor("docs")), repo, new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("src"));
         assertThat(pipeline.run(src).getAdded()).isOne();
         doc.setContent("v2");
         assertThat(pipeline.run(src).getUpdated()).isOne();
@@ -53,7 +53,7 @@ class ActiveGenerationTest {
         when(src.name()).thenReturn("src");
         when(src.snapshot()).thenReturn(List.of(doc));
         var rebuild = new ReindexPipeline(src, List.of(a.target(), b.target()), repo,
-                new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2);
+                new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2, true, IndexTargetPolicy.legacy("src"));
         b.failIngest = true;
         assertThat(rebuild.reindex().getFailureStage()).isEqualTo(ReindexReport.STAGE_INDEX);
         assertThat(doc.getContentHash()).isEqualTo(" ");
@@ -184,7 +184,7 @@ class ActiveGenerationTest {
         repo.save("src#generation", legacy);
         source.text = null;
         var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
-                List.of(a, b), repo, new IndexPlanner(), List.of(a.target(), b.target()));
+                List.of(a, b), repo, new IndexPlanner(), List.of(a.target(), b.target()), IndexTargetPolicy.legacy("src"));
         b.current = "wrong";
         assertThatThrownBy(() -> pipeline.run(source)).hasMessageContaining("wrong");
         assertThat(repo.load("src#generation").get("src").getBinding()).isNull();
@@ -200,13 +200,15 @@ class ActiveGenerationTest {
         assertThat(rebuild().isSuccessful()).isTrue();
         var repository = spy(repo);
         var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
-                List.of(a.sinkFor(a.current), b.sinkFor(b.current)), repository, new IndexPlanner());
+                List.of(a.sinkFor(a.current), b.sinkFor(b.current)), repository, new IndexPlanner(), List.of(),
+                IndexTargetPolicy.legacy("src"));
         for (String name : new String[]{null, "  ", "src@g1", "src@g0001", "src#generation", "old\n@g42"}) {
             var conflict = mock(DocumentSource.class);
             when(conflict.name()).thenReturn(name);
             assertThatThrownBy(() -> pipeline.run(conflict)).isInstanceOf(IllegalArgumentException.class);
             var report = new ReindexPipeline(conflict, List.of(a.target(), b.target()), repository,
-                    new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2).reindex();
+                    new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2, true,
+                IndexTargetPolicy.legacy("src")).reindex();
             assertThat(report.getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
             verify(conflict, never()).snapshot();
         }
@@ -236,11 +238,12 @@ class ActiveGenerationTest {
         when(changing.name()).thenReturn(name, name, name + "@g1");
         when(changing.snapshot()).thenReturn(source.snapshot()).thenReturn(List.of());
         var report = new ReindexPipeline(changing, List.of(a.target(), b.target()), repo,
-                new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2).reindex();
+                new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2, true,
+                IndexTargetPolicy.legacy(name)).reindex();
         assertThat(report.isSuccessful()).isTrue();
         assertThat(repo.load(name + "@g1")).containsOnlyKeys("d");
         var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
-                List.of(a, b), repo, new IndexPlanner());
+                List.of(a, b), repo, new IndexPlanner(), List.of(), IndexTargetPolicy.legacy(name));
         assertThat(pipeline.run(changing).getDeleted()).isOne();
         verify(changing, times(2)).name();
         assertThatThrownBy(() -> pipeline.run(changing)).isInstanceOf(IllegalArgumentException.class);
@@ -262,9 +265,9 @@ class ActiveGenerationTest {
         };
         var planner = new IndexPlanner();
         var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null, List.of(store, other),
-                repository, planner, List.of(store.target(), other.target()));
+                repository, planner, List.of(store.target(), other.target()), IndexTargetPolicy.legacy("src"));
         var reindex = new ReindexPipeline(snapshot, List.of(store.target(), other.target()), repository, planner,
-                List.of(new MarkdownStructureParser()), null, 2);
+                List.of(new MarkdownStructureParser()), null, 2, true, IndexTargetPolicy.legacy("src"));
         clearInvocations(repository, store, other);
         for (var bad : new SourceDocument[]{null, new SourceDocument(null, "x", "markdown"),
                 new SourceDocument("", "x", "markdown"), new SourceDocument("  ", "x", "markdown")}) {
@@ -300,7 +303,7 @@ class ActiveGenerationTest {
             public List<SourceDocument> snapshot() { return List.of(new SourceDocument(" ", "bad", "markdown")); }
         };
         var report = new ReindexPipeline(bad, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                List.of(new MarkdownStructureParser()), null, 2).reindex();
+                List.of(new MarkdownStructureParser()), null, 2, true, IndexTargetPolicy.legacy("src")).reindex();
         assertThat(report.getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
         assertThat(a.data(1)).isEmpty();
         assertThat(b.stores).isEmpty();
@@ -324,14 +327,14 @@ class ActiveGenerationTest {
                 public List<SourceDocument> snapshot() { return docs; }
             };
             var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null, List.of(a, b), repo,
-                    new IndexPlanner());
+                    new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("src"));
             assertThatThrownBy(() -> pipeline.run(bad)).isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("src").hasMessageContaining("d").hasMessageContaining("1")
                     .hasMessageContaining("3");
             assertThatThrownBy(() -> new IndexPlanner().plan(docs, Map.of(), java.util.Set.of()))
                     .isInstanceOf(IllegalArgumentException.class);
             var failed = new ReindexPipeline(bad, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                    List.of(new MarkdownStructureParser()), null, 2).reindex();
+                    List.of(new MarkdownStructureParser()), null, 2, true, IndexTargetPolicy.legacy("src")).reindex();
             assertThat(failed.isSuccessful()).isFalse();
             for (Store store : List.of(a, b)) {
                 assertThat(store.stores).hasSize(1);
@@ -529,12 +532,12 @@ class ActiveGenerationTest {
 
     private ReindexReport rebuild(int keep) {
         return new ReindexPipeline(source, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                List.of(new MarkdownStructureParser()), null, keep).reindex();
+                List.of(new MarkdownStructureParser()), null, keep, true, IndexTargetPolicy.legacy("src")).reindex();
     }
 
     private IndexRunReport increment() {
         return new IndexingPipeline(List.of(new MarkdownStructureParser()), null, List.of(a, b), repo,
-                new IndexPlanner()).run(source);
+                new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("src")).run(source);
     }
 
     static final class Source implements DocumentSource {

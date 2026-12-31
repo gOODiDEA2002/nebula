@@ -27,6 +27,19 @@ public class IndexGenerationState {
     /** schema 版本，首版 = 1 */
     private int schemaVersion = 1;
 
+    private String chunkIdFormat;
+
+    // 区分首次建代和已有的零代旧记录。
+    boolean recorded;
+
+    public String getChunkIdFormat() {
+        return chunkIdFormat;
+    }
+
+    public void setChunkIdFormat(String chunkIdFormat) {
+        this.chunkIdFormat = chunkIdFormat;
+    }
+
     private IndexGenerationBinding binding;
     private IndexGenerationHistory generationHistory;
 
@@ -59,6 +72,8 @@ public class IndexGenerationState {
         copy.buildingGeneration = buildingGeneration;
         copy.schemaVersion = schemaVersion;
         copy.binding = binding;
+        copy.chunkIdFormat = chunkIdFormat;
+        copy.recorded = recorded;
         copy.generationHistory = generationHistory;
         return copy;
     }

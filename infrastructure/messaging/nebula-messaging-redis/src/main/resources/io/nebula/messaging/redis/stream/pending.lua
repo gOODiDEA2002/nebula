@@ -1,4 +1,4 @@
--- KEYS: 业务流、启用边界、失败流、延迟集合。ARGV: 动作、组、持有者、超时毫秒、重试上限、记录 ID 或游标、轮次或批大小。
+-- KEYS: 业务流、启用边界、失败流、延迟集合。ARGV: 动作、组、持有者、超时毫秒、重试上限、记录 ID 或游标、轮次或扫描量、领取上限。
 local stream, group, owner = KEYS[1], ARGV[2], ARGV[3]
 local action, timeout, retries = ARGV[1], tonumber(ARGV[4]), tonumber(ARGV[5])
 local id, number = ARGV[6], tonumber(ARGV[7])
@@ -73,7 +73,7 @@ for i, entry in ipairs(rows) do
                 page[4] = entry[1] .. ': ' .. claimed.err
             else
                 page[#page + 1] = claimed
-                if action == 'recover-one' then break end
+                if action == 'recover-one' or #page - 5 >= tonumber(ARGV[8] or number) then break end
             end
         end
     else

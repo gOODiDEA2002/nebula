@@ -8,10 +8,12 @@ import java.util.UUID;
 /** 在隔离分区验证自定义仓库不会丢弃断点字段。每条管线首次写入前验证一次。 */
 final class IndexStateFormat {
     private final IndexStateRepository repository;
+    private final String chunkIdFormat;
     private boolean verified;
     private boolean generationVerified;
 
-    IndexStateFormat(IndexStateRepository repository) {
+    IndexStateFormat(IndexStateRepository repository, IndexTargetPolicy policy) {
+        this.chunkIdFormat = policy.chunkIdFormat();
         this.repository = repository;
     }
 
@@ -21,6 +23,7 @@ final class IndexStateFormat {
 
         String key = "nebula-check-" + UUID.randomUUID();
         DocIndexState probe = new DocIndexState(key);
+        probe.setChunkIdFormat(chunkIdFormat);
         probe.setSchemaVersion(4);
         probe.setContentHash("4");
         probe.setGeneration(3);
@@ -37,6 +40,7 @@ final class IndexStateFormat {
             var read = repository.load(key).get(key);
             if (read == null || read.getSchemaVersion() != 4 || read.getGeneration() != 3
                     || !probe.getGenerationHistory().equals(read.getGenerationHistory())
+                    || !probe.getChunkIdFormat().equals(read.getChunkIdFormat())
                     || !probe.getContentHash().equals(read.getContentHash())
                     || !probe.getBinding().equals(read.getBinding())) {
                 throw new IllegalStateException("IndexStateRepository 未完整保存第 4 版代际记录，已停止重建");
@@ -53,6 +57,7 @@ final class IndexStateFormat {
         }
         String key = "nebula-check-" + UUID.randomUUID();
         DocIndexState probe = new DocIndexState(key);
+        probe.setChunkIdFormat(chunkIdFormat);
         probe.setSchemaVersion(2);
         probe.setContentHash("hash");
         probe.setIndexedFormat("markdown");
@@ -74,6 +79,7 @@ final class IndexStateFormat {
                 throw new IllegalStateException("IndexStateRepository 未保存分块配置 indexedPackSignature，已停止写入");
             }
             if (read == null || read.getSchemaVersion() != 2 || read.getGeneration() != 1
+                    || !probe.getChunkIdFormat().equals(read.getChunkIdFormat())
                     || !probe.getContentHash().equals(read.getContentHash())
                     || !probe.getChunkIds().equals(read.getChunkIds())
                     || !probe.getSinkStatus().equals(read.getSinkStatus())

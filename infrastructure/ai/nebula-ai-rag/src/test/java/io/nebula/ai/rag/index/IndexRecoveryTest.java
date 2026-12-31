@@ -176,7 +176,8 @@ class IndexRecoveryTest {
         var options = PackOptions.defaults();
         options.setMaxChunkSize(48);
         options.setOverlap(0);
-        return new IndexingPipeline(List.of(new MarkdownStructureParser()), options, sinks, repo, new IndexPlanner());
+        return new IndexingPipeline(List.of(new MarkdownStructureParser()), options, sinks, repo, new IndexPlanner(), List.of(),
+                IndexTargetPolicy.legacy("docs"));
     }
 
     static final class State extends InMemoryIndexStateRepository {

@@ -224,4 +224,43 @@ class ResponseFreshnessTest {
         repeated.addHeader("Pragma", "no-cache");
         assertThat(ResponseFreshness.bypass(repeated)).isTrue();
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void proxyWithConstantKeyCannotReplayOrStoreLanguageVariants(boolean classProxy) throws Exception {
+        var factory = new org.springframework.aop.framework.ProxyFactory(new DefaultCacheKeyGenerator("test:"));
+        factory.setProxyTargetClass(classProxy);
+        factory.addAdvice((org.aopalliance.intercept.MethodInterceptor) call ->
+                call.getMethod().getName().equals("generateKey") ? "same" : call.proceed());
+        var config = new WebProperties.Cache();
+        config.setEnabled(true);
+        var cache = new MemoryResponseCache(10);
+        try {
+            var interceptor = new ResponseCacheInterceptor(cache, (CacheKeyGenerator) factory.getProxy(), config);
+            var handler = new HandlerMethod(this, getClass().getMethod("endpoint"));
+            cache.put("same", new CachedResponse(200, java.util.Map.of("Vary", "Accept-Language"),
+                    new byte[]{1}, null, null), 60);
+            for (String lang : new String[]{"zh", "en", "fr"}) {
+                var request = new MockHttpServletRequest("GET", "/");
+                request.addHeader("Accept-Language", lang);
+                var client = new MockHttpServletResponse();
+                new ResponseCacheFilter(config).doFilter(request, client, (req, res) -> {
+                    try {
+                        var out = (HttpServletResponse) res;
+                        assertThat(interceptor.preHandle(request, out, handler)).isTrue();
+                        out.setHeader("Vary", "Accept-Language");
+                        out.getOutputStream().print(lang);
+                        interceptor.afterCompletion(request, out, handler, null);
+                    } catch (Exception e) {
+                        throw new ServletException(e);
+                    }
+                });
+                assertThat(client.getContentAsString()).isEqualTo(lang);
+                assertThat(client.getHeader("X-Cache")).isNotEqualTo("HIT");
+                assertThat(cache.get("same")).isNull();
+            }
+        } finally {
+            cache.shutdown();
+        }
+    }
 }

@@ -109,4 +109,23 @@ class VectorStoreIndexSinkTest {
         chunk.addMetadata(PackOptions.META_BREADCRUMB, List.of("根", title));
         return chunk;
     }
+
+    private interface BatchStore extends VectorStoreService, io.nebula.ai.core.vectorstore.CheckedBatchUpsert {}
+
+    @Test
+    void passesWholeDocumentForValidationAndKeepsConfirmedChunksOnFailure() {
+        var store = mock(BatchStore.class);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            List<Document> docs = invocation.getArgument(0);
+            java.util.function.Consumer<String> ack = invocation.getArgument(1);
+            assertThat(docs).extracting(Document::getId).containsExactly("a", "b");
+            ack.accept("a");
+            throw new IllegalStateException("second");
+        }).when(store).upsertChecked(anyList(), any());
+        assertThatThrownBy(() -> new VectorStoreIndexSink(store).upsert("doc",
+                List.of(chunk("a", "A", "T"), chunk("b", "B", "T"))))
+                .isInstanceOfSatisfying(IndexSinkException.class,
+                        e -> assertThat(e.getSucceededIds()).containsExactly("a"));
+        verify(store, never()).upsert(any());
+    }
 }

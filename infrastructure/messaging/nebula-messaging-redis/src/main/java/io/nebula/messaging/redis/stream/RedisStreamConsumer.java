@@ -55,6 +55,12 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     private final StreamRecovery recovery;
     // 一批拉取已得到部分消息时先返回消息，在下一次拉取报告同批发生的缺组故障。
     private final Set<String> deferredFailures = ConcurrentHashMap.newKeySet();
+    // 每个消费者固定一个组。只在同一流的单页非阻塞扫描期间串行，不在锁内等待新消息。
+    private static final class Scan {
+        String boundary;
+        String cursor = "";
+    }
+    private final java.util.LinkedHashMap<String, Scan> scans = new java.util.LinkedHashMap<>(16, .75f, true);
     private final AtomicBoolean preferNew = new AtomicBoolean();
     private ScheduledExecutorService scheduler;
     private volatile ConsumerConfig config = new DefaultConsumerConfig();
@@ -196,7 +202,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         }
         List<Message<T>> messages = new ArrayList<>();
         try {
-            recovery.initialize(keys);
+            String boundary = recovery.initialize(keys);
             // 上次返回了重投消息时，先尝试读取新消息，防止单条拉取被反复拒绝的消息占满。
             if (preferNew.getAndSet(false)) {
                 readNew(keys.stream(), messages, maxCount, 0);
@@ -204,11 +210,24 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                     return messages;
                 }
             }
-            String cursor = "";
+            Scan scan;
+            synchronized (scans) {
+                scan = scans.computeIfAbsent(keys.stream(), ignored -> new Scan());
+                if (scans.size() > 1024) scans.pollFirstEntry();
+            }
             do {
-                int limit = Math.min(maxCount, batchSize());
-                var page = recovery.recover(keys, cursor, limit, config);
-                cursor = page.cursor();
+                StreamRecovery.Page page;
+                int scanSize = batchSize();
+                int limit = Math.min(maxCount, scanSize);
+                synchronized (scan) {
+                    if (!boundary.equals(scan.boundary)) {
+                        scan.boundary = boundary;
+                        scan.cursor = "";
+                    }
+                    page = limit == 1 ? recovery.recoverOne(keys, scan.cursor, scanSize, config)
+                            : recovery.recover(keys, scan.cursor, scanSize, limit, config);
+                    scan.cursor = page.cursor();
+                }
                 for (Delivery delivery : page.deliveries()) {
                     decode(keys.stream(), delivery, messages);
                 }
@@ -221,7 +240,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                 long block = Math.min(Math.min(remaining, dueIn), Math.min(pollMillis(), page.nextCheckMillis()));
                 if (messages.size() < maxCount) {
                     readNew(keys.stream(), messages, maxCount - messages.size(),
-                            messages.isEmpty() && cursor.isEmpty() ? block : 0);
+                            messages.isEmpty() && page.cursor().isEmpty() ? block : 0);
                 }
                 if (!messages.isEmpty() || remaining <= 0) {
                     break;
@@ -230,6 +249,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         } catch (RuntimeException e) {
             log.error("拉取 Stream 消息失败: topic={}, group={}", topic, consumerGroup, e);
             if (requiresRepair(e)) {
+                synchronized (scans) { scans.remove(keys.stream()); }
                 if (messages.isEmpty()) {
                     throw new IllegalStateException("Stream 消费组不可用: " + keys.stream() + "/" + consumerGroup, e);
                 }
@@ -344,6 +364,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         synchronized (this) {
             running.set(false);
             subscriptions.clear();
+            synchronized (scans) { scans.clear(); }
             paused.set(false);
             shutdownScheduler();
             old = cancelAll();

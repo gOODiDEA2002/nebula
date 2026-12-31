@@ -75,6 +75,8 @@ class RagReindexConditionTest {
                 .withBean(IndexStateRepository.class, () -> repository)
                 .withBean(ReindexTarget.class, () -> new ReindexTarget(switcher, factory, "vec"))
                 .withPropertyValues("nebula.ai.rag.indexing.enabled=true",
+                        "nebula.ai.rag.indexing.exclusive-source=src",
+                        "nebula.ai.rag.indexing.chunk-id-format=legacy",
                         "nebula.ai.rag.indexing.reindex.enabled=true",
                         "nebula.ai.rag.indexing.reindex.vector-alias=vec")
                 .run(ctx -> {

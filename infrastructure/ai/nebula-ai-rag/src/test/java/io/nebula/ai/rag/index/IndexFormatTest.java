@@ -33,7 +33,7 @@ class IndexFormatTest {
         options.setMaxChunkSize(48);
         options.setOverlap(0);
         return new IndexingPipeline(parsers, options, List.of(a.sinkFor("docs"), b.sinkFor("docs")),
-                repository, new IndexPlanner());
+                repository, new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("src"));
     }
 
     @Test
@@ -92,7 +92,7 @@ class IndexFormatTest {
         assertThat(a.stores.get("docs")).isNotEmpty();
         assertThat(losing.load("src")).containsKey("d");
         var rebuild = new ReindexPipeline(source, List.of(a.target(), b.target()), losing, new IndexPlanner(),
-                parsers, null, 1);
+                parsers, null, 1, true, IndexTargetPolicy.legacy("src"));
         assertThat(rebuild.reindex().getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
         assertThat(a.stores).containsOnlyKeys("docs");
     }
@@ -100,10 +100,11 @@ class IndexFormatTest {
     @Test
     void incrementalFormatChangeAfterRebuildOnlyUpdatesActiveGeneration() {
         var rebuild = new ReindexPipeline(source, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                parsers, null, 1);
+                parsers, null, 1, true, IndexTargetPolicy.legacy("src"));
         assertThat(rebuild.reindex().isSuccessful()).isTrue();
         assertThat(rebuild.reindex().isSuccessful()).isTrue();
-        var active = new IndexingPipeline(parsers, null, List.of(a, b), repo, new IndexPlanner());
+        var active = new IndexingPipeline(parsers, null, List.of(a, b), repo, new IndexPlanner(), List.of(),
+                IndexTargetPolicy.legacy("src"));
         assertThat(active.run(source).getUpdated()).isZero();
         doc.setFormat("html");
         assertThat(active.run(source).getUpdated()).isOne();

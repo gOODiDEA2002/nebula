@@ -44,6 +44,7 @@ public class ReindexPipeline {
     private final PackOptions packOptions;
     private final int keepGenerations;
     private final boolean autoCleanup;
+    private final IndexTargetPolicy policy;
 
     /**
      * @param source          文档源（全量快照）
@@ -66,6 +67,15 @@ public class ReindexPipeline {
                            IndexStateRepository stateRepository, IndexPlanner planner,
                            List<StructureParser> parsers, PackOptions packOptions,
                            int keepGenerations, boolean autoCleanup) {
+        this(source, targets, stateRepository, planner, parsers, packOptions, keepGenerations, autoCleanup,
+                IndexTargetPolicy.shared());
+    }
+
+    public ReindexPipeline(DocumentSource source, List<ReindexTarget> targets,
+                           IndexStateRepository stateRepository, IndexPlanner planner,
+                           List<StructureParser> parsers, PackOptions packOptions,
+                           int keepGenerations, boolean autoCleanup, IndexTargetPolicy policy) {
+        this.policy = java.util.Objects.requireNonNull(policy);
         if (source == null) {
             throw new IllegalArgumentException("DocumentSource 不能为空");
         }
@@ -84,7 +94,7 @@ public class ReindexPipeline {
         this.source = source;
         this.targets = List.copyOf(targets);
         this.stateRepository = stateRepository;
-        this.stateFormat = new IndexStateFormat(stateRepository);
+        this.stateFormat = new IndexStateFormat(stateRepository, policy);
         this.planner = planner;
         this.parsers = List.copyOf(parsers);
         this.packOptions = packOptions;
@@ -99,6 +109,7 @@ public class ReindexPipeline {
         String sourceName;
         try {
             sourceName = GenerationRouting.sourceName(source);
+            policy.requireSource(sourceName, true);
         } catch (RuntimeException e) {
             return fail(new ReindexReport(0), ReindexReport.STAGE_PREPARE, e);
         }
@@ -110,6 +121,11 @@ public class ReindexPipeline {
         List<SourceDocument> snapshot;
         Map<String, StructureParser> table;
         try {
+            if (state.recorded) {
+                policy.requireFormat(sourceName, state.getChunkIdFormat());
+            }
+            policy.verifyPartition(sourceName, stateRepository.load(
+                    GenerationRouting.partition(sourceName, state.getActiveGeneration())));
             snapshot = IndexPlanner.readSnapshot(source, state.getSourceName());
             table = IndexingPipeline.parserTable(parsers);
             var preflight = IndexingPipeline.validateFormats(sourceName, snapshot, table);
@@ -124,7 +140,7 @@ public class ReindexPipeline {
 
         try {
             List<IndexSink> sinks = GenerationRouting.bind(targets, binding, true);
-            var pipeline = new IndexingPipeline(packOptions, sinks, stateRepository, planner, List.of(), table);
+            var pipeline = new IndexingPipeline(packOptions, sinks, stateRepository, planner, List.of(), table, policy);
             var indexRun = pipeline.runPartition(state.getSourceName(), snapshot,
                     GenerationRouting.partition(state.getSourceName(), to),
                     sinks, stateFormat);
@@ -178,7 +194,8 @@ public class ReindexPipeline {
         try {
             IndexGenerationState actual = loadGenerationState(state.getSourceName());
             GenerationRouting.inspect(actual, targets, actual.getBuildingGeneration());
-            if (actual.getSchemaVersion() != 4 || actual.getActiveGeneration() != to || actual.getBuildingGeneration() != 0
+            if (!policy.chunkIdFormat().equals(actual.getChunkIdFormat())
+                    || actual.getSchemaVersion() != 4 || actual.getActiveGeneration() != to || actual.getBuildingGeneration() != 0
                     || !state.getGenerationHistory().equals(actual.getGenerationHistory())
                     || !state.getBinding().equals(actual.getBinding())) {
                 throw new IllegalStateException("代际提交未确认，实际活动代 " + actual.getActiveGeneration()
@@ -195,7 +212,9 @@ public class ReindexPipeline {
         var binding = GenerationRouting.inspect(state, targets, generation);
         String partition = GenerationRouting.partition(state.getSourceName(), generation);
         GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
-        boolean hasProgress = !stateRepository.load(partition).isEmpty();
+        var progress = stateRepository.load(partition);
+        policy.verifyPartition(state.getSourceName(), progress);
+        boolean hasProgress = !progress.isEmpty();
         // 所有后端都通过预检之后才登记意图。旧版的 building 字段不能证明创建归属。
         for (var target : targets) {
             String physical = binding.targets().get(target.name()).building();
@@ -213,6 +232,7 @@ public class ReindexPipeline {
             state.setSchemaVersion(4);
         }
         state.getGenerationHistory().validate(state.getActiveGeneration(), generation, binding);
+        state.setChunkIdFormat(policy.chunkIdFormat());
         state.setBuildingGeneration(generation);
         state.setBinding(binding);
         GenerationRouting.checkpoint(stateRepository, state);

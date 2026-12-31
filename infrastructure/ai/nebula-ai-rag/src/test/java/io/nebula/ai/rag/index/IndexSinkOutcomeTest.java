@@ -27,7 +27,7 @@ class IndexSinkOutcomeTest {
     @Test
     void onlyConfirmedDeletionCanRemoveProgress() {
         var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
-                List.of(sink), repo, new IndexPlanner());
+                List.of(sink), repo, new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("src"));
         var state = new DocIndexState("d");
         state.setChunkIds(IDS);
         state.setSinkStatus(Map.of(sink.name(), SinkStatus.DONE));

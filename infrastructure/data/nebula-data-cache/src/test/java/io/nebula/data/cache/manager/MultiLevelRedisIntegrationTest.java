@@ -379,7 +379,7 @@ class MultiLevelRedisIntegrationTest {
         assertThat(cache.delete(List.of("local", "remote", "both", "remote"))).isEqualTo(2);
         assertThat(first.exists("local")).isFalse();
         assertThat(remote.exists("remote")).isFalse();
-        verify(events, times(2)).publishEvict("remote");
+        verify(events).publishEvict("remote");
 
         var client = connection();
         var writer = new MultiLevelCacheManager(first, backend(client, new RedisTemplate<>()), config);
@@ -827,5 +827,122 @@ class MultiLevelRedisIntegrationTest {
         assertThat(remote.getExpire("health:check")).isGreaterThan(Duration.ofSeconds(10));
         await().atMost(Duration.ofSeconds(4)).untilAsserted(() ->
                 assertThat(remote.keys("*")).containsExactly("health:check"));
+    }
+
+    @Test
+    void timedOnlyWriterNeverReceivesAnImplicitNullExpiry() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var writes = new AtomicInteger();
+        class Timed extends DefaultCacheManager {
+            Timed() { super(template); }
+            @Override public void set(String key, Object value, Duration ttl) {
+                writes.incrementAndGet();
+                super.set(key, "converted-" + value, ttl);
+            }
+        }
+        var extension = new Timed() {};
+        extension.setKeyPrefix(prefix);
+        assertThatThrownBy(() -> extension.setAsync("k", "v").join())
+                .hasCauseInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> extension.setAsync("k", "v", null).join())
+                .hasCauseInstanceOf(UnsupportedOperationException.class);
+        assertThat(writes).hasValue(0);
+        assertThat(remote.exists("k")).isFalse();
+        var manager = new MultiLevelCacheManager(first, extension);
+        manager.setAsync("k", "v").join();
+        assertThat(remote.get("k", String.class)).contains("converted-v");
+        assertThat(remote.getExpire("k")).isPositive();
+        assertThat(first.exists("k")).isFalse();
+        assertThat(writes).hasValue(1);
+    }
+
+    @Test
+    void plainSyncExtensionOwnsDefaultLifetimeAndCannotBeBypassedByAutomaticFill() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var calls = new AtomicInteger();
+        var extension = new DefaultCacheManager(template) {
+            @Override public void set(String key, Object value) {
+                calls.incrementAndGet();
+                super.set(key, "converted-" + value, Duration.ofSeconds(8));
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        config.setNullCachingEnabled(true);
+        var manager = new MultiLevelCacheManager(first, extension, config);
+        first.set("k", "stale");
+        manager.set("k", "v");
+        assertThat(first.exists("k")).isFalse();
+        assertThat(remote.get("k", String.class)).contains("converted-v");
+        assertThat(remote.getExpire("k")).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(8));
+        assertThatThrownBy(() -> manager.set("k", "b", Duration.ofSeconds(1)))
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThat(remote.get("k", String.class)).contains("converted-v");
+        assertThat(manager.getOrSet("auto", String.class, () -> "result")).isEqualTo("result");
+        assertThat(manager.getOrSet("nothing", String.class, () -> null)).isNull();
+        assertThat(remote.exists("auto")).isFalse();
+        assertThat(remote.exists("nothing")).isFalse();
+        assertThat(calls).hasValue(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void springProxyCannotBeBypassedBySnapshotsOrInheritedAsyncMethods(boolean useClass) {
+        var factory = new org.springframework.aop.framework.ProxyFactory(remote);
+        factory.setProxyTargetClass(useClass);
+        var denied = new AtomicInteger();
+        factory.addAdvice((org.aopalliance.intercept.MethodInterceptor) invocation -> {
+            switch (invocation.getMethod().getName()) {
+                case "get": return java.util.Optional.empty();
+                case "set": throw new IllegalStateException("denied");
+                case "delete":
+                    denied.incrementAndGet();
+                    return false;
+                default: return invocation.proceed();
+            }
+        });
+        remote.set("p", "secret");
+        first.set("p", "stale");
+        var manager = new MultiLevelCacheManager(first, (CacheManager) factory.getProxy());
+        var events = mock(CacheInvalidationBroadcaster.class);
+        manager.setInvalidationBroadcaster(events);
+        assertThat(manager.get("p", String.class)).isEmpty();
+        assertThat(manager.getAsync("p", String.class).join()).isEmpty();
+        assertThat(manager.getOrSet("p", String.class, () -> "filtered")).isEqualTo("filtered");
+        assertThat(manager.deleteAsync("p").join()).isFalse();
+        assertThat(denied).hasValue(1);
+        verify(events).publishEvict("p");
+        assertThatThrownBy(() -> manager.setAsync("p", "new").join()).hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(first.exists("p")).isFalse();
+        assertThat(remote.get("p", String.class)).contains("secret");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void inheritedBulkDeleteHonoursVetoAndNeverDeletesReplacement(boolean multiLevel) {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var calls = new java.util.ArrayList<String>();
+        var extension = new DefaultCacheManager(template) {
+            @Override public boolean delete(String key) {
+                calls.add(key);
+                if ("deny".equals(key)) return false;
+                if ("error".equals(key)) throw new IllegalStateException("failed");
+                boolean result = super.delete(key);
+                if (result) remote.set(key, "replacement");
+                return result;
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        remote.set("allow", "old");
+        remote.set("deny", "old");
+        remote.set("error", "old");
+        CacheManager manager = multiLevel ? new MultiLevelCacheManager(first, extension) : extension;
+        assertThat(manager.delete(List.of("allow", "deny", "allow", "error", "absent"))).isOne();
+        assertThat(calls).containsExactly("allow", "deny", "error", "absent");
+        assertThat(remote.get("allow", String.class)).contains("replacement");
+        assertThat(remote.get("deny", String.class)).contains("old");
+        assertThat(remote.get("error", String.class)).contains("old");
     }
 }

@@ -1,5 +1,6 @@
 package io.nebula.ai.spring.vectorstore;
 
+import io.nebula.ai.core.exception.VectorStoreException;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -55,6 +56,11 @@ public class QdrantIdMappingVectorStore implements VectorStore, InitializingBean
         if (originalDocIdField == null || originalDocIdField.isBlank()) {
             throw new IllegalArgumentException("原始 docId 的 payload 字段名不能为空");
         }
+        if (delegate instanceof NativeQdrantVectorStore &&
+                (NativeQdrantVectorStore.DEFAULT_CONTENT_FIELD_NAME.equals(originalDocIdField)
+                        || org.springframework.ai.document.DocumentMetadata.DISTANCE.value().equals(originalDocIdField))) {
+            throw new IllegalArgumentException("原始 docId 字段与正文或距离字段冲突");
+        }
         this.delegate = delegate;
         this.pointIdMapper = pointIdMapper;
         this.originalDocIdField = originalDocIdField;
@@ -73,12 +79,21 @@ public class QdrantIdMappingVectorStore implements VectorStore, InitializingBean
 
     @Override
     public void add(List<Document> documents) {
-        delegate.add(documents.stream().map(this::toPointDocument).toList());
+        var points = documents.stream().map(this::toPointDocument).toList();
+        if (delegate instanceof NativeQdrantVectorStore qdrant) {
+            qdrant.prepareAdd(points, this).accept(points);
+        } else {
+            delegate.add(points);
+        }
     }
 
     @Override
     public void delete(List<String> idList) {
-        delegate.delete(idList.stream().map(pointIdMapper::toPointId).toList());
+        if (delegate instanceof NativeQdrantVectorStore qdrant) {
+            qdrant.deleteById(idList, this);
+        } else {
+            delegate.delete(idList.stream().map(pointIdMapper::toPointId).toList());
+        }
     }
 
     @Override
@@ -129,17 +144,16 @@ public class QdrantIdMappingVectorStore implements VectorStore, InitializingBean
                 .build();
     }
 
-    /**
-     * 用 payload 里的原始 docId 还原 Document ID
-     * <p>
-     * 取不到（映射上线前写入的历史点）时保留点 ID 原样返回，检索结果不因此丢失。
-     */
-    private Document restoreDocId(Document document) {
-        Object original = document.getMetadata() != null
-                ? document.getMetadata().get(originalDocIdField) : null;
-        if (original instanceof String docId && !docId.isBlank()) {
-            return document.mutate().id(docId).build();
+    String verifiedId(String pointId, Map<String, Object> metadata) {
+        if (!(metadata.get(originalDocIdField) instanceof String id) || id.isBlank()
+                || !toPointId(id).equals(pointId)
+                || (metadata.containsKey("nebula_id") && !id.equals(metadata.get("nebula_id")))) {
+            throw new VectorStoreException("文档身份冲突: " + pointId);
         }
-        return document;
+        return id;
+    }
+
+    private Document restoreDocId(Document document) {
+        return document.mutate().id(verifiedId(document.getId(), document.getMetadata())).build();
     }
 }

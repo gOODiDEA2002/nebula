@@ -30,30 +30,31 @@ final class StreamRecovery {
         this.owner = owner;
     }
 
-    void initialize(StreamKeys keys) {
-        checkGroup(keys, "initialize");
+    String initialize(StreamKeys keys) {
+        return checkGroup(keys, "initialize");
     }
 
     void verify(StreamKeys keys) {
         checkGroup(keys, "verify");
     }
 
-    private void checkGroup(StreamKeys keys, String action) {
+    private String checkGroup(StreamKeys keys, String action) {
         String boundary = redis.execute(INITIALIZE, List.of(keys.stream(), keys.boundary(group)), group, action);
         if (boundary == null) {
             throw new IllegalStateException("未取得消费组启用边界: " + keys.stream() + "/" + group);
         }
+        return boundary;
     }
 
     record Delivery(String recordId, String body, int attempt) {}
     record Page(String cursor, long nextCheckMillis, boolean delayed, int scanned, List<Delivery> deliveries) {}
 
-    Page recover(StreamKeys keys, String cursor, int count, ConsumerConfig config) {
-        return recover(keys, cursor, count, config, "recover");
+    Page recover(StreamKeys keys, String cursor, int scanSize, int limit, ConsumerConfig config) {
+        return recover(keys, cursor, scanSize, limit, config, "recover");
     }
 
     Page recoverOne(StreamKeys keys, String cursor, int count, ConsumerConfig config) {
-        return recover(keys, cursor, count, config, "recover-one");
+        return recover(keys, cursor, count, 1, config, "recover-one");
     }
 
     boolean returnUnread(StreamKeys keys, Delivery delivery, ConsumerConfig config) {
@@ -61,8 +62,8 @@ final class StreamRecovery {
         return Long.valueOf(1).equals(result.getFirst());
     }
 
-    private Page recover(StreamKeys keys, String cursor, int count, ConsumerConfig config, String action) {
-        List<?> page = execute(keys, action, cursor, count, config);
+    private Page recover(StreamKeys keys, String cursor, int count, int limit, ConsumerConfig config, String action) {
+        List<?> page = execute(keys, action, cursor, count, config, limit);
         List<Delivery> deliveries = new ArrayList<>();
         if (!"".equals(page.get(3))) {
             log.error("消息转入失败流失败，原记录仍待确认: stream={}, group={}, error={}",
@@ -113,6 +114,10 @@ final class StreamRecovery {
     }
 
     private List<?> execute(StreamKeys keys, String action, String id, int number, ConsumerConfig config) {
+        return execute(keys, action, id, number, config, 0);
+    }
+
+    private List<?> execute(StreamKeys keys, String action, String id, int number, ConsumerConfig config, int limit) {
         List<String> scriptKeys = switch (action) {
             case "ack" -> List.of(keys.stream());
             case "recover", "recover-one" -> List.of(keys.stream(), keys.boundary(group), keys.failures(group), keys.delayed());
@@ -120,6 +125,6 @@ final class StreamRecovery {
         };
         return redis.execute(PENDING, scriptKeys,
                 action, group, owner, Long.toString(Math.max(1, config.getConsumeTimeout().toMillis())),
-                Integer.toString(Math.max(0, config.getMaxRetries())), id, Integer.toString(number));
+                Integer.toString(Math.max(0, config.getMaxRetries())), id, Integer.toString(number), Integer.toString(limit));
     }
 }

@@ -372,4 +372,70 @@ class AsyncRpcExecutionManagerTest {
         }
         verify(storage).replace(any(), any());
     }
+
+    @Test
+    void invalidCreationNeverDispatchesEvenWhenStorageMutatesInput() throws Exception {
+        for (String mode : List.of("empty", "id", "args", "status", "version", "metadata", "throw")) {
+            var store = mock(ConditionalAsyncExecutionStorage.class);
+            when(store.create(any())).thenAnswer(i -> {
+                AsyncRpcExecution value = i.getArgument(0);
+                switch (mode) {
+                    case "empty" -> { return new Snapshot(null, "1"); }
+                    case "id" -> value.setExecutionId("other");
+                    case "args" -> value.setArguments("different");
+                    case "status" -> value.setStatus(ExecutionStatus.RUNNING);
+                    case "version" -> { return new Snapshot(value, " "); }
+                    case "metadata" -> value.getMetadata().put("changed", "true");
+                    default -> throw new IllegalStateException("lost");
+                }
+                return new Snapshot(value, "1");
+            });
+            try (var manager = new AsyncRpcExecutionManager(store, task -> {
+                throw new AssertionError("unexpected dispatch " + mode);
+            }, JsonMapper.builder().build())) {
+                assertThatThrownBy(() -> manager.submitAsync(TestService.class, method(), null, () -> "never"))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("stage=create");
+                verify(store, org.mockito.Mockito.never()).replace(any(), any());
+            }
+        }
+    }
+
+    @Test
+    void oldPendingReceiptCannotConfirmCancellationOrStart() throws Exception {
+        var store = mock(ConditionalAsyncExecutionStorage.class);
+        var queue = new AtomicReference<Runnable>();
+        when(store.create(any())).thenAnswer(i -> new Snapshot(i.getArgument(0), "1"));
+        when(store.replace(any(), any())).thenAnswer(i -> i.getArgument(0));
+        var calls = new AtomicInteger();
+        try (var manager = new AsyncRpcExecutionManager(store, queue::set, JsonMapper.builder().build())) {
+            var task = manager.submitAsync(TestService.class, method(), null, calls::incrementAndGet);
+            assertThat(manager.cancel(task.getExecutionId())).isFalse();
+            queue.get().run();
+            assertThat(calls).hasValue(0);
+        }
+    }
+
+    @Test
+    void lostRunningResponseAndWrongResultRequireExactReadbackWithoutReplayingBusiness() throws Exception {
+        var store = mock(ConditionalAsyncExecutionStorage.class);
+        var stored = new AtomicReference<Snapshot>();
+        when(store.create(any())).thenAnswer(i -> new Snapshot(i.getArgument(0), "1"));
+        when(store.replace(any(), any())).thenAnswer(i -> {
+            AsyncRpcExecution next = i.getArgument(1);
+            if (next.getStatus() == ExecutionStatus.RUNNING) {
+                stored.set(new Snapshot(next, "2"));
+                throw new IllegalStateException("lost");
+            }
+            next.setResult("wrong");
+            stored.set(new Snapshot(next, "3"));
+            return stored.get();
+        });
+        when(store.findSnapshot(any())).thenAnswer(i -> stored.get());
+        var calls = new AtomicInteger();
+        try (var manager = new AsyncRpcExecutionManager(store, Runnable::run, JsonMapper.builder().build())) {
+            var task = manager.submitAsync(TestService.class, method(), null, calls::incrementAndGet);
+            verify(store, org.mockito.Mockito.times(2)).findSnapshot(task.getExecutionId());
+            assertThat(calls).hasValue(1);
+        }
+    }
 }

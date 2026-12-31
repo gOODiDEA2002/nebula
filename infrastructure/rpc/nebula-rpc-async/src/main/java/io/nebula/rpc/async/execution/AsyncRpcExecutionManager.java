@@ -64,9 +64,11 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
 
     // 提交方只能拿到副本。启动与取消共用监视器，业务执行不持锁。
     private static final class Submission {
+        private final String id;
         private Snapshot current;
 
         Submission(Snapshot initial) {
+            this.id = initial.execution().getExecutionId();
             this.current = initial;
         }
     }
@@ -93,12 +95,19 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         String id = pending.getExecutionId();
         Snapshot initial;
         if (storage instanceof ConditionalAsyncExecutionStorage conditional) {
-            initial = conditional.create(pending);
-            if (initial == null) {
-                throw new IllegalStateException("异步执行首次保存未确认: " + id);
+            Snapshot saved;
+            try {
+                saved = conditional.create(copy(pending));
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("异步执行首次保存未确认，stage=create, requested=" + id, e);
             }
+            if (!versioned(saved) || !pending.equals(saved.execution())) {
+                String actual = saved == null || saved.execution() == null ? null : saved.execution().getExecutionId();
+                throw new IllegalStateException("异步执行首次保存未确认，stage=create, requested=" + id + ", actual=" + actual);
+            }
+            initial = new Snapshot(pending, saved.version());
         } else {
-            storage.save(pending);
+            storage.save(copy(pending));
             initial = new Snapshot(pending, null);
         }
         Submission task = new Submission(initial);
@@ -128,7 +137,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
             log.error("[AsyncRpc] 提交结果未知: executionId={}", id, e);
             throw e;
         }
-        return pending.toBuilder().metadata(new HashMap<>(pending.getMetadata())).build();
+        return copy(pending);
     }
 
     private <T> void executeAsync(Submission task, AsyncRpcInvocation<T> invocation) {
@@ -207,7 +216,8 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         while (true) {
             synchronized (task) {
                 Snapshot pending = task.current;
-                if (pending == null || pending.execution().getStatus() != ExecutionStatus.PENDING) {
+                if (pending == null || !sameExecution(task.id, pending, "start")
+                        || pending.execution().getStatus() != ExecutionStatus.PENDING) {
                     return null;
                 }
                 if (storage instanceof ConditionalAsyncExecutionStorage) {
@@ -285,6 +295,19 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         return found == null ? null : new Snapshot(found, null);
     }
 
+    private static AsyncRpcExecution copy(AsyncRpcExecution value) {
+        return value.toBuilder().metadata(value.getMetadata() == null ? null : new HashMap<>(value.getMetadata())).build();
+    }
+
+    private static boolean versioned(Snapshot value) {
+        return value != null && value.version() != null && !value.version().isBlank();
+    }
+
+    // 同一版本仍允许旧快照覆盖新状态，不能据此确认状态迁移。
+    private static boolean confirmed(Snapshot expected, AsyncRpcExecution target, Snapshot saved) {
+        return versioned(saved) && !saved.version().equals(expected.version()) && target.equals(saved.execution());
+    }
+
     /** 只补写原快照。写入响应丢失时先核对内容，绝不退回到业务执行。 */
     private Snapshot write(Snapshot expected, AsyncRpcExecution update) {
         String id = update.getExecutionId();
@@ -292,12 +315,15 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         for (int attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
             try {
                 if (storage instanceof ConditionalAsyncExecutionStorage conditional) {
-                    Snapshot saved = conditional.replace(expected, update);
+                    if (!versioned(expected)) return null;
+                    Snapshot saved = conditional.replace(
+                            new Snapshot(copy(expected.execution()), expected.version()), copy(update));
                     if (saved != null) {
-                        return sameExecution(id, saved, "write-response") ? saved : null;
+                        if (saved.execution() != null && !sameExecution(id, saved, "write-response")) return null;
+                        if (confirmed(expected, update, saved)) return new Snapshot(update, saved.version());
                     }
                 } else {
-                    storage.save(update);
+                    storage.save(copy(update));
                     return new Snapshot(update, null);
                 }
             } catch (RuntimeException e) {
@@ -306,8 +332,10 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
             try {
                 Snapshot actual = read(id);
                 if (actual != null && !sameExecution(id, actual, "write-readback")) return null;
-                if (actual != null && actual.execution().equals(update)) {
-                    return actual;
+                if (storage instanceof ConditionalAsyncExecutionStorage
+                        ? confirmed(expected, update, actual)
+                        : actual != null && actual.execution().equals(update)) {
+                    return new Snapshot(update, actual.version());
                 }
                 if (actual != null && !actual.equals(expected)) {
                     log.warn("[AsyncRpc] 放弃覆盖已变化的记录: executionId={}, actual={}, target={}",

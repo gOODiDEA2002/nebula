@@ -397,4 +397,58 @@ class RedisStreamRecoveryTest extends RedisFixture {
     private long pending() {
         return redis.opsForStream().pending(key(), properties.getStream().getConsumerGroup()).getTotalPendingMessages();
     }
+
+    @Test
+    void invalidPhysicalAddressFailsBeforeWriteOrGroupCreation() {
+        var reader = consumer();
+        for (String suffix : List.of("}", "{}")) {
+            String name = topic + suffix;
+            assertThat(producer.send(name, "a").isSuccess()).isFalse();
+            assertThat(producer.sendDelayMessage(name, "a", Duration.ZERO).isSuccess()).isFalse();
+            assertThat(producer.sendDelayMessage(name, "a", wait).isSuccess()).isFalse();
+            assertThatThrownBy(() -> reader.pullOne(name, Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
+            assertThat(redis.hasKey(key() + suffix)).isFalse();
+            assertThat(producer.send(name, "队列", "encoded").isSuccess()).isTrue();
+            var encoded = reader.pull(name, "队列", 1, wait).getFirst();
+            assertThat(reader.ack(encoded)).isTrue();
+        }
+        properties.setChannelPrefix("}prefix:");
+        assertThat(producer.send(topic, "a").isSuccess()).isFalse();
+        properties.setChannelPrefix("{租户}:");
+        assertThat(producer.send(topic + "}", "ok").isSuccess()).isTrue();
+        assertThat(reader.ack(reader.pullOne(topic + "}", wait))).isTrue();
+    }
+
+    @Test
+    void nonBlockingPullAdvancesPastBusyRowsAndClaimsOnlyOne() {
+        properties.getStream().setBatchSize(3);
+        var reader = consumer();
+        for (int i = 0; i < 8; i++) producer.send(topic, "m" + i);
+        var rows = reader.pull(topic, 8, wait);
+        assertThat(rows).hasSize(8);
+        assertThat(reader.nack(rows.get(1), true)).isTrue();
+        assertThat(reader.nack(rows.get(7), true)).isTrue();
+        var first = reader.pullOne(topic, Duration.ZERO);
+        assertThat(first.getPayload()).isEqualTo("m1");
+        assertThat(reader.ack(first)).isTrue();
+        assertThat(reader.pullOne(topic, Duration.ZERO)).isNull();
+        var last = reader.pullOne(topic, Duration.ZERO);
+        assertThat(last.getPayload()).isEqualTo("m7");
+        assertThat(reader.ack(last)).isTrue();
+        assertThat(reader.ack(rows.getFirst())).isTrue();
+        assertThat(reader.ack(rows.get(7))).isFalse();
+    }
+
+    @Test
+    void scanWindowCanExceedClaimLimitWithoutTakingExtraMessages() {
+        var reader = consumer();
+        for (int i = 0; i < 6; i++) producer.send(topic, "row" + i);
+        var batch = reader.pull(topic, 6, wait);
+        for (int i = 3; i < 6; i++) assertThat(reader.nack(batch.get(i), true)).isTrue();
+        assertThat(reader.pull(topic, 2, Duration.ZERO)).extracting(Message::getPayload)
+                .containsExactly("row3", "row4");
+        var last = reader.pullOne(topic, Duration.ZERO);
+        assertThat(last.getPayload()).isEqualTo("row5");
+        assertThat(last.getRetryCount()).isOne();
+    }
 }

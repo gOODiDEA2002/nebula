@@ -153,7 +153,14 @@ class WeightedRoundRobinLoadBalancerTest {
 
     @Test
     void evictsColdPoolsWithoutResettingHotProgress() throws Exception {
-        var field = balancer.getClass().getDeclaredField("rounds");
+        var draws = new java.util.concurrent.atomic.AtomicInteger();
+        var balancer = new WeightedRoundRobinLoadBalancer() {
+            @Override long ticket(long total) {
+                draws.incrementAndGet();
+                return 1;
+            }
+        };
+        var field = WeightedRoundRobinLoadBalancer.class.getDeclaredField("rounds");
         field.setAccessible(true);
         var cold = pool("cold", "g", 1, 1);
         balancer.choose(cold);
@@ -163,8 +170,30 @@ class WeightedRoundRobinLoadBalancerTest {
             balancer.choose(pool("cold-" + i, "g", 1, 1));
         }
         assertThat((java.util.Map<?, ?>) field.get(balancer)).hasSize(1024);
+        int before = draws.get();
+        assertThat(balancer.choose(cold)).isSameAs(cold.getLast());
+        assertThat(draws.get()).isEqualTo(before + 1);
         assertThat(balancer.choose(cold)).isSameAs(cold.getFirst());
+        assertThat(draws.get()).isEqualTo(before + 1);
         IntStream.range(0, 10_000).parallel().forEach(i -> balancer.choose(pool("parallel-" + i, "g", 1, 1)));
         assertThat((java.util.Map<?, ?>) field.get(balancer)).hasSize(1024);
+    }
+
+    @Test
+    void overflowSelectsByWeightAndCarriesTheActualDebit() {
+        var draw = new java.util.concurrent.atomic.AtomicLong();
+        var strategy = new WeightedRoundRobinLoadBalancer() {
+            @Override long ticket(long total) {
+                assertThat(total).isEqualTo(4);
+                return draw.getAndIncrement();
+            }
+        };
+        for (int i = 0; i < 1024; i++) strategy.choose(pool("warm-" + i, "g", 1, 3));
+        for (int i = 0; i < 4; i++) {
+            var nodes = pool("draw-" + i, "g", 1, 3);
+            assertThat(strategy.choose(nodes)).isSameAs(nodes.get(i == 0 ? 0 : 1));
+            assertThat(strategy.choose(nodes)).isSameAs(nodes.get(i == 0 ? 1 : 0));
+        }
+        assertThat(draw.get()).isEqualTo(4);
     }
 }

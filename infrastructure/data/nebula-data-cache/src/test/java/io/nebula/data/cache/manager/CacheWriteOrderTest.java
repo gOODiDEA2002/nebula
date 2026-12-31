@@ -160,7 +160,9 @@ class CacheWriteOrderTest {
         assertThat(local.exists("k")).isFalse();
         verify(notices).publishEvict("k");
         manager.set("k", "ok");
-        assertThat(local.get("k", String.class)).contains("ok");
+        verify(backend).set("k", "ok", manager.getConfig().getDefaultTtl());
+        // 未知后端不能确认写入内容，后续操作已发出，但不能发布未经核验的本地值。
+        assertThat(local.exists("k")).isFalse();
     }
 
     @Test

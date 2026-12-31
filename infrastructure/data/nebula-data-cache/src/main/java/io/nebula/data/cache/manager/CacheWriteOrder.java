@@ -3,6 +3,7 @@ package io.nebula.data.cache.manager;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * 同键回填与显式变更共用一个写入顺序。锁内只登记加载、预留次序或解除登记。
@@ -14,12 +15,14 @@ final class CacheWriteOrder<L> {
     private final Map<String, Turn> tails = new HashMap<>();
     private CompletableFuture<Void> barrier = READY;
 
-    L joinLoad(String key, L mine) {
+    L joinLoad(String key, L mine, Consumer<L> registerWaiter) {
         while (true) {
             CompletableFuture<Void> pending;
             synchronized (this) {
                 L existing = loads.get(key);
                 if (existing != null) {
+                    // 候补登记与首次失败选定接手者互斥。回调只登记依赖，不等待或调用后端。
+                    registerWaiter.accept(existing);
                     return existing;
                 }
                 Turn tail = tails.get(key);

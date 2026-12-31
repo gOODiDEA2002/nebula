@@ -79,12 +79,21 @@ class NativeVectorOperationsTest {
         verifyNoInteractions(client, model);
     }
 
+    private void emptyPreflight() {
+        when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of()));
+        when(client.retrieveAsync(anyString(), anyList(), any(Points.WithPayloadSelector.class),
+                any(Points.WithVectorsSelector.class), isNull())).thenReturn(Futures.immediateFuture(List.of()));
+    }
+
     @Test
     void embeddingFailureCannotDeleteTheOldPoint() {
+        emptyPreflight();
         when(model.embed(anyList(), any(), any())).thenThrow(new IllegalStateException("模型不可用"));
         assertThatThrownBy(() -> service.update(Document.simple("old", "变更")))
                 .isInstanceOf(VectorStoreException.class);
-        verifyNoInteractions(client);
+        verify(model).embed(anyList(), any(), any());
+        verify(client, never()).upsertAsync(anyString(), anyList());
+        verify(client, never()).deleteAsync(anyString(), anyList());
     }
 
     @Test
@@ -111,6 +120,7 @@ class NativeVectorOperationsTest {
 
     @Test
     void reindexingSharesTheWriteMappingButUsesItsOwnPhysicalCollection() {
+        emptyPreflight();
         var factory = new QdrantIndexTargetFactory(client, model, mock(EmbeddingService.class),
                 new VectorStoreProperties(), true, mapper.getNamespaceName(), "source_id");
         DocumentChunk chunk = new DocumentChunk();
@@ -122,7 +132,7 @@ class NativeVectorOperationsTest {
             var point = points.getFirst();
             assertThat(point.getId().getUuid()).isEqualTo(mapper.toPointId(chunk.getId()));
             assertThat(point.getPayloadOrThrow("source_id").getStringValue()).isEqualTo(chunk.getId());
-            return Futures.immediateFuture(Points.UpdateResult.getDefaultInstance());
+            return Futures.immediateFuture(Points.UpdateResult.newBuilder().setStatus(Points.UpdateStatus.Completed).build());
         });
 
         factory.sinkFor("generation-2").upsert("book", List.of(chunk));
@@ -137,6 +147,7 @@ class NativeVectorOperationsTest {
 
     @Test
     void acknowledgementLossRechecksTheExactWriteWithoutDeletingOrReplaying() {
+        emptyPreflight();
         var saved = new AtomicReference<Points.RetrievedPoint>();
         when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of()));
         when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
@@ -173,6 +184,7 @@ class NativeVectorOperationsTest {
 
     @Test
     void confirmedAndRefusedWritesNeverNeedToReadBackAndNonFiniteVectorsAreNotSent() {
+        emptyPreflight();
         when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of()));
         when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0}))
                 .thenReturn(List.of(new float[]{0, 1})).thenReturn(List.of(new float[]{Float.NaN, 0}));
@@ -186,16 +198,21 @@ class NativeVectorOperationsTest {
                 .hasMessageContaining("更新向量文档失败").hasRootCauseMessage("Qdrant 拒绝更新: ClockRejected");
         assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class)
                 .hasRootCauseMessage("Qdrant 向量包含非有限值");
-        verify(client, times(2)).listAliasesAsync();
+        verify(client, times(9)).listAliasesAsync();
+        verify(client, times(3)).retrieveAsync(eq("test"), anyList(), any(Points.WithPayloadSelector.class),
+                any(Points.WithVectorsSelector.class), isNull());
         verify(client, times(2)).upsertAsync(eq("test"), anyList());
         verifyNoMoreInteractions(client);
     }
 
     @Test
     void aliasSwitchAndReadErrorsCannotConfirmAnUncertainWrite() {
+        emptyPreflight();
         var first = AliasDescription.newBuilder().setAliasName("test").setCollectionName("first").build();
         var next = first.toBuilder().setCollectionName("next").build();
         when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of(first)))
+                .thenReturn(Futures.immediateFuture(List.of(first)))
+                .thenReturn(Futures.immediateFuture(List.of(first)))
                 .thenReturn(Futures.immediateFuture(List.of(next)));
         var saved = new AtomicReference<Points.RetrievedPoint>();
         when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
@@ -216,6 +233,44 @@ class NativeVectorOperationsTest {
         assertThatThrownBy(() -> service.update(doc)).hasMessageContaining("结果未知")
                 .hasRootCauseInstanceOf(TimeoutException.class)
                 .satisfies(e -> assertThat(e.getCause().getSuppressed()[0]).hasRootCauseMessage("read failed"));
+    }
+
+    @Test
+    void failedReadUnexpectedPointAndAliasSwitchAbortBeforeEmbeddingOrDeletion() {
+        var first = AliasDescription.newBuilder().setAliasName("test").setCollectionName("first").build();
+        var next = first.toBuilder().setCollectionName("next").build();
+        when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of(first)))
+                .thenReturn(Futures.immediateFuture(List.of(first)))
+                .thenReturn(Futures.immediateFuture(List.of(first)))
+                .thenReturn(Futures.immediateFuture(List.of(next)));
+        var unexpected = Points.RetrievedPoint.newBuilder().setId(PointIdFactory.id(UUID.randomUUID())).build();
+        when(client.retrieveAsync(eq("first"), anyList(), any(Points.WithPayloadSelector.class),
+                any(Points.WithVectorsSelector.class), isNull()))
+                .thenReturn(Futures.immediateFailedFuture(new TimeoutException()))
+                .thenReturn(Futures.immediateFuture(List.of(unexpected)))
+                .thenReturn(Futures.immediateFuture(List.of()));
+        assertThatThrownBy(() -> service.add(Document.simple("doc", "正文"))).hasRootCauseInstanceOf(TimeoutException.class);
+        assertThatThrownBy(() -> service.delete("doc")).hasMessageContaining("未请求");
+        assertThatThrownBy(() -> service.deleteAll(List.of("doc"))).hasMessageContaining("目标集合已切换");
+        verifyNoInteractions(model);
+        verify(client, never()).upsertAsync(anyString(), anyList());
+        verify(client, never()).deleteAsync(anyString(), anyList());
+    }
+
+    @Test
+    void conflictingPhysicalIdsAndShortUuidsFailBeforeFirstRequest() {
+        var plain = service(QdrantVectorStoreFactory.create(client, model, "other", false, false, null, null));
+        String id = "BABABABA-1111-2222-3333-444444444444";
+        var first = Document.simple(id, "正文");
+        var bad = Document.simple("1-1-1-1-1", "错误");
+        var second = Document.simple(id.toLowerCase(java.util.Locale.ROOT), "冲突");
+        assertThatThrownBy(() -> plain.addAll(List.of(first, second))).hasMessageContaining("冲突写入");
+        assertThatThrownBy(() -> plain.addAllAsync(List.of(first, bad)).join()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> plain.addAsync(bad).join()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> plain.upsertChecked(List.of(first, bad), ignored -> fail("不应写入")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> plain.deleteAll(List.of(id, bad.getId()))).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(client, model);
     }
 
     @Test

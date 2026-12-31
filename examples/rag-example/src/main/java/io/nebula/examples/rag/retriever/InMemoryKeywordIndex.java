@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 「实现即纳入」。同时是 {@link InMemoryKeywordRetriever} 的数据源：{@code upsert} 存块、
  * {@code delete} 按块 ID 删，与向量库形成双 sink，二者共享同一份确定性块 ID。
  * <p>
- * 幂等契约（J8）：同 docId 的 {@code upsert} 覆盖旧块；{@code delete} 不存在的 ID 静默成功。
+ * 幂等契约（J8）：同块 ID 的 {@code upsert} 覆盖旧块；{@code delete} 不存在的 ID 静默成功。
  *
  * @author Nebula Framework
  */
@@ -27,9 +27,6 @@ public class InMemoryKeywordIndex implements IndexSink {
     /** chunkId -> 存储条目 */
     private final Map<String, StoredChunk> chunks = new ConcurrentHashMap<>();
 
-    /** docId -> 该文档当前的 chunkId 列表 */
-    private final Map<String, List<String>> docChunkIds = new ConcurrentHashMap<>();
-
     @Override
     public String name() {
         return NAME;
@@ -37,15 +34,11 @@ public class InMemoryKeywordIndex implements IndexSink {
 
     @Override
     public void upsert(String docId, List<DocumentChunk> docChunks) {
-        // 覆盖语义：先清掉该文档旧块，再写新块
-        removeDocChunks(docId);
-        List<String> ids = new ArrayList<>();
+        // 多来源可共用业务 docId。仅覆盖本批块，过期块由索引管线按原清单删除。
         for (DocumentChunk chunk : docChunks) {
             String title = chunk.getTitle() == null ? "" : chunk.getTitle();
             chunks.put(chunk.getId(), new StoredChunk(chunk.getId(), docId, title, chunk.getContent()));
-            ids.add(chunk.getId());
         }
-        docChunkIds.put(docId, ids);
     }
 
     @Override
@@ -55,13 +48,6 @@ public class InMemoryKeywordIndex implements IndexSink {
                 chunks.remove(id);
             }
         }
-        List<String> remaining = docChunkIds.get(docId);
-        if (remaining != null && chunkIds != null) {
-            remaining.removeAll(chunkIds);
-            if (remaining.isEmpty()) {
-                docChunkIds.remove(docId);
-            }
-        }
     }
 
     /** 返回全部已存块的只读快照，供关键词检索器打分 */
@@ -69,19 +55,10 @@ public class InMemoryKeywordIndex implements IndexSink {
         return new ArrayList<>(chunks.values());
     }
 
-    private void removeDocChunks(String docId) {
-        List<String> old = docChunkIds.remove(docId);
-        if (old != null) {
-            for (String id : old) {
-                chunks.remove(id);
-            }
-        }
-    }
-
     /**
      * 内存块存储条目。
      *
-     * @param chunkId 确定性块 ID（{@code <docId>#<序号>}）
+     * @param chunkId 确定性块 ID
      * @param docId   业务文档 ID
      * @param title   块标题（面包屑），可为空串
      * @param content 块正文

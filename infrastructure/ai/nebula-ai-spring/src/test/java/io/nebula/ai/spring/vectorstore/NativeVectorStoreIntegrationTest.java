@@ -10,6 +10,9 @@ import io.nebula.ai.spring.config.VectorStoreProperties;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
+import io.qdrant.client.ValueFactory;
+import io.qdrant.client.VectorsFactory;
+import io.qdrant.client.grpc.Points;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -454,6 +457,71 @@ class NativeVectorStoreIntegrationTest {
                 assertThat(service.exists(lower)).isTrue();
                 assertThat(service.getAll(List.of(lower, upper, lower))).extracting(Document::getId)
                         .containsExactly(lower, upper, lower);
+            } finally {
+                client.deleteCollectionAsync(collection).get();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
+    void conflictingPointInLastPagePreventsAllWritesAndDeletes(boolean mapped) throws Exception {
+        int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
+        try (var client = new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false).build())) {
+            var store = QdrantVectorStoreFactory.create(client, model, collection, false,
+                    mapped, "integration.nebula", "source_id");
+            var service = service(store);
+            service.createCollection(4);
+            try {
+                String shortId = "1-1-1-1-1";
+                String id = mapped ? shortId : UUID.fromString(shortId).toString();
+                String key = mapped ? ((QdrantIdMappingVectorStore) store).toPointId(id) : id;
+                var point = PointIdFactory.id(UUID.fromString(key));
+                when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+                when(model.embed(anyString())).thenReturn(new float[]{1, 0, 0, 0});
+                service.add(Document.simple(id, "原文"));
+                assertThat(service.search("原文", 1).getDocumentIds()).containsExactly(id);
+                if (!mapped) {
+                    var original = client.retrieveAsync(collection, point, true, true, null).get();
+                    assertThatThrownBy(() -> service.add(Document.simple(shortId, "改写"))).isInstanceOf(VectorStoreException.class);
+                    assertThatThrownBy(() -> service.delete(shortId)).isInstanceOf(VectorStoreException.class);
+                    var invalid = IntStream.rangeClosed(0, NativeVectorStore.PAGE_SIZE)
+                            .mapToObj(i -> Document.simple(i == NativeVectorStore.PAGE_SIZE ? shortId : UUID.randomUUID().toString(), "正文"))
+                            .toList();
+                    clearInvocations(model);
+                    assertThatThrownBy(() -> service.addAll(invalid)).isInstanceOf(VectorStoreException.class);
+                    assertThatThrownBy(() -> service.deleteAll(invalid.stream().map(Document::getId).toList()))
+                            .isInstanceOf(VectorStoreException.class);
+                    verifyNoInteractions(model);
+                    assertThat(service.count()).isOne();
+                    assertThat(client.retrieveAsync(collection, point, true, true, null).get()).isEqualTo(original);
+                }
+                var conflict = Points.PointStruct.newBuilder().setId(point)
+                        .setVectors(VectorsFactory.vectors(new float[]{1, 0, 0, 0}))
+                        .putPayload(NativeQdrantVectorStore.DEFAULT_CONTENT_FIELD_NAME, ValueFactory.value("保留"))
+                        .putPayload("source_id", ValueFactory.value("other"))
+                        .putPayload("nebula_id", ValueFactory.value("other")).build();
+                client.upsertAsync(collection, List.of(conflict)).get();
+                var before = client.retrieveAsync(collection, point, true, true, null).get();
+                assertThatThrownBy(() -> service.search("原文", 1)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.searchByVector(List.of(1d, 0d, 0d, 0d), 1)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.get(id)).hasMessageContaining("身份冲突");
+                clearInvocations(model);
+                var doc = Document.simple(id, "改写");
+                var batch = IntStream.rangeClosed(0, NativeVectorStore.PAGE_SIZE)
+                        .mapToObj(i -> i == NativeVectorStore.PAGE_SIZE ? doc : Document.simple(UUID.randomUUID().toString(), "正文"))
+                        .toList();
+                assertThatThrownBy(() -> service.add(doc)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class);
+                assertThatThrownBy(() -> service.upsert(doc)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.addAll(batch)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.delete(id)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.deleteAll(batch.stream().map(Document::getId).toList()))
+                        .hasMessageContaining("身份冲突");
+                verifyNoInteractions(model);
+                assertThat(service.count()).isOne();
+                assertThat(client.retrieveAsync(collection, point, true, true, null).get()).isEqualTo(before);
             } finally {
                 client.deleteCollectionAsync(collection).get();
             }

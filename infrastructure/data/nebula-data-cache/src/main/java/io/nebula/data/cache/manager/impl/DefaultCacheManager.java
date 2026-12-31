@@ -292,6 +292,20 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
             return 0;
         }
         
+        RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (methods.customDelete) {
+            long count = 0;
+            for (String key : new LinkedHashSet<>(keys)) {
+                try {
+                    if (methods.confirmedDelete ? deleteConfirmed(key) : delete(key)) {
+                        count++;
+                    }
+                } catch (RuntimeException failure) {
+                    log.error("批量删除缓存时单键失败: key={}", key, failure);
+                }
+            }
+            return count;
+        }
         try {
             List<String> prefixed = keys.stream().map(this::buildKey).collect(Collectors.toList());
             Long result = redisTemplate.delete(prefixed);
@@ -760,14 +774,17 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
         RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (ttl == null && methods.plainOverride) {
+            return CompletableFuture.runAsync(() -> set(key, value));
+        }
         if (methods.timedOverride) {
+            if (ttl == null) {
+                return CompletableFuture.failedFuture(new UnsupportedOperationException("旧缓存扩展不支持无期限写入"));
+            }
             return CompletableFuture.runAsync(() -> set(key, value, ttl));
         }
         if (methods.plainOverride) {
-            if (ttl != null) {
-                return CompletableFuture.failedFuture(new UnsupportedOperationException("旧缓存扩展不支持指定写入期限"));
-            }
-            return CompletableFuture.runAsync(() -> set(key, value));
+            return CompletableFuture.failedFuture(new UnsupportedOperationException("旧缓存扩展不支持指定写入期限"));
         }
         return CompletableFuture.runAsync(() -> setConfirmed(key, value, ttl));
     }

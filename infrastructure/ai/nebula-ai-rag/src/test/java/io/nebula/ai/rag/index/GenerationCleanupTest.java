@@ -22,7 +22,7 @@ class GenerationCleanupTest {
 
     private ReindexReport rebuild(int keep, boolean autoCleanup) {
         return new ReindexPipeline(source, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                List.of(new MarkdownStructureParser()), null, keep, autoCleanup).reindex();
+                List.of(new MarkdownStructureParser()), null, keep, autoCleanup, IndexTargetPolicy.legacy("src")).reindex();
     }
 
     private IndexGenerationHistory history() {
@@ -184,7 +184,7 @@ class GenerationCleanupTest {
         assertThat(repo.load("src#generation").get("src").getBinding().switching()).isTrue();
         source.text = "incremental";
         var increment = new IndexingPipeline(List.of(new MarkdownStructureParser()), null, List.of(a, b),
-                repo, new IndexPlanner());
+                repo, new IndexPlanner(), List.of(), IndexTargetPolicy.legacy("src"));
         assertThat(increment.run(source).getUpdated()).isOne();
         assertThat(repo.load("src#generation").get("src").getBinding().switching()).isFalse();
         assertThat(history()).isEqualTo(before);

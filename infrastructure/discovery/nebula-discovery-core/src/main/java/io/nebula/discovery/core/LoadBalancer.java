@@ -67,6 +67,10 @@ class RoundRobinLoadBalancer implements LoadBalancer {
     private static final int MAX_GROUPS = 1024;
     private final LinkedHashMap<ServiceKey, Cursor> cursors = new LinkedHashMap<>(16, 0.75f, true);
 
+    int firstIndex(int size) {
+        return ThreadLocalRandom.current().nextInt(size);
+    }
+
     private record Endpoint(String id, String cluster, String ip, int port) {
         static Endpoint of(ServiceInstance instance) {
             return new Endpoint(instance.getInstanceId(), instance.getClusterName(), instance.getIp(), instance.getPort());
@@ -134,12 +138,15 @@ class RoundRobinLoadBalancer implements LoadBalancer {
                 }
             }
             order.addAll(added);
+            if (cursor == null && cursors.size() == MAX_GROUPS) {
+                next = firstIndex(order.size());
+                cursors.pollFirstEntry();
+            }
             cursor = new Cursor(order, Math.max(0, next));
             Endpoint target = order.get(cursor.next);
             selected = nodes.get(target);
         }
         cursors.put(key, new Cursor(cursor.order, (cursor.next + 1) % cursor.order.size()));
-        if (cursors.size() > MAX_GROUPS) cursors.pollFirstEntry();
         return selected;
     }
 }

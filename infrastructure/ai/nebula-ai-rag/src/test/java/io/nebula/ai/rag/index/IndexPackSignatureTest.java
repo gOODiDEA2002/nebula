@@ -127,7 +127,7 @@ class IndexPackSignatureTest {
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("indexedPackSignature");
         assertThat(a.writes).isZero();
         var rebuild = new ReindexPipeline(source, List.of(a.target()), losing, new IndexPlanner(),
-                List.of(parser), options, 1);
+                List.of(parser), options, 1, true, new IndexTargetPolicy("src", IndexTargetPolicy.SOURCE_V2));
         assertThat(rebuild.reindex().getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
         assertThat(a.stores).containsOnlyKeys("docs");
     }
@@ -185,7 +185,7 @@ class IndexPackSignatureTest {
     @Test
     void invalidSnapshotCannotDisturbBuildAndNewOptionsApplyToActiveOnly() {
         var rebuild = new ReindexPipeline(source, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                List.of(parser), options, 2);
+                List.of(parser), options, 2, true, new IndexTargetPolicy("src", IndexTargetPolicy.SOURCE_V2));
         assertThat(rebuild.reindex().isSuccessful()).isTrue();
         b.failIngest = true;
         assertThat(rebuild.reindex().getFailureStage()).isEqualTo(ReindexReport.STAGE_INDEX);
@@ -200,7 +200,8 @@ class IndexPackSignatureTest {
         assertThat(rebuild.reindex().isSuccessful()).isTrue();
         assertThat(a.data(2)).hasSize(4).isEqualTo(b.data(2));
         options.setMaxChunkSize(300);
-        var active = new IndexingPipeline(List.of(parser), options, List.of(a, b), repo, new IndexPlanner());
+        var active = new IndexingPipeline(List.of(parser), options, List.of(a, b), repo, new IndexPlanner(), List.of(),
+                new IndexTargetPolicy("src", IndexTargetPolicy.SOURCE_V2));
         assertThat(active.run(source).getUpdated()).isOne();
         assertThat(a.data(1)).hasSize(23);
         assertThat(a.data(2)).hasSize(8).isEqualTo(b.data(2));

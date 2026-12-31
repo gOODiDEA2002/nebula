@@ -245,4 +245,53 @@ class CacheCompatibilityTest {
         assertThat(manager.getOrSet("k", String.class, () -> "filtered")).isEqualTo("filtered");
         assertThat(manager.getOrSet("empty", String.class, () -> "unexpected")).isNull();
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void customLocalBackendAlwaysFiltersByRequestedType(boolean cacheNulls) {
+        var calls = new AtomicInteger();
+        var backend = new LocalCacheManager() {
+            @Override public <T> java.util.Optional<T> get(String key, Class<T> type) {
+                calls.incrementAndGet();
+                return type == String.class ? java.util.Optional.empty() : super.get(key, type);
+            }
+        };
+        try {
+            var manager = new MultiLevelCacheManager(local, backend);
+            manager.getConfig().setNullCachingEnabled(cacheNulls);
+            local.set("k", "local");
+            backend.set("k", "secret");
+            assertThat(manager.get("k", String.class)).isEmpty();
+            assertThat(manager.getAsync("k", String.class).join()).isEmpty();
+            assertThat(manager.getOrSet("k", String.class, () -> "loaded")).isEqualTo("loaded");
+            assertThat(calls).hasValue(cacheNulls ? 8 : 4);
+            assertThat(backend.get("k", Object.class)).contains("secret");
+            if (cacheNulls) {
+                backend.set("null", MultiLevelCacheManager.NULL_SENTINEL);
+                assertThat(manager.getOrSet("null", String.class, () -> "unexpected")).isNull();
+            }
+            manager.getConfig().setL2ReadEnabled(false);
+            local.set("k", "local");
+            assertThat(manager.get("k", String.class)).contains("local");
+        } finally {
+            backend.destroy();
+        }
+    }
+
+    @Test
+    void explicitAsyncDeleteOnSpringTargetRemainsInControl() {
+        var invoked = new AtomicInteger();
+        var backend = new DefaultCacheManager(new RedisTemplate<>()) {
+            @Override public boolean delete(String key) { throw new AssertionError("sync"); }
+            @Override public CompletableFuture<Boolean> deleteAsync(String key) {
+                invoked.incrementAndGet();
+                return CompletableFuture.completedFuture(false);
+            }
+        };
+        var factory = new org.springframework.aop.framework.ProxyFactory(backend);
+        factory.setProxyTargetClass(true);
+        var manager = new MultiLevelCacheManager(local, (CacheManager) factory.getProxy());
+        assertThat(manager.deleteAsync("k").join()).isFalse();
+        assertThat(invoked).hasValue(1);
+    }
 }
