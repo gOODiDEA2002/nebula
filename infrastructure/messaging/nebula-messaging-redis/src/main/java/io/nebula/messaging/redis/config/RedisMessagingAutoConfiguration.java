@@ -186,7 +186,7 @@ public class RedisMessagingAutoConfiguration {
         /**
          * Redis Stream 消息消费者
          */
-        @Bean
+        @Bean(initMethod = "start", destroyMethod = "stop")
         @ConditionalOnMissingBean
         public RedisStreamConsumer<Object> redisStreamConsumer(StringRedisTemplate redisTemplate,
                                                                 RedisMessageSerializer serializer,

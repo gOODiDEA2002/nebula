@@ -23,9 +23,7 @@ public @interface ReadDataSource {
     String cluster() default "default";
     
     /**
-     * 是否强制使用读数据源
-     * 如果为true，即使在事务中也使用读数据源
-     * 如果为false，在事务中会使用写数据源以保证一致性
+     * 保留原有强制读库选项。写事务始终使用主库，已绑定的物理连接不能被覆盖。
      */
     boolean force() default false;
     

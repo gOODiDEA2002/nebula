@@ -1,0 +1,320 @@
+package io.nebula.messaging.redis.stream;
+
+import io.nebula.messaging.core.message.Message;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.stream.Consumer;
+import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+@EnabledIfEnvironmentVariable(named = "NEBULA_TEST_REDIS_PORT", matches = "[0-9]+")
+class RedisStreamRecoveryTest extends RedisFixture {
+    private final Duration wait = Duration.ofMillis(450);
+
+    @Test
+    void explicitRequeueKeepsRecordAndRejectsExpiredReceipt() {
+        var first = consumer();
+        var peer = consumer();
+        producer.send(topic, "v");
+        var message = first.pullOne(topic, wait);
+        assertThat(first.nack(message, true)).isTrue();
+        assertThat(first.ack(message)).isFalse();
+        var next = peer.pullOne(topic, wait);
+        assertThat(next).isNotNull();
+        assertThat(next.getRetryCount()).isOne();
+        assertThat(next.getId()).isEqualTo(message.getId());
+        assertThat(next.getHeaders().get("_recordId")).isEqualTo(message.getHeaders().get("_recordId"));
+        assertThat(first.ack(message)).isFalse();
+        assertThat(first.nack(message, false)).isFalse();
+        assertThat(peer.ack(next)).isTrue();
+        assertThat(peer.ack(next)).isFalse();
+        assertThat(pending()).isZero();
+        assertThat(redis.opsForStream().size(key())).isOne();
+    }
+
+    @Test
+    void abandonedPullHasOneWinnerAndDoesNotDuplicateInAnotherGroup() throws Exception {
+        var original = consumer();
+        var one = consumer();
+        var two = consumer();
+        one.getConfig().setConsumeTimeout(Duration.ofMillis(250));
+        two.getConfig().setConsumeTimeout(Duration.ofMillis(250));
+        producer.send(topic, "abandoned");
+        var old = original.pullOne(topic, wait);
+        original.stop();
+        var first = one.pullAsync(topic, 1, Duration.ofSeconds(2));
+        var second = two.pullAsync(topic, 1, Duration.ofSeconds(2));
+        var winner = (List<?>) CompletableFuture.anyOf(first, second).get(3, TimeUnit.SECONDS);
+        assertThat(winner).hasSize(1);
+        var received = (Message<?>) winner.getFirst();
+        assertThat(received.getId()).isEqualTo(old.getId());
+        assertThat(original.ack(old)).isFalse();
+        var owner = first.isDone() ? one : two;
+        var result = first.isDone() ? first.join() : second.join();
+        assertThat(owner.ack(result.getFirst())).isTrue();
+        assertThat(first.get(3, TimeUnit.SECONDS).size() + second.get(3, TimeUnit.SECONDS).size()).isOne();
+        properties.getStream().setConsumerGroup("other");
+        var other = consumer();
+        var copy = other.pull(topic, 10, wait);
+        assertThat(copy).hasSize(1);
+        assertThat(copy.getFirst().getRetryCount()).isZero();
+        assertThat(other.ack(copy.getFirst())).isTrue();
+    }
+
+    @Test
+    void exceptionAndExplicitNackSkipAutoAckAndRetryInPushMode() {
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(130));
+        var calls = new ConcurrentLinkedQueue<Integer>();
+        client.subscribe(topic, handler(message -> {
+            calls.add(message.getRetryCount());
+            if (message.getRetryCount() == 0) {
+                throw new IllegalStateException("handler failed");
+            }
+            if (message.getRetryCount() == 1) {
+                assertThat(client.nack(message, true)).isTrue();
+            }
+        }));
+        client.start();
+        producer.send(topic, "retry");
+        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+            assertThat(calls).containsExactly(0, 1, 2);
+            assertThat(pending()).isZero();
+        });
+    }
+
+    @Test
+    void preUpgradePendingIsExcludedAcrossRestarts() {
+        String group = properties.getStream().getConsumerGroup();
+        producer.send(topic, "historical");
+        redis.opsForStream().createGroup(key(), ReadOffset.from("0-0"), group);
+        var old = redis.opsForStream().read(Consumer.from(group, "old"), StreamReadOptions.empty().count(1),
+                StreamOffset.create(key(), ReadOffset.lastConsumed())).getFirst();
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(50));
+        producer.send(topic, "new");
+        var current = client.pullOne(topic, wait);
+        assertThat(current.getPayload()).isEqualTo("new");
+        var restarted = consumer();
+        restarted.getConfig().setConsumeTimeout(Duration.ofMillis(50));
+        var retry = restarted.pullOne(topic, wait);
+        assertThat(retry).isNotNull();
+        assertThat(retry.getId()).isEqualTo(current.getId());
+        assertThat(restarted.ack(retry)).isTrue();
+        assertThat(restarted.pullOne(topic, Duration.ofMillis(100))).isNull();
+        var remaining = redis.opsForStream().pending(key(), group);
+        assertThat(remaining.getTotalPendingMessages()).isOne();
+        assertThat(remaining.minRecordId()).isEqualTo(old.getId());
+    }
+
+    @Test
+    void pausePreventsClaimUntilResume() {
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(70));
+        var calls = new AtomicInteger();
+        client.subscribe(topic, handler(message -> {
+            if (calls.incrementAndGet() == 1) {
+                client.pause();
+                throw new IllegalStateException("暂停");
+            }
+        }));
+        client.start();
+        producer.send(topic, "retry");
+        await().atMost(Duration.ofSeconds(2)).until(client::isPaused);
+        await().during(Duration.ofMillis(200)).atMost(Duration.ofSeconds(1)).until(() -> calls.get() == 1);
+        client.resume();
+        await().atMost(Duration.ofSeconds(2)).until(() -> calls.get() == 2 && pending() == 0);
+    }
+
+    @Test
+    void limitAndExplicitRejectWriteFailureFirst() {
+        var client = consumer();
+        var keys = new StreamKeys(key());
+        String failed = keys.failures(client.getConsumerGroup());
+        client.getConfig().setMaxRetries(2);
+        producer.send(Message.<String>builder().topic(topic).payload("limited").maxRetryCount(1).build());
+        var original = client.pullOne(topic, wait);
+        assertThat(client.nack(original, true)).isTrue();
+        var retry = client.pullOne(topic, wait);
+        assertThat(retry.getRetryCount()).isOne();
+        assertThat(client.nack(retry, true)).isTrue();
+        assertThat(pending()).isZero();
+        assertThat(client.pullOne(topic, Duration.ofMillis(70))).isNull();
+        var failure = redis.opsForStream().range(failed, Range.unbounded()).getFirst().getValue();
+        assertThat(failure).containsEntry("reason", "retries_exhausted")
+                .containsEntry("recordId", original.getHeaders().get("_recordId"))
+                .containsEntry("messageId", original.getId()).containsEntry("deliveries", "2")
+                .containsEntry("group", client.getConsumerGroup()).containsEntry("stream", key());
+        assertThat(serializer.deserialize(failure.get("payload").toString()).getPayload()).isEqualTo("limited");
+
+        producer.send(topic, "discard");
+        assertThat(client.nack(client.pullOne(topic, wait), false)).isTrue();
+        assertThat(pending()).isZero();
+        assertThat(redis.opsForStream().range(failed, Range.unbounded()).getLast().getValue())
+                .containsEntry("reason", "rejected").containsEntry("deliveries", "1");
+    }
+
+    @Test
+    void failureStreamWriteErrorPreservesOriginalAndBlocksAutoAck() {
+        var client = consumer();
+        String failed = new StreamKeys(key()).failures(client.getConsumerGroup());
+        redis.opsForValue().set(failed, "wrong-type");
+        var rejected = new ConcurrentLinkedQueue<Boolean>();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(300));
+        client.getConfig().setMaxRetries(0);
+        client.subscribe(topic, handler(message -> rejected.add(client.nack(message, false))));
+        client.start();
+        producer.send(topic, "retain");
+        await().atMost(Duration.ofSeconds(2)).until(() -> rejected.size() == 1
+                && client.getStats().getProcessingCount() == 0);
+        assertThat(rejected).containsExactly(false);
+        assertThat(pending()).isOne();
+        redis.delete(failed);
+        await().atMost(Duration.ofSeconds(2)).until(() -> pending() == 0);
+        assertThat(redis.opsForStream().size(failed)).isOne();
+        assertThat(client.getStats().getSuccessCount()).isZero();
+    }
+
+    @Test
+    void unavailableFailureStreamDoesNotBlockNewDeliveriesOrDiscardEarlierClaims() throws Exception {
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(120));
+        producer.send(topic, "retry");
+        producer.send(Message.<String>builder().topic(topic).payload("exhausted").maxRetryCount(0).build());
+        assertThat(client.pull(topic, 2, wait)).hasSize(2);
+        String failed = new StreamKeys(key()).failures(client.getConsumerGroup());
+        redis.opsForValue().set(failed, "bad destination");
+        Thread.sleep(160);
+        producer.send(topic, "fresh");
+        var batch = client.pull(topic, 3, wait);
+        assertThat(batch).extracting(Message::getPayload).containsExactly("retry", "fresh");
+        batch.forEach(message -> assertThat(client.ack(message)).isTrue());
+        assertThat(pending()).isOne();
+        redis.delete(failed);
+        assertThat(client.pullOne(topic, Duration.ofMillis(100))).isNull();
+        assertThat(pending()).isZero();
+        assertThat(redis.opsForStream().size(failed)).isOne();
+    }
+
+    @Test
+    void trimmedPendingMessageIsRecordedBeforeAcknowledge() {
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(120));
+        producer.send(topic, "to-trim");
+        var old = client.pullOne(topic, wait);
+        redis.opsForStream().trim(key(), 0);
+        assertThat(client.pullOne(topic, wait)).isNull();
+        assertThat(pending()).isZero();
+        var failure = redis.opsForStream().range(new StreamKeys(key()).failures(client.getConsumerGroup()),
+                Range.unbounded()).getFirst().getValue();
+        assertThat(failure).containsEntry("reason", "trimmed")
+                .containsEntry("recordId", old.getHeaders().get("_recordId")).containsEntry("stream", key());
+    }
+
+    @Test
+    void failedManualAcknowledgementDoesNotCountAsSuccess() {
+        var client = consumer();
+        var outcome = new ConcurrentLinkedQueue<Boolean>();
+        client.subscribe(topic, handler(message -> {
+            // 先交还重试资格，再模拟同一处理器的迟到确认。
+            if (message.getRetryCount() == 0) {
+                client.pause();
+                outcome.add(client.nack(message, true));
+                outcome.add(client.ack(message));
+            }
+        }));
+        client.start();
+        producer.send(topic, "v");
+        await().atMost(Duration.ofSeconds(2)).until(() -> outcome.size() == 2
+                && client.getStats().getProcessingCount() == 0);
+        assertThat(outcome).containsExactly(true, false);
+        assertThat(client.getStats().getSuccessCount()).isZero();
+        assertThat(client.getStats().getFailedCount()).isOne();
+        assertThat(pending()).isOne();
+        client.resume();
+        await().atMost(Duration.ofSeconds(2)).until(() -> pending() == 0);
+    }
+
+    @Test
+    void manualPushTimesOutAndOnlyCurrentAttemptCanAcknowledge() {
+        var client = consumer();
+        client.getConfig().setAutoAck(false);
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(250));
+        var arrivals = new ConcurrentLinkedQueue<Message<String>>();
+        client.subscribe(topic, handler(arrivals::add));
+        client.start();
+        producer.send(topic, "v");
+        await().atMost(Duration.ofSeconds(3)).until(() -> arrivals.size() == 2);
+        assertThat(client.ack(arrivals.remove())).isFalse();
+        assertThat(client.ack(arrivals.remove())).isTrue();
+        assertThat(pending()).isZero();
+    }
+
+    @Test
+    void legacyReadAfterActivationCanBeRecoveredByNewConsumer() {
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(100));
+        producer.send(topic, "initialize");
+        client.ack(client.pullOne(topic, wait));
+        producer.send(topic, "old-app");
+        redis.opsForStream().read(Consumer.from(client.getConsumerGroup(), "legacy-v1"),
+                StreamReadOptions.empty().count(1), StreamOffset.create(key(), ReadOffset.lastConsumed()));
+        var recovered = client.pullOne(topic, wait);
+        assertThat(recovered.getPayload()).isEqualTo("old-app");
+        assertThat(recovered.getRetryCount()).isOne();
+        assertThat(client.ack(recovered)).isTrue();
+    }
+
+    @Test
+    void failingPushUsesConfiguredBudgetWithoutRepublishing() {
+        var client = consumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(100));
+        client.getConfig().setMaxRetries(1);
+        var calls = new AtomicInteger();
+        client.subscribe(topic, handler(message -> {
+            calls.incrementAndGet();
+            throw new IllegalStateException("business failure");
+        }));
+        client.start();
+        producer.send(topic, "poison");
+        String failed = new StreamKeys(key()).failures(client.getConsumerGroup());
+        await().atMost(Duration.ofSeconds(3)).until(() -> redis.opsForStream().size(failed) == 1);
+        assertThat(pending()).isZero();
+        assertThat(calls.get()).isEqualTo(2);
+        assertThat(redis.opsForStream().size(key())).isOne();
+        assertThat(redis.opsForStream().range(failed, Range.unbounded()).getFirst().getValue())
+                .containsEntry("deliveries", "2").containsEntry("reason", "retries_exhausted");
+    }
+
+    @Test
+    void rejectedMessageAndNewMessagesTakeTurns() {
+        var client = consumer();
+        producer.send(topic, "retry");
+        var first = client.pullOne(topic, wait);
+        assertThat(client.nack(first, true)).isTrue();
+        producer.send(topic, "new");
+        var second = client.pullOne(topic, wait);
+        assertThat(second.getPayload()).isEqualTo("retry");
+        assertThat(client.nack(second, true)).isTrue();
+        var next = client.pullOne(topic, wait);
+        assertThat(next.getPayload()).isEqualTo("new");
+        assertThat(client.ack(next)).isTrue();
+        assertThat(client.ack(client.pullOne(topic, wait))).isTrue();
+    }
+
+    private long pending() {
+        return redis.opsForStream().pending(key(), properties.getStream().getConsumerGroup()).getTotalPendingMessages();
+    }
+}

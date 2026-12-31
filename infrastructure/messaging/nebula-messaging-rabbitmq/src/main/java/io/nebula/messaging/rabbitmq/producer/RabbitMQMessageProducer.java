@@ -3,8 +3,8 @@ package io.nebula.messaging.rabbitmq.producer;
 import io.nebula.messaging.core.producer.MessageProducer;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.core.serializer.MessageSerializer;
-import io.nebula.messaging.core.exception.MessageSendException;
-import io.nebula.messaging.rabbitmq.delay.DelayMessage;
+import io.nebula.messaging.rabbitmq.config.RabbitMQProperties;
+import com.rabbitmq.client.Return;
 import io.nebula.messaging.rabbitmq.delay.DelayMessageProducer;
 import io.nebula.messaging.rabbitmq.delay.DelayMessageResult;
 import com.rabbitmq.client.Channel;
@@ -18,7 +18,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashMap;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -33,6 +35,8 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
     private final Connection connection;
     private final MessageSerializer messageSerializer;
     private final DelayMessageProducer delayMessageProducer;
+    private final RabbitMQProperties.Producer publisher;
+
     private Duration timeout = Duration.ofSeconds(30);
     private volatile boolean started = false;
     private final AtomicLong sentCount = new AtomicLong();
@@ -43,6 +47,12 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
 
     public RabbitMQMessageProducer(Connection connection, MessageSerializer messageSerializer, 
                                    DelayMessageProducer delayMessageProducer) {
+        this(connection, messageSerializer, delayMessageProducer, new RabbitMQProperties.Producer());
+    }
+
+    public RabbitMQMessageProducer(Connection connection, MessageSerializer messageSerializer,
+                                   DelayMessageProducer delayMessageProducer, RabbitMQProperties.Producer publisher) {
+        this.publisher = publisher;
         this.connection = connection;
         this.messageSerializer = messageSerializer;
         this.delayMessageProducer = delayMessageProducer;
@@ -50,12 +60,7 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
 
     @Override
     public SendResult send(Message<T> message) {
-        // tag 非空时路由键用 tag, 匹配 subscribeWithTag 的 queueBind(queue, topic, tag) 绑定;
-        // 此前 tag 被丢弃(路由键恒为 topic), tagged 队列永远收不到消息
-        if (message.getTag() != null && !message.getTag().isEmpty()) {
-            return doSend(message.getTopic(), null, message.getPayload(), message.getHeaders(), message.getTag());
-        }
-        return send(message.getTopic(), message.getQueue(), message.getPayload(), message.getHeaders());
+        return doSend(message.getTopic(), message.getQueue(), message.getPayload(), message.getHeaders(), message.getTag());
     }
 
     @Override
@@ -75,38 +80,29 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
 
     @Override
     public SendResult send(String topic, String queue, T payload, Map<String, String> headers) {
-        // topic 交换机下消费者以 queueBind(queue, topic, topic) 绑定(路由键=topic)，
-        // 故普通发送路由键统一用 topic；此前用 queue/"" 与消费端绑定不匹配，消息会被静默丢弃。
-        return doSend(topic, queue, payload, headers, topic);
+        return doSend(topic, queue, payload, headers, null);
     }
 
     /**
      * 统一发送实现
      *
-     * @param routingKey 路由键: 普通消息=topic(匹配 subscribe 绑定), 带 tag 消息=tag(匹配 subscribeWithTag 绑定)
+     * @param tag 指定队列时仅保留为元数据，未指定队列时用于主题路由
      */
-    private SendResult doSend(String topic, String queue, T payload, Map<String, String> headers, String routingKey) {
+    private SendResult doSend(String topic, String queue, T payload, Map<String, String> headers, String tag) {
         long startTime = System.currentTimeMillis();
         String messageId = generateMessageId();
-        
+        boolean direct = queue != null && !queue.isBlank();
+        String routingKey = direct ? queue : tag != null && !tag.isBlank() ? tag : topic;
         try (Channel channel = connection.createChannel()) {
-            // 确保交换机存在
-            declareExchangeIfNotExists(channel, topic);
-            
-            // 如果指定了队列，确保队列存在并绑定到交换机(队列的声明绑定属消费侧职责, 此处仅兜底)
-            if (queue != null) {
-                declareQueueIfNotExists(channel, queue);
-                bindQueueToExchange(channel, queue, topic);
-            }
-            
-            // 序列化消息
             byte[] messageBody = messageSerializer.serialize(payload);
-            
-            // 构建消息属性
-            AMQP.BasicProperties properties = buildMessageProperties(messageId, headers);
-            
-            channel.basicPublish(topic, routingKey, properties, messageBody);
-            
+            AMQP.BasicProperties properties = buildMessageProperties(messageId, headers, tag);
+            if (direct) {
+                publishToQueue(channel, queue, properties, messageBody);
+            } else {
+                declareExchangeIfNotExists(channel, topic);
+                channel.basicPublish(topic, routingKey, properties, messageBody);
+            }
+
             long elapsedTime = System.currentTimeMillis() - startTime;
             recordSend(true, elapsedTime);
             logger.debug("Message sent successfully: topic={}, queue={}, routingKey={}, messageId={}, elapsed={}ms", 
@@ -115,6 +111,9 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
             return new RabbitMQSendResult(true, messageId, topic, queue, startTime, elapsedTime, null, null);
             
         } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             long elapsedTime = System.currentTimeMillis() - startTime;
             recordSend(false, elapsedTime);
             logger.error("Failed to send message: topic={}, queue={}, messageId={}", topic, queue, messageId, e);
@@ -181,7 +180,7 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
     public SendResult sendOrderedMessage(String topic, T payload, String shardKey) {
         // RabbitMQ 的顺序消息可以通过单一消费者或分区队列实现
         // 这里提供基础实现
-        return send(topic, shardKey, payload);
+        return send(topic, payload);
     }
 
     @Override
@@ -192,8 +191,7 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
     @Override
     public SendResult sendTransactionMessage(String topic, T payload, TransactionCallback callback) {
         // RabbitMQ 的事务消息实现相对复杂，这里提供基础版本
-        logger.warn("Transaction message not fully implemented for RabbitMQ");
-        return send(topic, payload);
+        throw new UnsupportedOperationException("RabbitMQ 适配器暂不支持事务消息");
     }
 
     @Override
@@ -282,19 +280,51 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
         channel.queueDeclare(queueName, true, false, false, null);
     }
 
-    private void bindQueueToExchange(Channel channel, String queueName, String exchangeName) throws IOException {
-        // 路由键统一用交换机名(=topic)，与消费端 queueBind(queue, topic, topic) 及发送路由键保持一致
-        channel.queueBind(queueName, exchangeName, exchangeName);
+    private void publishToQueue(Channel channel, String queue, AMQP.BasicProperties properties, byte[] body)
+            throws IOException, InterruptedException, TimeoutException {
+        boolean confirms = publisher.isPublisherConfirms();
+        boolean mandatory = publisher.isPublisherReturns();
+        long timeoutMillis = publisher.getConfirmTimeout();
+        if (confirms && timeoutMillis <= 0) {
+            throw new IllegalArgumentException("发布确认超时必须大于 0 毫秒");
+        }
+        declareQueueIfNotExists(channel, queue);
+        if (confirms) {
+            channel.confirmSelect();
+        }
+        AtomicReference<Return> returned = new AtomicReference<>();
+        if (mandatory) {
+            channel.addReturnListener(returned::set);
+        }
+        // 默认交换机按物理队列名寻址，避免主题交换机上的历史绑定和通配订阅误收。
+        channel.basicPublish("", queue, mandatory, properties, body);
+        if (confirms) {
+            try {
+                if (!channel.waitForConfirms(timeoutMillis)) {
+                    throw new IOException("RabbitMQ 拒绝确认发布");
+                }
+            } catch (TimeoutException e) {
+                throw new TimeoutException("发布确认超时，发送结果未知");
+            }
+        }
+        Return rejection = returned.get();
+        if (rejection != null) {
+            throw new IOException("消息被退回: " + rejection.getReplyCode() + " " + rejection.getReplyText());
+        }
     }
 
-    private AMQP.BasicProperties buildMessageProperties(String messageId, Map<String, String> headers) {
+    private AMQP.BasicProperties buildMessageProperties(String messageId, Map<String, String> headers, String tag) {
         AMQP.BasicProperties.Builder builder = new AMQP.BasicProperties.Builder()
             .messageId(messageId)
             .timestamp(new java.util.Date())
             .deliveryMode(2); // 持久化消息
 
-        if (headers != null && !headers.isEmpty()) {
-            builder.headers(new ConcurrentHashMap<>(headers));
+        Map<String, Object> metadata = headers == null ? new HashMap<>() : new HashMap<>(headers);
+        if (tag != null && !tag.isBlank()) {
+            metadata.put("x-nebula-tag", tag);
+        }
+        if (!metadata.isEmpty()) {
+            builder.headers(metadata);
         }
 
         return builder.build();

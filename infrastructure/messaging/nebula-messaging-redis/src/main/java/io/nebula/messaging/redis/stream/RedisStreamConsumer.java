@@ -4,11 +4,15 @@ import io.nebula.messaging.core.consumer.MessageConsumer;
 import io.nebula.messaging.core.consumer.MessageHandler;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.redis.config.RedisMessagingProperties;
+import io.nebula.messaging.redis.support.RedisMessageAddress;
 import io.nebula.messaging.redis.support.RedisMessageSerializer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.connection.stream.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.stream.StreamListener;
+import io.nebula.messaging.redis.stream.StreamRecovery.Delivery;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.springframework.data.redis.stream.StreamMessageListenerContainer;
 import org.springframework.data.redis.stream.Subscription;
 
@@ -44,7 +48,10 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
     private final DefaultConsumerStats stats = new DefaultConsumerStats();
-    private ConsumerConfig config = new DefaultConsumerConfig();
+    private final StreamRecovery recovery;
+    private final AtomicBoolean preferNew = new AtomicBoolean();
+    private ScheduledExecutorService scheduler;
+    private volatile ConsumerConfig config = new DefaultConsumerConfig();
 
     private final String consumerGroup;
     private final String consumerName;
@@ -61,33 +68,35 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         this.executor = executor;
         this.consumerGroup = properties.getStream().getConsumerGroup();
         this.consumerName = properties.getStream().getConsumerNamePrefix() + UUID.randomUUID().toString().substring(0, 8);
+        this.recovery = new StreamRecovery(redisTemplate, consumerGroup, consumerName);
     }
 
     @Override
-    public void subscribe(String topic, MessageHandler<T> handler) {
-        String streamKey = buildStreamKey(topic);
-        log.info("订阅 Stream: {}, consumerGroup={}, consumerName={}", streamKey, consumerGroup, consumerName);
-
-        // 确保消费者组存在
-        ensureConsumerGroup(streamKey);
-
-        // 创建 Stream 监听器
-        StreamListener<String, ObjectRecord<String, String>> listener = createStreamListener(topic, handler);
-
-        // 订阅 Stream
-        Subscription subscription = listenerContainer.receive(
-                Consumer.from(consumerGroup, consumerName),
-                StreamOffset.create(streamKey, ReadOffset.lastConsumed()),
-                listener
-        );
-
-        subscriptions.put(topic, new StreamSubscriptionInfo(topic, streamKey, subscription, handler));
-        log.info("Stream 订阅成功: {}", streamKey);
+    public synchronized void subscribe(String topic, MessageHandler<T> handler) {
+        StreamKeys keys = new StreamKeys(buildStreamKey(topic));
+        recovery.initialize(keys);
+        unsubscribe(topic);
+        var info = new StreamSubscriptionInfo(topic, keys, handler);
+        subscriptions.put(topic, info);
+        try {
+            if (!paused.get()) {
+                info.listen();
+            }
+            if (scheduler == null) {
+                scheduler = Executors.newSingleThreadScheduledExecutor(
+                        Thread.ofPlatform().daemon().name("nebula-stream-" + consumerName).factory());
+                long interval = pollMillis();
+                scheduler.scheduleWithFixedDelay(this::pollSubscriptions, interval, interval, TimeUnit.MILLISECONDS);
+            }
+        } catch (RuntimeException e) {
+            unsubscribe(topic);
+            throw e;
+        }
     }
 
     @Override
     public void subscribe(String topic, String queue, MessageHandler<T> handler) {
-        String combinedTopic = topic + ":" + queue;
+        String combinedTopic = RedisMessageAddress.name(topic, queue);
         subscribe(combinedTopic, handler);
     }
 
@@ -111,57 +120,89 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     }
 
     @Override
-    public void unsubscribe(String topic) {
+    public synchronized void unsubscribe(String topic) {
         StreamSubscriptionInfo info = subscriptions.remove(topic);
-        if (info != null && info.subscription != null) {
-            info.subscription.cancel();
-            log.info("取消 Stream 订阅: {}", topic);
+        if (info != null) {
+            info.cancel();
+        }
+        if (subscriptions.isEmpty() && scheduler != null) {
+            scheduler.shutdown();
+            scheduler = null;
         }
     }
 
     @Override
     public void unsubscribe(String topic, String queue) {
-        String combinedTopic = topic + ":" + queue;
+        String combinedTopic = RedisMessageAddress.name(topic, queue);
         unsubscribe(combinedTopic);
     }
 
     @Override
     public List<Message<T>> pull(String topic, int maxCount, Duration timeout) {
-        String streamKey = buildStreamKey(topic);
+        if (maxCount <= 0 || paused.get()) {
+            return List.of();
+        }
+        long deadline = System.nanoTime() + Math.max(0, timeout.toNanos());
+        StreamKeys keys = new StreamKeys(buildStreamKey(topic));
         List<Message<T>> messages = new ArrayList<>();
-
         try {
-            // 确保消费者组存在
-            ensureConsumerGroup(streamKey);
-
-            // 拉取消息
-            List<ObjectRecord<String, String>> records = redisTemplate.opsForStream().read(
-                    String.class,
-                    Consumer.from(consumerGroup, consumerName),
-                    StreamReadOptions.empty()
-                            .count(maxCount)
-                            .block(timeout),
-                    StreamOffset.create(streamKey, ReadOffset.lastConsumed())
-            );
-
-            if (records != null) {
-                for (ObjectRecord<String, String> record : records) {
-                    try {
-                        Message<T> message = serializer.deserialize(record.getValue());
-                        // 保存 Record ID 用于后续确认
-                        message.getHeaders().put("_recordId", record.getId().getValue());
-                        message.getHeaders().put("_streamKey", streamKey);
-                        messages.add(message);
-                    } catch (Exception e) {
-                        log.error("消息反序列化失败: {}", e.getMessage(), e);
-                    }
+            recovery.initialize(keys);
+            // 上次返回了重投消息时，先尝试读取新消息，防止单条拉取被反复拒绝的消息占满。
+            if (preferNew.getAndSet(false)) {
+                readNew(keys.stream(), messages, maxCount, 0);
+                if (!messages.isEmpty()) {
+                    return messages;
                 }
             }
-        } catch (Exception e) {
-            log.error("拉取 Stream 消息失败: topic={}, error={}", topic, e.getMessage(), e);
+            String cursor = "";
+            do {
+                int limit = Math.min(maxCount, batchSize());
+                var page = recovery.recover(keys, cursor, limit, config);
+                long dueIn = page.delayed() ? promote(keys) : Long.MAX_VALUE;
+                cursor = page.cursor();
+                for (Delivery delivery : page.deliveries()) {
+                    decode(keys.stream(), delivery, messages);
+                }
+                if (!messages.isEmpty()) {
+                    preferNew.set(true);
+                }
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                long block = Math.min(Math.min(remaining, dueIn), Math.min(pollMillis(), page.nextCheckMillis()));
+                if (messages.size() < maxCount) {
+                    readNew(keys.stream(), messages, maxCount - messages.size(),
+                            messages.isEmpty() && cursor.isEmpty() ? block : 0);
+                }
+                if (!messages.isEmpty() || remaining <= 0) {
+                    break;
+                }
+            } while (!paused.get() && System.nanoTime() < deadline && !Thread.currentThread().isInterrupted());
+        } catch (RuntimeException e) {
+            log.error("拉取 Stream 消息失败: topic={}, group={}", topic, consumerGroup, e);
         }
-
         return messages;
+    }
+
+    private void readNew(String key, List<Message<T>> messages, int count, long blockMillis) {
+        var options = StreamReadOptions.empty().count(count);
+        // Redis BLOCK 0 表示无限等待，非阻塞读取必须省略 BLOCK。
+        if (blockMillis > 0) {
+            options = options.block(Duration.ofMillis(blockMillis));
+        }
+        var records = redisTemplate.opsForStream().read(String.class, Consumer.from(consumerGroup, consumerName),
+                options, StreamOffset.create(key, ReadOffset.lastConsumed()));
+        if (records != null) {
+            for (ObjectRecord<String, String> record : records) {
+                decode(key, new Delivery(record.getId().getValue(), record.getValue(), 1), messages);
+            }
+        }
+    }
+
+    private void decode(String stream, Delivery delivery, List<Message<T>> messages) {
+        try {
+            messages.add(recovery.decode(stream, delivery, serializer));
+        } catch (RuntimeException e) {
+            log.error("Stream 消息反序列化失败，保留待确认记录: stream={}, id={}", stream, delivery.recordId(), e);
+        }
     }
 
     @Override
@@ -177,31 +218,21 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
 
     @Override
     public boolean ack(Message<T> message) {
-        String recordId = message.getHeaders().get("_recordId");
-        String streamKey = message.getHeaders().get("_streamKey");
-
-        if (recordId == null || streamKey == null) {
-            log.warn("无法确认消息，缺少 recordId 或 streamKey");
-            return false;
-        }
-
-        try {
-            Long acknowledged = redisTemplate.opsForStream().acknowledge(streamKey, consumerGroup, recordId);
-            return acknowledged != null && acknowledged > 0;
-        } catch (Exception e) {
-            log.error("消息确认失败: recordId={}, error={}", recordId, e.getMessage(), e);
-            return false;
-        }
+        return settle(message, "ack");
     }
 
     @Override
     public boolean nack(Message<T> message, boolean requeue) {
-        // Stream 不需要显式 nack，未确认的消息会保留在 pending 列表中
-        // 可以通过 XCLAIM 命令重新分配
-        if (requeue) {
-            log.debug("Stream 消息将自动重新投递（未确认消息）");
+        return settle(message, requeue ? "release" : "reject");
+    }
+
+    private boolean settle(Message<T> message, String action) {
+        try {
+            return recovery.settle(message, action, config);
+        } catch (RuntimeException e) {
+            log.error("Stream 确认失败: group={}, action={}, id={}", consumerGroup, action, message.getId(), e);
+            return false;
         }
-        return true;
     }
 
     @Override
@@ -215,29 +246,26 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     }
 
     @Override
-    public void stop() {
-        if (running.compareAndSet(true, false)) {
-            // 取消所有订阅
-            subscriptions.values().forEach(info -> {
-                if (info.subscription != null) {
-                    info.subscription.cancel();
-                }
-            });
-            subscriptions.clear();
-            log.info("Redis Stream 消息消费者已停止");
+    public synchronized void stop() {
+        running.set(false);
+        for (String topic : List.copyOf(subscriptions.keySet())) {
+            unsubscribe(topic);
+        }
+        paused.set(false);
+    }
+
+    @Override
+    public synchronized void pause() {
+        if (paused.compareAndSet(false, true)) {
+            subscriptions.values().forEach(StreamSubscriptionInfo::cancel);
         }
     }
 
     @Override
-    public void pause() {
-        paused.set(true);
-        log.info("Redis Stream 消息消费者已暂停");
-    }
-
-    @Override
-    public void resume() {
-        paused.set(false);
-        log.info("Redis Stream 消息消费者已恢复");
+    public synchronized void resume() {
+        if (paused.compareAndSet(true, false)) {
+            subscriptions.values().forEach(StreamSubscriptionInfo::listen);
+        }
     }
 
     @Override
@@ -279,100 +307,123 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         return consumerGroup;
     }
 
-    /**
-     * 确保消费者组存在
-     */
-    private void ensureConsumerGroup(String streamKey) {
+    private long promote(StreamKeys keys) {
         try {
-            // 尝试创建消费者组
-            redisTemplate.opsForStream().createGroup(streamKey, ReadOffset.from("0"), consumerGroup);
-            log.debug("创建消费者组: streamKey={}, group={}", streamKey, consumerGroup);
-        } catch (Exception e) {
-            // 如果组已存在，忽略错误
-            if (!e.getMessage().contains("BUSYGROUP")) {
-                // Stream 不存在时，先创建 Stream
-                if (e.getMessage().contains("no such key")) {
-                    try {
-                        // 创建空 Stream
-                        redisTemplate.opsForStream().add(streamKey, Map.of("_init", "1"));
-                        redisTemplate.opsForStream().createGroup(streamKey, ReadOffset.from("0"), consumerGroup);
-                        log.debug("创建 Stream 和消费者组: streamKey={}, group={}", streamKey, consumerGroup);
-                    } catch (Exception ex) {
-                        if (!ex.getMessage().contains("BUSYGROUP")) {
-                            log.warn("创建消费者组失败: {}", ex.getMessage());
-                        }
-                    }
-                } else {
-                    log.warn("创建消费者组失败: {}", e.getMessage());
-                }
-            }
+            return StreamDelay.promote(redisTemplate, keys, batchSize(), properties.getStream().getMaxLen());
+        } catch (RuntimeException e) {
+            log.error("延迟消息投递失败，保留待投递数据: stream={}", keys.stream(), e);
+            return pollMillis();
         }
     }
 
-    /**
-     * 创建 Stream 监听器
-     */
-    private StreamListener<String, ObjectRecord<String, String>> createStreamListener(String topic, MessageHandler<T> handler) {
-        return record -> {
-            if (paused.get()) {
-                log.debug("消费者已暂停，忽略消息");
+    private long pollMillis() {
+        return Math.max(1, properties.getStream().getPollTimeout());
+    }
+
+    private int batchSize() {
+        return Math.max(1, properties.getStream().getBatchSize());
+    }
+
+    private String buildStreamKey(String topic) {
+        return RedisMessageAddress.stream(properties.getChannelPrefix(), topic);
+    }
+
+    private void pollSubscriptions() {
+        if (!paused.get() && listenerContainer.isRunning()) {
+            subscriptions.values().forEach(StreamSubscriptionInfo::poll);
+        }
+    }
+
+    private final class StreamSubscriptionInfo {
+        private final String topic;
+        private final StreamKeys keys;
+        private final MessageHandler<T> handler;
+        private final AtomicBoolean polling = new AtomicBoolean();
+        private volatile Subscription subscription;
+        private String cursor = "";
+
+        StreamSubscriptionInfo(String topic, StreamKeys keys, MessageHandler<T> handler) {
+            this.topic = topic;
+            this.keys = keys;
+            this.handler = handler;
+        }
+
+        void listen() {
+            subscription = listenerContainer.receive(Consumer.from(consumerGroup, consumerName),
+                    StreamOffset.create(keys.stream(), ReadOffset.lastConsumed()), record -> {
+                        if (!paused.get() && subscriptions.get(topic) == this) {
+                            dispatch(new Delivery(record.getId().getValue(), record.getValue(), 1));
+                        }
+                    });
+        }
+
+        void cancel() {
+            Subscription current = subscription;
+            subscription = null;
+            if (current != null) {
+                listenerContainer.remove(current);
+            }
+        }
+
+        private boolean active() {
+            Subscription current = subscription;
+            return !paused.get() && subscriptions.get(topic) == this && current != null && current.isActive();
+        }
+
+        void poll() {
+            if (!active() || !polling.compareAndSet(false, true)) {
                 return;
             }
-
-            stats.incrementProcessing();
-            long startTime = System.currentTimeMillis();
-
             try {
-                String json = record.getValue();
-                Message<T> message = serializer.deserialize(json);
-                message.getHeaders().put("_recordId", record.getId().getValue());
-                message.getHeaders().put("_streamKey", record.getStream());
+                executor.execute(() -> {
+                    try {
+                        if (active()) {
+                            var page = recovery.recover(keys, cursor, batchSize(), config);
+                            if (page.delayed() && active()) {
+                                promote(keys);
+                            }
+                            cursor = page.cursor();
+                            for (Delivery delivery : page.deliveries()) {
+                                if (!active()) {
+                                    break;
+                                }
+                                dispatch(delivery);
+                            }
+                        }
+                    } catch (RuntimeException e) {
+                        log.error("Stream 恢复失败: stream={}, group={}", keys.stream(), consumerGroup, e);
+                    } finally {
+                        polling.set(false);
+                    }
+                });
+            } catch (RuntimeException e) {
+                polling.set(false);
+                log.error("无法调度 Stream 恢复: stream={}", keys.stream(), e);
+            }
+        }
 
-                log.debug("收到 Stream 消息: topic={}, messageId={}", topic, message.getId());
+        private void dispatch(Delivery delivery) {
+            stats.incrementProcessing();
+            long start = System.currentTimeMillis();
+            try {
+                Message<T> message = recovery.decode(keys.stream(), delivery, serializer);
                 handler.handle(message);
-
-                // 自动确认
-                if (config.isAutoAck()) {
-                    redisTemplate.opsForStream().acknowledge(
-                            record.getStream(), consumerGroup, record.getId()
-                    );
+                String disposition = message.getHeaders().get("_disposition");
+                if (disposition != null && !"ack".equals(disposition)) {
+                    stats.recordFailure();
+                    return;
                 }
-
-                long elapsed = System.currentTimeMillis() - startTime;
-                stats.recordSuccess(elapsed);
+                if (config.isAutoAck() && disposition == null && !ack(message)) {
+                    stats.recordFailure();
+                    return;
+                }
+                stats.recordSuccess(System.currentTimeMillis() - start);
             } catch (Exception e) {
                 stats.recordFailure();
-                log.error("Stream 消息处理失败: topic={}, error={}", topic, e.getMessage(), e);
+                log.error("Stream 消息处理失败: stream={}, id={}", keys.stream(), delivery.recordId(), e);
             } finally {
                 stats.decrementProcessing();
             }
-        };
-    }
-
-    /**
-     * 构建 Stream 键名
-     */
-    private String buildStreamKey(String topic) {
-        String prefix = properties.getChannelPrefix();
-        if (prefix != null && !prefix.isEmpty()) {
-            return prefix + "stream:" + topic;
-        }
-        return "stream:" + topic;
-    }
-
-    // ========== 内部类 ==========
-
-    private static class StreamSubscriptionInfo {
-        final String topicName;
-        final String streamKey;
-        final Subscription subscription;
-        final MessageHandler<?> handler;
-
-        StreamSubscriptionInfo(String topicName, String streamKey, Subscription subscription, MessageHandler<?> handler) {
-            this.topicName = topicName;
-            this.streamKey = streamKey;
-            this.subscription = subscription;
-            this.handler = handler;
         }
     }
 
@@ -439,4 +490,3 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         }
     }
 }
-

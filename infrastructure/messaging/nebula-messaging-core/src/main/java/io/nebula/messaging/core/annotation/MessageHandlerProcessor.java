@@ -1,6 +1,7 @@
 package io.nebula.messaging.core.annotation;
 
 import io.nebula.messaging.core.consumer.MessageConsumer;
+import io.nebula.messaging.core.consumer.SubscriptionAwareConsumer;
 import io.nebula.messaging.core.manager.MessageManager;
 import io.nebula.messaging.core.message.Message;
 import lombok.extern.slf4j.Slf4j;
@@ -98,20 +99,22 @@ public class MessageHandlerProcessor implements BeanPostProcessor {
         // 创建消息处理器
         io.nebula.messaging.core.consumer.MessageHandler<Object> handler = createHandler(bean, method);
         
-        // 配置消费者
-        configureConsumer(annotation);
-        
-        // 注册处理器
         @SuppressWarnings("unchecked")
         MessageConsumer<Object> consumer = (MessageConsumer<Object>) messageManager.getConsumer();
-        if (StringUtils.hasText(tag)) {
-            consumer.subscribeWithTag(topic, tag, handler);
-        } else if (StringUtils.hasText(queue)) {
-            consumer.subscribe(topic, queue, handler);
+        if (consumer instanceof SubscriptionAwareConsumer<Object> scoped) {
+            scoped.subscribe(new SubscriptionAwareConsumer.Subscription(
+                    topic, annotation.queue(), tag, annotation.autoAck()), handler);
         } else {
-            consumer.subscribe(topic, handler);
+            configureConsumer(annotation);
+            if (StringUtils.hasText(tag)) {
+                consumer.subscribeWithTag(topic, tag, handler);
+            } else if (StringUtils.hasText(queue)) {
+                consumer.subscribe(topic, queue, handler);
+            } else {
+                consumer.subscribe(topic, handler);
+            }
         }
-        
+
         log.info("消息处理器注册成功: topic={}, queue={}, method={}", 
                 topic, queue, method.getName());
     }
@@ -252,4 +255,3 @@ public class MessageHandlerProcessor implements BeanPostProcessor {
         }
     }
 }
-

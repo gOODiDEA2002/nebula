@@ -3,6 +3,7 @@ package io.nebula.messaging.redis.stream;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.core.producer.MessageProducer;
 import io.nebula.messaging.redis.config.RedisMessagingProperties;
+import io.nebula.messaging.redis.support.RedisMessageAddress;
 import io.nebula.messaging.redis.support.RedisMessageSerializer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -43,7 +44,7 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
     public SendResult send(Message<T> message) {
         long startTime = System.currentTimeMillis();
         try {
-            String streamKey = buildStreamKey(message.getTopic());
+            String streamKey = buildStreamKey(RedisMessageAddress.name(message.getTopic(), message.getQueue()));
             String messageId = generateMessageId();
             message.setId(messageId);
             message.setSendTime(LocalDateTime.now());
@@ -141,31 +142,33 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
 
     @Override
     public SendResult sendDelayMessage(String topic, T payload, Duration delay) {
-        // Redis Stream 不原生支持延迟消息，但可以通过在消息中添加延迟时间来模拟
-        // 消费者需要检查延迟时间
-        log.warn("Redis Stream 不原生支持延迟消息，将在消息中添加延迟时间信息");
-        
-        Message<T> message = Message.<T>builder()
-                .topic(topic)
-                .payload(payload)
-                .createTime(LocalDateTime.now())
-                .build();
-        message.getHeaders().put("delay_until", LocalDateTime.now().plus(delay).toString());
-        
-        return send(message);
+        return sendDelayMessage(topic, null, payload, delay);
     }
 
     @Override
     public SendResult sendDelayMessage(String topic, String queue, T payload, Duration delay) {
-        Message<T> message = Message.<T>builder()
-                .topic(topic)
-                .queue(queue)
-                .payload(payload)
-                .createTime(LocalDateTime.now())
-                .build();
-        message.getHeaders().put("delay_until", LocalDateTime.now().plus(delay).toString());
-        
-        return send(message);
+        if (delay == null || delay.isNegative()) {
+            throw new IllegalArgumentException("消息延迟必须为非负时长");
+        }
+        if (delay.isZero()) {
+            return send(topic, queue, payload);
+        }
+        long start = System.currentTimeMillis();
+        String id = generateMessageId();
+        try {
+            var now = LocalDateTime.now();
+            var message = Message.<T>builder().id(id).topic(topic).queue(queue).payload(payload)
+                    .createTime(now).sendTime(now).build();
+            StreamKeys keys = new StreamKeys(buildStreamKey(RedisMessageAddress.name(topic, queue)));
+            StreamDelay.enqueue(redisTemplate, keys, delay, id, serializer.serialize(message));
+            long elapsed = System.currentTimeMillis() - start;
+            stats.recordSuccess(elapsed);
+            return new DefaultSendResult(true, id, topic, queue, elapsed, null, null);
+        } catch (RuntimeException e) {
+            stats.recordFailure();
+            log.error("Stream 延迟消息入队失败: topic={}, queue={}, id={}", topic, queue, id, e);
+            return new DefaultSendResult(false, id, topic, queue, System.currentTimeMillis() - start, e.getMessage(), e);
+        }
     }
 
     @Override
@@ -281,11 +284,7 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
      * 构建 Stream 键名
      */
     private String buildStreamKey(String topic) {
-        String prefix = properties.getChannelPrefix();
-        if (prefix != null && !prefix.isEmpty()) {
-            return prefix + "stream:" + topic;
-        }
-        return "stream:" + topic;
+        return RedisMessageAddress.stream(properties.getChannelPrefix(), topic);
     }
 
     /**
@@ -413,4 +412,3 @@ public class RedisStreamProducer<T> implements MessageProducer<T> {
         }
     }
 }
-

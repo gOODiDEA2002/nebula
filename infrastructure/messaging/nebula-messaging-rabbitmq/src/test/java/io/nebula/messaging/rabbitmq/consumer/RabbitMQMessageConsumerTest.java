@@ -110,6 +110,37 @@ class RabbitMQMessageConsumerTest {
         verify(channel).basicNack(2L, false, false);
     }
     
+    @Test
+    void registrationCapturesAckModeForBothPaths() throws Exception {
+        var manual = org.mockito.ArgumentCaptor.forClass(DeliverCallback.class);
+        var automatic = org.mockito.ArgumentCaptor.forClass(DeliverCallback.class);
+        consumer.getConfig().setAutoAck(false);
+        consumer.subscribe("t", "q", messageHandler);
+        consumer.getConfig().setAutoAck(true);
+        consumer.subscribeWithTag("t", "vip", messageHandler);
+        verify(channel).basicConsume(eq("q"), eq(false), manual.capture(), any(CancelCallback.class));
+        verify(channel).basicConsume(eq("t_vip"), eq(true), automatic.capture(), any(CancelCallback.class));
+        manual.getValue().handle("ctag", delivery(1L, false));
+        verify(channel).basicAck(1L, false);
+        consumer.getConfig().setAutoAck(false);
+        automatic.getValue().handle("ctag", delivery(2L, false));
+        doThrow(new IllegalStateException("业务失败")).when(messageHandler).handle(any());
+        automatic.getValue().handle("ctag", delivery(3L, false));
+        verify(channel, never()).basicAck(2L, false);
+        verify(channel, never()).basicNack(anyLong(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void ackFailureNeverTriggersAnotherNack() throws Exception {
+        var callback = org.mockito.ArgumentCaptor.forClass(DeliverCallback.class);
+        consumer.subscribeWithTag("t", "vip", messageHandler);
+        verify(channel).basicConsume(eq("t_vip"), eq(false), callback.capture(), any(CancelCallback.class));
+        doThrow(new IOException("ACK 通信异常")).when(channel).basicAck(4L, false);
+        callback.getValue().handle("ctag", delivery(4L, false));
+        verify(channel, never()).basicNack(anyLong(), anyBoolean(), anyBoolean());
+        assertThat(consumer.getStats().getFailedCount()).isOne();
+    }
+
     private Delivery delivery(long deliveryTag, boolean redeliver) {
         Envelope envelope = new Envelope(deliveryTag, redeliver, "test.topic", "vip");
         AMQP.BasicProperties properties = new AMQP.BasicProperties.Builder().messageId("m-" + deliveryTag).build();
@@ -169,4 +200,3 @@ class RabbitMQMessageConsumerTest {
         assertThat(consumer.isPaused()).isFalse();
     }
 }
-

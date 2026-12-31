@@ -4,6 +4,7 @@ import io.nebula.messaging.core.consumer.MessageConsumer;
 import io.nebula.messaging.core.consumer.MessageHandler;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.redis.config.RedisMessagingProperties;
+import io.nebula.messaging.redis.support.RedisMessageAddress;
 import io.nebula.messaging.redis.support.RedisMessageSerializer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.connection.MessageListener;
@@ -65,7 +66,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     @Override
     public void subscribe(String topic, String queue, MessageHandler<T> handler) {
         // Redis Pub/Sub 不支持队列概念，使用 topic:queue 作为频道名
-        String combinedTopic = topic + ":" + queue;
+        String combinedTopic = RedisMessageAddress.name(topic, queue);
         subscribe(combinedTopic, handler);
     }
 
@@ -106,7 +107,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
 
     @Override
     public void unsubscribe(String topic, String queue) {
-        String combinedTopic = topic + ":" + queue;
+        String combinedTopic = RedisMessageAddress.name(topic, queue);
         unsubscribe(combinedTopic);
     }
 
@@ -238,11 +239,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
      * 构建 Redis 频道名称
      */
     private String buildChannel(String topic) {
-        String prefix = properties.getChannelPrefix();
-        if (prefix != null && !prefix.isEmpty()) {
-            return prefix + topic;
-        }
-        return topic;
+        return RedisMessageAddress.channel(properties.getChannelPrefix(), topic);
     }
 
     // ========== 内部类 ==========
@@ -412,4 +409,3 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
         }
     }
 }
-

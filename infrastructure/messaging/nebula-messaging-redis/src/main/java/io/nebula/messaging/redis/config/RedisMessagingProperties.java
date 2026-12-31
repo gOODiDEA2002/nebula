@@ -82,9 +82,8 @@ public class RedisMessagingProperties {
         private long pollTimeout = 1000;
 
         /**
-         * 消息保留时间（毫秒），0表示不限制
+         * 业务流最大记录条数，0 表示不限制。裁剪可能移除尚未确认的正文
          */
         private long maxLen = 0;
     }
 }
-

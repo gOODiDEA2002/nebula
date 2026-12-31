@@ -1,6 +1,6 @@
 package io.nebula.messaging.rabbitmq.consumer;
 
-import io.nebula.messaging.core.consumer.MessageConsumer;
+import io.nebula.messaging.core.consumer.SubscriptionAwareConsumer;
 import io.nebula.messaging.core.consumer.MessageHandler;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.core.serializer.MessageSerializer;
@@ -11,13 +11,12 @@ import com.rabbitmq.client.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeoutException;
+import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
@@ -25,7 +24,7 @@ import java.util.ArrayList;
 /**
  * RabbitMQ消息消费者实现
  */
-public class RabbitMQMessageConsumer implements MessageConsumer<Object> {
+public class RabbitMQMessageConsumer implements SubscriptionAwareConsumer<Object> {
     
     private static final Logger log = LoggerFactory.getLogger(RabbitMQMessageConsumer.class);
     
@@ -33,7 +32,6 @@ public class RabbitMQMessageConsumer implements MessageConsumer<Object> {
     private final MessageSerializer messageSerializer;
     private final MessageRouter messageRouter;
     private final Map<String, Channel> subscriptions = new ConcurrentHashMap<>();
-    private final Map<String, MessageHandler<Object>> handlers = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
     
@@ -61,170 +59,113 @@ public class RabbitMQMessageConsumer implements MessageConsumer<Object> {
     
     @Override
     public void subscribe(String topic, String queue, MessageHandler<Object> handler) {
-        try {
-            if (subscriptions.containsKey(topic + ":" + queue)) {
-                log.warn("主题 {} 队列 {} 已订阅，将替换原有处理器", topic, queue);
-                unsubscribe(topic, queue);
-            }
-            
-            handlers.put(topic + ":" + queue, handler);
-            
-            Channel channel = connection.createChannel();
-            
-            // 声明交换机和队列
-            channel.exchangeDeclare(topic, "topic", true, false, null);
-            channel.queueDeclare(queue, true, false, false, null);
-            channel.queueBind(queue, topic, topic);
-            
-            // 设置消息消费者
-            DeliverCallback deliverCallback = (consumerTag, delivery) -> {
-                if (paused.get()) {
-                    return; // 如果暂停，不处理消息
-                }
-                
-                try {
-                    consumedCount.incrementAndGet();
-                    
-                    // 反序列化消息 - 使用处理器指定的类型
-                    Class<Object> messageType = handler.getMessageType();
-                    Object payload = messageSerializer.deserialize(delivery.getBody(), messageType);
-                    
-                    // 创建消息对象
-                    Message<Object> message = Message.<Object>builder()
-                        .id(delivery.getProperties().getMessageId())
-                        .topic(topic)
-                        .payload(payload)
-                        .createTime(java.time.LocalDateTime.now())
-                        .build();
-                    
-                    // 处理消息
-                    handler.handle(message);
-                    
-                    // 确认消息（如果不是自动确认）
-                    if (!config.isAutoAck()) {
-                        channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
-                    }
-                    successCount.incrementAndGet();
-                    
-                    log.debug("消息处理成功: topic={}, queue={}, messageId={}", topic, queue, message.getId());
-                    
-                } catch (Exception e) {
-                    failedCount.incrementAndGet();
-                    log.error("消息处理失败: topic={}, queue={}", topic, queue, e);
-                    
-                    try {
-                        // 已重投过的消息不再无限 requeue，改为不重入队(有 DLX 则转死信，否则丢弃)，
-                        // 避免毒消息 requeue -> 再失败 -> requeue 的死循环耗尽消费者。
-                        boolean requeue = !delivery.getEnvelope().isRedeliver();
-                        channel.basicNack(delivery.getEnvelope().getDeliveryTag(), false, requeue);
-                        if (!requeue) {
-                            log.warn("消息重投后仍失败，不再重入队(转 DLX 或丢弃): topic={}, queue={}", topic, queue);
-                        }
-                    } catch (IOException ioException) {
-                        log.error("消息拒绝失败", ioException);
-                    }
-                }
-            };
-            
-            CancelCallback cancelCallback = consumerTag -> {
-                log.warn("消费者被取消: topic={}, queue={}, consumerTag={}", topic, queue, consumerTag);
-            };
-            
-            // 开始消费
-            channel.basicConsume(queue, config.isAutoAck(), deliverCallback, cancelCallback);
-            subscriptions.put(topic + ":" + queue, channel);
-            
-            log.info("订阅主题队列成功: topic={}, queue={}", topic, queue);
-            
-        } catch (Exception e) {
-            log.error("订阅主题队列失败: topic={}, queue={}", topic, queue, e);
-            throw new MessageConnectionException("Failed to subscribe to topic: " + topic + ", queue: " + queue, e);
-        }
+        subscribe(new Subscription(topic, queue, null, config.isAutoAck()), handler);
     }
-    
+
     @Override
     public void subscribeWithTag(String topic, String tag, MessageHandler<Object> handler) {
-        // RabbitMQ使用routing key实现标签过滤
+        subscribe(new Subscription(topic, null, tag, config.isAutoAck()), handler);
+    }
+
+    @Override
+    public synchronized void subscribe(Subscription subscription, MessageHandler<Object> handler) {
+        String topic = subscription.topic();
+        String tag = subscription.tag();
+        boolean tagged = tag != null && !tag.isBlank();
+        String queue = subscription.queue();
+        if (queue == null || queue.isBlank()) {
+            queue = tagged ? topic + "_" + tag : topic;
+        }
+        String key = topic + ":" + queue;
+        if (subscriptions.containsKey(key)) {
+            unsubscribe(topic, queue);
+        }
         try {
-            String queue = topic + "_" + tag;
-            handlers.put(topic + ":" + queue, handler);
-            
             Channel channel = connection.createChannel();
-            
-            // 声明交换机和队列
-            channel.exchangeDeclare(topic, "topic", true, false, null);
-            channel.queueDeclare(queue, true, false, false, null);
-            channel.queueBind(queue, topic, tag); // 使用tag作为routing key
-            
-            // 设置消息消费者（与subscribe方法类似）
-            DeliverCallback deliverCallback = (consumerTag, delivery) -> {
-                if (paused.get()) return;
-                
+            try {
+                channel.exchangeDeclare(topic, "topic", true, false, null);
+                channel.queueDeclare(queue, true, false, false, null);
+                channel.queueBind(queue, topic, tagged ? tag : topic);
+                String target = queue;
+                DeliverCallback callback = (consumerTag, delivery) ->
+                        handleDelivery(channel, subscription, target, handler, delivery);
+                channel.basicConsume(queue, subscription.autoAck(), callback,
+                        consumerTag -> log.warn("消费者被取消: key={}, consumerTag={}", key, consumerTag));
+                subscriptions.put(key, channel);
+            } catch (Exception e) {
                 try {
-                    consumedCount.incrementAndGet();
-                    
-                    // 反序列化消息 - 使用处理器指定的类型
-                    Class<Object> messageType = handler.getMessageType();
-                    Object payload = messageSerializer.deserialize(delivery.getBody(), messageType);
-                    
-                    Message<Object> message = Message.<Object>builder()
-                        .id(delivery.getProperties().getMessageId())
-                        .topic(topic)
-                        .payload(payload)
-                        .createTime(java.time.LocalDateTime.now())
-                        .build();
-                    
-                    handler.handle(message);
-                    
-                    if (!config.isAutoAck()) {
-                        channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
-                    }
-                    successCount.incrementAndGet();
-                    
-                } catch (Exception e) {
-                    failedCount.incrementAndGet();
-                    log.error("消息处理失败: topic={}, tag={}", topic, tag, e);
-                    
-                    try {
-                        // 与 subscribe 路径一致: 重投过的毒消息不再无限 requeue
-                        boolean requeue = !delivery.getEnvelope().isRedeliver();
-                        channel.basicNack(delivery.getEnvelope().getDeliveryTag(), false, requeue);
-                        if (!requeue) {
-                            log.warn("消息重投后仍失败，不再重入队(转 DLX 或丢弃): topic={}, tag={}", topic, tag);
-                        }
-                    } catch (IOException ioException) {
-                        log.error("消息拒绝失败", ioException);
-                    }
+                    channel.abort();
+                } catch (Exception closeError) {
+                    e.addSuppressed(closeError);
                 }
-            };
-            
-            channel.basicConsume(queue, config.isAutoAck(), deliverCallback, consumerTag -> {
-                log.warn("消费者被取消: topic={}, tag={}", topic, tag);
-            });
-            subscriptions.put(topic + ":" + queue, channel);
-            
-            log.info("订阅主题标签成功: topic={}, tag={}", topic, tag);
-            
+                throw e;
+            }
         } catch (Exception e) {
-            log.error("订阅主题标签失败: topic={}, tag={}", topic, tag, e);
-            throw new MessageConnectionException("Failed to subscribe to topic: " + topic + " with tag: " + tag, e);
+            throw new MessageConnectionException("订阅主题队列失败: " + key, e);
         }
     }
-    
+
+    private void handleDelivery(Channel channel, Subscription subscription, String queue,
+                                MessageHandler<Object> handler, Delivery delivery) {
+        if (paused.get()) {
+            return;
+        }
+        consumedCount.incrementAndGet();
+        Envelope envelope = delivery.getEnvelope();
+        try {
+            Object payload = messageSerializer.deserialize(delivery.getBody(), handler.getMessageType());
+            String tag = envelope.getExchange().isEmpty() ? null : subscription.tag();
+            handler.handle(message(subscription.topic(), queue, tag, delivery.getProperties(), payload));
+        } catch (Exception e) {
+            failedCount.incrementAndGet();
+            log.error("消息处理失败: queue={}", queue, e);
+            if (!subscription.autoAck()) {
+                try {
+                    channel.basicNack(envelope.getDeliveryTag(), false, !envelope.isRedeliver());
+                } catch (Exception failure) {
+                    log.error("消息拒绝失败: queue={}", queue, failure);
+                }
+            }
+            return;
+        }
+        if (!subscription.autoAck()) {
+            try {
+                channel.basicAck(envelope.getDeliveryTag(), false);
+            } catch (Exception e) {
+                // ACK 可能已经到达代理，不能再用同一投递编号发送 NACK。
+                failedCount.incrementAndGet();
+                log.error("消息确认结果未知: queue={}", queue, e);
+                return;
+            }
+        }
+        successCount.incrementAndGet();
+    }
+
+    private Message<Object> message(String topic, String queue, String tag, AMQP.BasicProperties properties, Object payload) {
+        Map<String, String> headers = new HashMap<>();
+        if (properties.getHeaders() != null) {
+            properties.getHeaders().forEach((name, value) -> headers.put(name, String.valueOf(value)));
+        }
+        String metadataTag = headers.remove("x-nebula-tag");
+        return Message.<Object>builder()
+                .id(properties.getMessageId()).topic(topic).queue(queue)
+                .tag(metadataTag != null ? metadataTag : tag).headers(headers)
+                .payload(payload).createTime(java.time.LocalDateTime.now()).build();
+    }
+
     @Override
     public void unsubscribe(String topic) {
         unsubscribe(topic, topic); // 默认队列名等于主题名
     }
     
     @Override
-    public void unsubscribe(String topic, String queue) {
+    public synchronized void unsubscribe(String topic, String queue) {
         try {
             String key = topic + ":" + queue;
             Channel channel = subscriptions.remove(key);
             if (channel != null && channel.isOpen()) {
                 channel.close();
             }
-            handlers.remove(key);
             log.info("取消订阅主题队列: topic={}, queue={}", topic, queue);
         } catch (Exception e) {
             log.error("取消订阅失败: topic={}, queue={}", topic, queue, e);
@@ -253,13 +194,7 @@ public class RabbitMQMessageConsumer implements MessageConsumer<Object> {
                 // 使用 Object.class 反序列化（pull 方法无法获取具体类型）
                 Object payload = messageSerializer.deserialize(response.getBody(), Object.class);
                 
-                Message<Object> message = Message.<Object>builder()
-                    .id(response.getProps().getMessageId())
-                    .topic(topic)
-                    .payload(payload)
-                    .createTime(java.time.LocalDateTime.now())
-                    .build();
-                
+                Message<Object> message = message(topic, topic, null, response.getProps(), payload);
                 messages.add(message);
             }
             
@@ -303,7 +238,7 @@ public class RabbitMQMessageConsumer implements MessageConsumer<Object> {
     }
     
     @Override
-    public void stop() {
+    public synchronized void stop() {
         running.set(false);
         // 关闭所有订阅
         subscriptions.forEach((key, channel) -> {
@@ -316,7 +251,6 @@ public class RabbitMQMessageConsumer implements MessageConsumer<Object> {
             }
         });
         subscriptions.clear();
-        handlers.clear();
         log.info("RabbitMQ Message Consumer stopped");
     }
     

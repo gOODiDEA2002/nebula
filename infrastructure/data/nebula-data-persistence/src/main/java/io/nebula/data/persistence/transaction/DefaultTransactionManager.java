@@ -1,12 +1,14 @@
 package io.nebula.data.persistence.transaction;
 
-import io.nebula.data.persistence.transaction.TransactionManager;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.datasource.JdbcTransactionObjectSupport;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.ResourceTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -16,51 +18,60 @@ import java.util.concurrent.Executor;
 /**
  * 默认事务管理器实现
  */
-@Slf4j
 @RequiredArgsConstructor
 public class DefaultTransactionManager implements TransactionManager {
     
     private final PlatformTransactionManager platformTransactionManager;
     private final Executor taskExecutor;
     
+    private final ThreadLocal<Scope> current = new ThreadLocal<>();
+
+    private record Scope(TransactionStatus status, TransactionStatus enclosingAspect, Scope parent, boolean manual) {
+    }
+
+    // 只取本管理器的声明式边界，避免误用同一线程上其他数据源的事务。
+    private abstract static class DeclarativeBoundary extends TransactionAspectSupport {
+        static TransactionStatus status(PlatformTransactionManager manager) {
+            var info = currentTransactionInfo();
+            return info != null && info.hasTransaction() && info.getTransactionManager() == manager
+                    ? info.getTransactionStatus() : null;
+        }
+    }
+
+    private Scope enter(TransactionStatus status, boolean manual) {
+        Scope scope = new Scope(status, DeclarativeBoundary.status(platformTransactionManager), current.get(), manual);
+        current.set(scope);
+        return scope;
+    }
+
+    private void restore(Scope scope) {
+        if (scope.parent() == null) {
+            current.remove();
+        } else {
+            current.set(scope.parent());
+        }
+    }
+
     @Override
     public <T> T executeInTransaction(TransactionCallback<T> callback) {
-        TransactionTemplate transactionTemplate = new TransactionTemplate(platformTransactionManager);
-        return transactionTemplate.execute(status -> {
-            try {
-                return callback.doInTransaction(status);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        });
+        return executeInTransaction(callback, new DefaultTransactionDefinition());
     }
-    
+
     @Override
     public void executeInTransaction(TransactionCallbackWithoutResult callback) {
-        TransactionTemplate transactionTemplate = new TransactionTemplate(platformTransactionManager);
-        transactionTemplate.execute(status -> {
-            try {
-                callback.doInTransaction(status);
-                return null;
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
+        executeInTransaction(status -> {
+            callback.doInTransaction(status);
+            return null;
         });
     }
-    
+
     @Override
     public <T> T executeInReadOnlyTransaction(TransactionCallback<T> callback) {
-        TransactionTemplate transactionTemplate = new TransactionTemplate(platformTransactionManager);
-        transactionTemplate.setReadOnly(true);
-        return transactionTemplate.execute(status -> {
-            try {
-                return callback.doInTransaction(status);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        });
+        var definition = new DefaultTransactionDefinition();
+        definition.setReadOnly(true);
+        return executeInTransaction(callback, definition);
     }
-    
+
     @Override
     public <T> T executeInTransaction(TransactionCallback<T> callback, int propagationBehavior) {
         DefaultTransactionDefinition definition = new DefaultTransactionDefinition();
@@ -86,10 +97,13 @@ public class DefaultTransactionManager implements TransactionManager {
     public <T> T executeInTransaction(TransactionCallback<T> callback, TransactionDefinition transactionDef) {
         TransactionTemplate transactionTemplate = new TransactionTemplate(platformTransactionManager, transactionDef);
         return transactionTemplate.execute(status -> {
+            Scope scope = enter(status, false);
             try {
                 return callback.doInTransaction(status);
             } catch (Exception e) {
                 throw new RuntimeException(e);
+            } finally {
+                restore(scope);
             }
         });
     }
@@ -101,69 +115,88 @@ public class DefaultTransactionManager implements TransactionManager {
     
     @Override
     public TransactionStatus beginTransaction() {
-        DefaultTransactionDefinition definition = new DefaultTransactionDefinition();
-        return platformTransactionManager.getTransaction(definition);
+        return beginTransaction(new DefaultTransactionDefinition());
     }
-    
+
     @Override
     public TransactionStatus beginTransaction(TransactionDefinition definition) {
-        return platformTransactionManager.getTransaction(definition);
+        TransactionStatus status = platformTransactionManager.getTransaction(definition);
+        enter(status, true);
+        return status;
     }
-    
+
     @Override
     public void commit(TransactionStatus status) {
-        try {
-            platformTransactionManager.commit(status);
-            log.debug("事务提交成功");
-        } catch (Exception e) {
-            log.error("事务提交失败", e);
-            throw e;
-        }
+        complete(status, true);
     }
-    
+
     @Override
     public void rollback(TransactionStatus status) {
+        complete(status, false);
+    }
+
+    private void complete(TransactionStatus status, boolean commit) {
+        Scope scope = current.get();
+        if (scope == null || !scope.manual() || scope.status() != status || status.isCompleted()
+                || (status.hasTransaction() ? getCurrentTransactionStatus() != status : isInTransaction())) {
+            throw new IllegalStateException("只能按后进先出顺序结束当前线程中本管理器开启的手动事务");
+        }
         try {
-            platformTransactionManager.rollback(status);
-            log.debug("事务回滚成功");
-        } catch (Exception e) {
-            log.error("事务回滚失败", e);
-            throw e;
+            if (commit) {
+                platformTransactionManager.commit(status);
+            } else {
+                platformTransactionManager.rollback(status);
+            }
+        } finally {
+            restore(scope);
         }
     }
-    
+
     @Override
     public TransactionStatus getCurrentTransactionStatus() {
         if (!isInTransaction()) {
             return null;
         }
-        // 这里需要通过其他方式获取当前事务状态
-        // Spring的TransactionSynchronizationManager不直接提供TransactionStatus
-        return null;
+        Scope scope = current.get();
+        TransactionStatus status = DeclarativeBoundary.status(platformTransactionManager);
+        if (scope != null && (status == null || status == scope.enclosingAspect())) {
+            status = scope.status();
+        }
+        if (status == null || !status.hasTransaction() || status.isCompleted()) {
+            return null;
+        }
+        // 外部 TransactionTemplate 也能挂起事务，此时声明式边界和本地栈都不会改变。
+        if (platformTransactionManager instanceof ResourceTransactionManager manager
+                && status instanceof DefaultTransactionStatus springStatus
+                && springStatus.getTransaction() instanceof JdbcTransactionObjectSupport jdbc) {
+            Object resource = TransactionSynchronizationManager.getResource(manager.getResourceFactory());
+            if (!jdbc.hasConnectionHolder() || jdbc.getConnectionHolder() != resource) {
+                return null;
+            }
+        }
+        return status;
     }
-    
+
     @Override
     public boolean isInTransaction() {
         return TransactionSynchronizationManager.isActualTransactionActive();
     }
-    
+
     @Override
     public void setRollbackOnly() {
-        if (isInTransaction()) {
-            // Spring 6.0以后，需要通过TransactionStatus来设置
-            log.debug("设置当前事务为只回滚（需要在事务回调中使用TransactionStatus）");
-        } else {
-            log.warn("当前没有活动事务，无法设置只回滚");
+        TransactionStatus status = getCurrentTransactionStatus();
+        if (status == null) {
+            throw new IllegalStateException("当前没有可标记回滚的事务");
         }
+        status.setRollbackOnly();
     }
-    
+
     @Override
     public boolean isRollbackOnly() {
-        // Spring 6.0以后，需要通过TransactionStatus来检查
-        log.warn("检查回滚状态需要在事务回调中使用TransactionStatus");
-        return false;
+        TransactionStatus status = getCurrentTransactionStatus();
+        return status != null && status.isRollbackOnly();
     }
-    
+
     @Override
     public Object createSavepoint(String name) {
         // Spring的TransactionStatus提供保存点功能，但需要在事务中调用

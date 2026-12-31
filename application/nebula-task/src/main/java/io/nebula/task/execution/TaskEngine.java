@@ -97,44 +97,40 @@ public class TaskEngine {
             return;
         }
         
-        // 检查是否已在运行
-        String taskKey = taskName;
-        if (runningTasks.containsKey(taskKey)) {
+        // 先占用任务名，覆盖排队到工作线程启动之间的窗口。
+        TaskExecutionInfo execution = new TaskExecutionInfo(taskName, LocalDateTime.now());
+        if (runningTasks.putIfAbsent(taskName, execution) != null) {
             logger.warn("任务 {} 正在执行，跳过此次调度", taskName);
             return;
         }
-        
-        // 创建执行上下文
-        DefaultTaskLogger taskLogger = new DefaultTaskLogger(logId, logDateTime);
-        logStorage.put(logId, taskLogger);
-        
-        TaskContext context = TaskContext.builder()
-                .taskId(String.valueOf(logId))
-                .taskName(taskName)
-                .taskType(TaskType.SCHEDULED)
-                .executionMode(ExecutionMode.SCHEDULED)
-                .parameters(parameters)
-                .logger(taskLogger)
-                .logId(logId)
-                .logDateTime(logDateTime)
-                .build();
-        
-        // 异步执行
-        threadPool.execute(() -> {
-            try {
-                // 标记任务开始
-                TaskExecutionInfo executionInfo = new TaskExecutionInfo(taskName, LocalDateTime.now());
-                runningTasks.put(taskKey, executionInfo);
-                
-                executeTask(executor, context);
-                
-            } finally {
-                // 移除运行标记
-                runningTasks.remove(taskKey);
-            }
-        });
+
+        try {
+            DefaultTaskLogger taskLogger = new DefaultTaskLogger(logId, logDateTime);
+            TaskContext context = TaskContext.builder()
+                    .taskId(String.valueOf(logId))
+                    .taskName(taskName)
+                    .taskType(TaskType.SCHEDULED)
+                    .executionMode(ExecutionMode.SCHEDULED)
+                    .parameters(parameters)
+                    .logger(taskLogger)
+                    .logId(logId)
+                    .logDateTime(logDateTime)
+                    .build();
+
+            threadPool.execute(() -> {
+                try {
+                    logStorage.put(logId, taskLogger);
+                    executeTask(executor, context);
+                } finally {
+                    runningTasks.remove(taskName, execution);
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            runningTasks.remove(taskName, execution);
+            throw failure;
+        }
     }
-    
+
     /**
      * 执行任务的核心逻辑
      * 

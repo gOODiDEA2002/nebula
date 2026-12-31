@@ -4,7 +4,11 @@ import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.core.producer.MessageProducer;
 import io.nebula.messaging.core.serializer.MessageSerializer;
 import io.nebula.messaging.rabbitmq.delay.DelayMessageProducer;
+import io.nebula.messaging.rabbitmq.config.RabbitMQProperties;
 import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.ReturnCallback;
+import com.rabbitmq.client.Return;
+import java.util.concurrent.TimeoutException;
 import com.rabbitmq.client.Connection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -112,6 +116,7 @@ class RabbitMQMessageProducerTest {
         String queue = "test.queue";
         String payload = "test message";
         
+        when(channel.waitForConfirms(5000L)).thenReturn(true);
         MessageProducer.SendResult result = producer.send(topic, queue, payload);
         
         assertThat(result).isNotNull();
@@ -119,7 +124,80 @@ class RabbitMQMessageProducerTest {
         assertThat(result.getTopic()).isEqualTo(topic);
         assertThat(result.getQueue()).isEqualTo(queue);
         verify(channel).queueDeclare(eq(queue), anyBoolean(), anyBoolean(), anyBoolean(), any());
-        verify(channel).queueBind(eq(queue), eq(topic), anyString());
+        verify(channel, never()).queueBind(anyString(), anyString(), anyString());
+        verify(channel).confirmSelect();
+        verify(channel).basicPublish(eq(""), eq(queue), eq(true), any(), any(byte[].class));
+    }
+
+    @Test
+    void unsupportedTransactionsNeverStartLocalWorkOrPublish() throws Exception {
+        for (var state : MessageProducer.TransactionResult.values()) {
+            assertThatThrownBy(() -> producer.sendTransactionMessage("t", "v", message -> {
+                fail("不应执行事务回调");
+                return state;
+            })).isInstanceOf(UnsupportedOperationException.class);
+        }
+        assertThatThrownBy(() -> producer.sendTransactionMessage("t", "v", message -> {
+            throw new IllegalStateException();
+        })).isInstanceOf(UnsupportedOperationException.class);
+        verify(connection, never()).createChannel();
+        assertThat(producer.getStats().getSentCount()).isZero();
+        assertThat(producer.getStats().getSuccessCount()).isZero();
+        assertThat(producer.send("t", "v").isSuccess()).isTrue();
+    }
+
+    @Test
+    void taggedQueueUsesDefaultExchangeAndRetainsHeaders() throws Exception {
+        when(channel.waitForConfirms(5000L)).thenReturn(true);
+        var message = Message.<String>builder().topic("topic").queue("q").tag("vip")
+                .headers(Map.of("trace", "abc")).payload("v").build();
+        assertThat(producer.sendAsync(message).join().isSuccess()).isTrue();
+        verify(channel).basicPublish(eq(""), eq("q"), eq(true), argThat(properties ->
+                properties.getHeaders().get("trace").equals("abc")
+                        && properties.getHeaders().get("x-nebula-tag").equals("vip")), any());
+        assertThat(message.getHeaders()).containsOnly(entry("trace", "abc"));
+    }
+
+    @Test
+    void orderedShardDoesNotBecomeQueue() throws Exception {
+        assertThat(producer.sendOrderedMessage("t", "v", "shard").isSuccess()).isTrue();
+        verify(channel, never()).queueDeclare(anyString(), anyBoolean(), anyBoolean(), anyBoolean(), any());
+        verify(channel).basicPublish(eq("t"), eq("t"), any(), any());
+    }
+
+    @Test
+    void publisherSettingsControlDirectSend() throws Exception {
+        var settings = new RabbitMQProperties.Producer();
+        settings.setPublisherConfirms(false);
+        settings.setPublisherReturns(false);
+        var client = new RabbitMQMessageProducer<String>(connection, messageSerializer, null, settings);
+        assertThat(client.send("t", "q", "v").isSuccess()).isTrue();
+        verify(channel, never()).confirmSelect();
+        verify(channel, never()).waitForConfirms(anyLong());
+        verify(channel).basicPublish(eq(""), eq("q"), eq(false), any(), any());
+    }
+
+    @Test
+    void negativeConfirmAndTimeoutAreNotRetried() throws Exception {
+        when(channel.waitForConfirms(5000L)).thenReturn(false).thenThrow(new TimeoutException());
+        assertThat(producer.send("t", "q", "v").isSuccess()).isFalse();
+        var result = producer.send("t", "q", "v");
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getErrorMessage()).contains("未知");
+        verify(channel, times(2)).basicPublish(eq(""), eq("q"), eq(true), any(), any());
+    }
+
+    @Test
+    void returnedPublishFailsEvenWithPositiveConfirm() throws Exception {
+        var listener = org.mockito.ArgumentCaptor.forClass(ReturnCallback.class);
+        when(channel.addReturnListener(listener.capture())).thenReturn(null);
+        when(channel.waitForConfirms(5000L)).thenAnswer(call -> {
+            listener.getValue().handle(new Return(312, "NO_ROUTE", "", "q", null, new byte[0]));
+            return true;
+        });
+        var result = producer.send("t", "q", "v");
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getErrorMessage()).contains("NO_ROUTE");
     }
     
     @Test

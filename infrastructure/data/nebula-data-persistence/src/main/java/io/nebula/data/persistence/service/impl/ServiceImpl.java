@@ -195,31 +195,15 @@ public class ServiceImpl<M extends BaseMapper<T>, T>
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean removeByIdPhysical(Serializable id) {
-        try {
-            // 简化实现，使用标准删除
-            boolean result = removeById(id);
-            log.debug("删除完成, ID: {}", id);
-            return result;
-        } catch (Exception e) {
-            log.error("删除失败, ID: {}", id, e);
-            throw e;
-        }
+        return baseMapper.deleteByIdPhysical(id) > 0;
     }
-    
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean removePhysical(Wrapper<T> queryWrapper) {
-        try {
-            // 简化实现，使用标准删除
-            boolean result = remove(queryWrapper);
-            log.debug("根据条件删除完成");
-            return result;
-        } catch (Exception e) {
-            log.error("根据条件删除失败", e);
-            throw e;
-        }
+        return baseMapper.deletePhysical(queryWrapper) > 0;
     }
-    
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public <R> R executeInTransaction(Function<IService<T>, R> action) {

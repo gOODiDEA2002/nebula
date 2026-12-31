@@ -97,35 +97,58 @@ public class DefaultCacheManager implements CacheManager {
         }
     }
     
-    @Override
-    @SuppressWarnings("unchecked")
-    public <T> Optional<T> get(String key, Class<T> type) {
+    private static final DefaultRedisScript<List> VALUE_AND_TTL = new DefaultRedisScript<>("""
+            local value = redis.call('GET', KEYS[1])
+            if not value then return {} end
+            return {value, redis.call('PTTL', KEYS[1])}
+            """, List.class);
+
+    /** PTTL 为 -1 表示永久，其他非正值都不能用于回填。 */
+    public record Snapshot<T>(Optional<T> value, long ttlMillis) {}
+
+    public <T> Snapshot<T> getWithTtl(String key, Class<T> type) {
         try {
-            Object value = redisTemplate.opsForValue().get(buildKey(key));
-            if (value != null) {
-                hitCount.increment();
-                log.debug("缓存命中: key={}", key);
-                if (type.isInstance(value)) {
-                    return Optional.of((T) value);
-                } else {
-                    try {
-                        if (value instanceof Map) {
-                            T converted = objectMapper.convertValue(value, type);
-                            return Optional.of(converted);
-                        }
-                    } catch (IllegalArgumentException ex) {
-                        log.warn("缓存值转换失败: key={}, expected={}, actual={}",
-                                key, type.getSimpleName(), value.getClass().getSimpleName());
-                    }
-                    log.warn("缓存值类型不匹配: key={}, expected={}, actual={}",
-                            key, type.getSimpleName(), value.getClass().getSimpleName());
-                    return Optional.empty();
-                }
-            } else {
+            List<?> result = redisTemplate.execute(VALUE_AND_TTL, List.of(buildKey(key)));
+            if (result != null && result.isEmpty()) {
                 missCount.increment();
-                log.debug("缓存未命中: key={}", key);
+                return new Snapshot<>(Optional.empty(), -2);
+            }
+            if (result != null && result.size() == 2 && result.get(1) instanceof Long ttl) {
+                return new Snapshot<>(convert(key, result.get(0), type), ttl);
+            }
+        } catch (Exception e) {
+            log.debug("无法原子读取缓存期限，仅返回普通读取结果: key={}", key, e);
+        }
+        return new Snapshot<>(get(key, type), -2);
+    }
+
+    private <T> Optional<T> convert(String key, Object value, Class<T> type) {
+        if (value == null) {
+            missCount.increment();
+            return Optional.empty();
+        }
+        hitCount.increment();
+        if (type.isInstance(value)) {
+            return Optional.of(type.cast(value));
+        }
+        if (value instanceof Map) {
+            try {
+                return Optional.ofNullable(objectMapper.convertValue(value, type));
+            } catch (IllegalArgumentException ex) {
+                log.warn("缓存值转换失败: key={}, expected={}, actual={}",
+                        key, type.getSimpleName(), value.getClass().getSimpleName());
                 return Optional.empty();
             }
+        }
+        log.warn("缓存值类型不匹配: key={}, expected={}, actual={}",
+                key, type.getSimpleName(), value.getClass().getSimpleName());
+        return Optional.empty();
+    }
+
+    @Override
+    public <T> Optional<T> get(String key, Class<T> type) {
+        try {
+            return convert(key, redisTemplate.opsForValue().get(buildKey(key)), type);
         } catch (Exception e) {
             missCount.increment();
             try {
