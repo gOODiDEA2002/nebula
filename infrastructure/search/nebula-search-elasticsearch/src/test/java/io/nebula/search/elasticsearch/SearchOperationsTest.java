@@ -96,7 +96,6 @@ class SearchOperationsTest {
         SearchResult<TestDocument> result = searchService.search(query, TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTotalHits()).isEqualTo(1L);
         assertThat(result.getDocuments()).hasSize(1);
@@ -135,7 +134,6 @@ class SearchOperationsTest {
         SearchResult<TestDocument> result = searchService.search(query, TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTotalHits()).isGreaterThan(0L);
     }
@@ -172,7 +170,6 @@ class SearchOperationsTest {
         SearchResult<TestDocument> result = searchService.search(query, TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
     }
 
@@ -207,7 +204,6 @@ class SearchOperationsTest {
         SearchResult<TestDocument> result = searchService.search(query, TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
     }
 
@@ -254,7 +250,6 @@ class SearchOperationsTest {
         SearchResult<TestDocument> result = searchService.search(query, TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTotalHits()).isEqualTo(100L);
         assertThat(result.getDocuments()).hasSize(1);
@@ -308,7 +303,6 @@ class SearchOperationsTest {
         SearchResult<TestDocument> result = searchService.search(query, TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getDocuments()).hasSize(2);
         assertThat(result.getDocuments().get(0).getId()).isEqualTo("doc-1");

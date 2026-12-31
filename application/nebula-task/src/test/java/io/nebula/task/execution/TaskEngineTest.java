@@ -57,7 +57,6 @@ class TaskEngineTest {
         
         TaskExecutor result = taskRegistry.findExecutor(taskName);
         
-        assertThat(result).isNotNull();
         assertThat(result.getExecutorName()).isEqualTo(taskName);
     }
     
@@ -74,7 +73,6 @@ class TaskEngineTest {
         
         TaskResult result = taskEngine.executeSync(taskName, parameters, 1001, System.currentTimeMillis());
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTaskName()).isEqualTo(taskName);
     }
@@ -91,7 +89,6 @@ class TaskEngineTest {
         
         TaskResult result = taskEngine.executeSync(taskName, parameters, 1001, System.currentTimeMillis());
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getMessage()).contains("找不到任务执行器");
     }

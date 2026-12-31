@@ -71,6 +71,7 @@ class MemoryResponseCacheConcurrencyTest {
             assertThat(cache.exists("three")).isTrue();
             now.set(1000);
             assertThat(cache.exists("three")).isFalse();
+            assertThat(cache.get("three")).isNull();
             assertThat(cache.get("one")).isSameAs(updated);
             now.set(2000);
             cache.cleanupExpired();

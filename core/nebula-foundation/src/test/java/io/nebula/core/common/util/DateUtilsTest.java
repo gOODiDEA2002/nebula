@@ -20,7 +20,6 @@ class DateUtilsTest {
     void testNow() {
         LocalDate date = DateUtils.now();
         
-        assertThat(date).isNotNull();
         assertThat(date).isToday();
     }
     
@@ -28,7 +27,6 @@ class DateUtilsTest {
     void testNowDateTime() {
         LocalDateTime dateTime = DateUtils.nowDateTime();
         
-        assertThat(dateTime).isNotNull();
         assertThat(dateTime.toLocalDate()).isToday();
     }
     
@@ -103,7 +101,6 @@ class DateUtilsTest {
     void testParseDate() {
         LocalDate date = DateUtils.parseDate("2025-01-15");
         
-        assertThat(date).isNotNull();
         assertThat(date.getYear()).isEqualTo(2025);
         assertThat(date.getMonthValue()).isEqualTo(1);
         assertThat(date.getDayOfMonth()).isEqualTo(15);
@@ -127,7 +124,6 @@ class DateUtilsTest {
     void testParseDateWithPattern() {
         LocalDate date = DateUtils.parseDate("2025/01/15", "yyyy/MM/dd");
         
-        assertThat(date).isNotNull();
         assertThat(date.getYear()).isEqualTo(2025);
         assertThat(date.getMonthValue()).isEqualTo(1);
         assertThat(date.getDayOfMonth()).isEqualTo(15);
@@ -137,7 +133,6 @@ class DateUtilsTest {
     void testParseDateTime() {
         LocalDateTime dateTime = DateUtils.parseDateTime("2025-01-15 14:30:45");
         
-        assertThat(dateTime).isNotNull();
         assertThat(dateTime.getYear()).isEqualTo(2025);
         assertThat(dateTime.getHour()).isEqualTo(14);
         assertThat(dateTime.getMinute()).isEqualTo(30);
@@ -148,7 +143,6 @@ class DateUtilsTest {
     void testParseDateTimeWithPattern() {
         LocalDateTime dateTime = DateUtils.parseDateTime("20250115143045", "yyyyMMddHHmmss");
         
-        assertThat(dateTime).isNotNull();
         assertThat(dateTime.getYear()).isEqualTo(2025);
         assertThat(dateTime.getHour()).isEqualTo(14);
     }
@@ -386,7 +380,6 @@ class DateUtilsTest {
         
         LocalDateTime dateTime = DateUtils.fromTimestamp(timestamp, DateUtils.UTC_ZONE);
         
-        assertThat(dateTime).isNotNull();
         assertThat(dateTime.getYear()).isEqualTo(2025);
         assertThat(dateTime.getMonthValue()).isEqualTo(1);
         assertThat(dateTime.getDayOfMonth()).isEqualTo(1);
@@ -398,7 +391,6 @@ class DateUtilsTest {
         
         LocalDateTime dateTime = DateUtils.fromTimestampMillis(timestamp, DateUtils.UTC_ZONE);
         
-        assertThat(dateTime).isNotNull();
         assertThat(dateTime.getYear()).isEqualTo(2025);
     }
     
@@ -428,7 +420,6 @@ class DateUtilsTest {
         
         LocalDate localDate = DateUtils.toLocalDate(date);
         
-        assertThat(localDate).isNotNull();
         assertThat(localDate).isToday();
     }
     
@@ -438,7 +429,6 @@ class DateUtilsTest {
         
         LocalDateTime localDateTime = DateUtils.toLocalDateTime(date);
         
-        assertThat(localDateTime).isNotNull();
         assertThat(localDateTime.toLocalDate()).isToday();
     }
     

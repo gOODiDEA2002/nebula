@@ -244,7 +244,6 @@ class RpcMessageConverterTest {
         TestUser result = objectMapper.readValue(resultJson, TestUser.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getId()).isEqualTo(333L);
         assertThat(result.getName()).isEqualTo("ResultUser");
         assertThat(result.getAge()).isEqualTo(32);
@@ -366,18 +365,15 @@ class RpcMessageConverterTest {
         ComplexUser complexUser = objectMapper.readValue(json, ComplexUser.class);
         
         // 验证主对象属性
-        assertThat(complexUser).isNotNull();
         assertThat(complexUser.getId()).isEqualTo(2001L);
         assertThat(complexUser.getName()).isEqualTo("DeserializedComplexUser");
         
         // 验证嵌套对象 Address
-        assertThat(complexUser.getAddress()).isNotNull();
         assertThat(complexUser.getAddress().getStreet()).isEqualTo("456 Oak Ave");
         assertThat(complexUser.getAddress().getCity()).isEqualTo("Los Angeles");
         assertThat(complexUser.getAddress().getZipCode()).isEqualTo("90001");
         
         // 验证嵌套列表 Orders
-        assertThat(complexUser.getOrders()).isNotNull();
         assertThat(complexUser.getOrders()).hasSize(2);
         assertThat(complexUser.getOrders().get(0).getOrderId()).isEqualTo("ORD-101");
         assertThat(complexUser.getOrders().get(0).getAmount()).isEqualTo(79.99);
@@ -385,7 +381,6 @@ class RpcMessageConverterTest {
         assertThat(complexUser.getOrders().get(1).getOrderId()).isEqualTo("ORD-102");
         
         // 验证 Map
-        assertThat(complexUser.getMetadata()).isNotNull();
         assertThat(complexUser.getMetadata()).containsEntry("memberSince", "2019");
         assertThat(complexUser.getMetadata()).containsEntry("preferredLanguage", "EN");
     }
@@ -439,7 +434,6 @@ class RpcMessageConverterTest {
         ComplexUser complexUser = objectMapper.readValue(json, ComplexUser.class);
         
         // 验证主对象属性
-        assertThat(complexUser).isNotNull();
         assertThat(complexUser.getId()).isEqualTo(4001L);
         assertThat(complexUser.getName()).isEqualTo("UserWithNulls");
         

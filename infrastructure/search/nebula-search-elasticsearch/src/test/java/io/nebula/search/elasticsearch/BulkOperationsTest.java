@@ -73,7 +73,6 @@ class BulkOperationsTest {
         BulkResult result = searchService.bulkIndexDocuments("test-index", documents);
 
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTotalCount()).isEqualTo(3);
         assertThat(result.getSuccessCount()).isEqualTo(3);
@@ -130,7 +129,6 @@ class BulkOperationsTest {
         BulkResult result = searchService.bulkDeleteDocuments("test-index", ids);
 
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTotalCount()).isEqualTo(3);
         assertThat(result.getSuccessCount()).isEqualTo(3);
@@ -199,7 +197,6 @@ class BulkOperationsTest {
         BulkResult result = searchService.bulkIndexDocuments("test-index", documents);
 
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue(); // service标记为success，因为请求成功（即使部分失败）
         assertThat(result.getTotalCount()).isEqualTo(3);
         assertThat(result.getSuccessCount()).isEqualTo(1);

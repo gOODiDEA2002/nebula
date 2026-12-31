@@ -81,9 +81,7 @@ class DelayMessageProducerTest {
         DelayMessageResult result = producer.send(topic, payload, delay);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
-        assertThat(result.getMessageId()).isNotNull();
         assertThat(result.getMessageId()).startsWith("DELAY_");
         
         // 验证交互
@@ -109,7 +107,6 @@ class DelayMessageProducerTest {
         DelayMessageResult result = producer.send(topic, queue, payload, delay);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getMessageId()).isNotNull();
         
@@ -148,7 +145,6 @@ class DelayMessageProducerTest {
         BatchDelayMessageResult result = producer.sendBatch(messages);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getTotalCount()).isEqualTo(messageCount);
         assertThat(result.getSuccessCount()).isEqualTo(messageCount);
         assertThat(result.getFailedCount()).isEqualTo(0);
@@ -180,7 +176,6 @@ class DelayMessageProducerTest {
         DelayMessageResult result = producer.send(message);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         
         // 验证消息属性中包含重试配置
@@ -212,7 +207,6 @@ class DelayMessageProducerTest {
         DelayMessageResult result = producer.send(message);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         
         // 验证消息属性中包含优先级
@@ -281,7 +275,6 @@ class DelayMessageProducerTest {
         DelayMessageResult result = producer.send("test.topic", new TestPayload("test"), Duration.ofSeconds(10));
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getErrorMessage()).contains("Network error");
         assertThat(result.getException()).isInstanceOf(IOException.class);

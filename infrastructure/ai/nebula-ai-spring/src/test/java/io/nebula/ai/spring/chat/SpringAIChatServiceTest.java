@@ -90,9 +90,7 @@ class SpringAIChatServiceTest {
         ChatResponse response = chatService.chat(userMessage);
 
         // Then: 验证结果
-        assertThat(response).isNotNull();
         assertThat(response.getContent()).isEqualTo(expectedResponse);
-        assertThat(response.getTimestamp()).isNotNull();
         assertThat(response.getTimestamp()).isBefore(LocalDateTime.now().plusSeconds(1));
         assertThat(response.getModel()).isNotNull();
 
@@ -131,7 +129,6 @@ class SpringAIChatServiceTest {
         ChatResponse response = chatService.chat(messages);
 
         // Then: 验证结果
-        assertThat(response).isNotNull();
         assertThat(response.getContent()).isEqualTo(expectedResponse);
         assertThat(response.getTimestamp()).isNotNull();
         assertThat(response.getModel()).isNotNull();
@@ -161,7 +158,6 @@ class SpringAIChatServiceTest {
         ChatResponse response = chatService.chat(userMessage);
 
         // Then: 验证能处理空响应
-        assertThat(response).isNotNull();
         assertThat(response.getContent()).isEmpty();
         assertThat(response.getTimestamp()).isNotNull();
     }
@@ -193,7 +189,6 @@ class SpringAIChatServiceTest {
         ChatResponse response = chatService.chat(messages);
 
         // Then: 验证结果
-        assertThat(response).isNotNull();
         assertThat(response.getContent()).isEqualTo(expectedResponse);
 
         verify(chatModel).call(any(Prompt.class));

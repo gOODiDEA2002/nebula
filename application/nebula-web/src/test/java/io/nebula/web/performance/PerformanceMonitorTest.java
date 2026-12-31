@@ -73,16 +73,13 @@ class PerformanceMonitorTest {
     }
     
     @Test
-    void testSlowRequestDetection() throws InterruptedException {
+    void testSlowRequestDetection() {
         // 记录请求开始
         long startTime = performanceMonitor.recordRequestStart(request);
         
-        // 模拟慢请求（大于1秒）
-        Thread.sleep(1100);
-        
         when(response.getStatus()).thenReturn(200);
-        performanceMonitor.recordRequestComplete(request, response, startTime);
-        
+        performanceMonitor.recordRequestComplete(request, response, startTime - 1100);
+
         // 获取指标
         PerformanceMetrics metrics = performanceMonitor.getMetrics();
         
@@ -116,7 +113,6 @@ class PerformanceMonitorTest {
         SystemMetrics systemMetrics = performanceMonitor.getSystemMetrics();
         
         // 验证系统指标包含必要信息
-        assertThat(systemMetrics).isNotNull();
         assertThat(systemMetrics.getTotalMemory()).isGreaterThan(0);
         assertThat(systemMetrics.getMaxMemory()).isGreaterThan(0);
         assertThat(systemMetrics.getActiveThreadCount()).isGreaterThan(0);
@@ -140,14 +136,13 @@ class PerformanceMonitorTest {
     }
     
     @Test
-    void testAverageResponseTime() throws InterruptedException {
+    void testAverageResponseTime() {
         // 模拟多个请求
         when(response.getStatus()).thenReturn(200);
         
         for (int i = 0; i < 3; i++) {
             long startTime = performanceMonitor.recordRequestStart(request);
-            Thread.sleep(10); // 等待10ms以产生实际响应时间
-            performanceMonitor.recordRequestComplete(request, response, startTime);
+            performanceMonitor.recordRequestComplete(request, response, startTime - 10);
         }
         
         // 获取指标

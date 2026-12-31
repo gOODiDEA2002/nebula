@@ -60,7 +60,6 @@ class TaskExecutorTest {
     void testExecute() {
         TaskResult result = executor.execute(context);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTaskId()).isEqualTo("task-001");
         assertThat(result.getTaskName()).isEqualTo("test-executor");
@@ -118,7 +117,6 @@ class TaskExecutorTest {
         
         TaskResult result = executor.handleException(context, exception);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getTaskId()).isEqualTo("task-001");
         assertThat(result.getException()).isEqualTo(exception);
@@ -134,7 +132,6 @@ class TaskExecutorTest {
         
         TaskResult result = customExecutor.handleException(context, exception);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getMessage()).isEqualTo("自定义异常处理");
     }

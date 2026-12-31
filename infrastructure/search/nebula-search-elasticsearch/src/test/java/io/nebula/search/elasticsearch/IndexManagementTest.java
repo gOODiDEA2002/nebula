@@ -71,7 +71,6 @@ class IndexManagementTest {
         IndexResult result = searchService.createIndex(indexName, mapping);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getIndexName()).isEqualTo("nebula-_test-index"); // prefix + "_" + indexName
         assertThat(result.isAcknowledged()).isTrue();
@@ -94,7 +93,6 @@ class IndexManagementTest {
         IndexResult result = searchService.deleteIndex(indexName);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getIndexName()).isEqualTo("nebula-_test-index"); // prefix + "_" + indexName
         
@@ -155,7 +153,6 @@ class IndexManagementTest {
         IndexInfo info = searchService.getIndexInfo(indexName);
         
         // 验证结果
-        assertThat(info).isNotNull();
         assertThat(info.getIndexName()).isEqualTo("nebula-_test-index"); // prefix + "_" + indexName
         
         verify(indicesClient).get(any(Function.class));
@@ -175,7 +172,6 @@ class IndexManagementTest {
         IndexResult result = searchService.createIndex(indexName, mapping);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getErrorMessage()).contains("Failed to create index");
         

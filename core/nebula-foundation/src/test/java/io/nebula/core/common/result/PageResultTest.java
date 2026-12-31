@@ -60,7 +60,6 @@ class PageResultTest {
         // Then
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getData()).isEqualTo(data);
-        assertThat(result.getPageInfo()).isNotNull();
         assertThat(result.getPageInfo().getPageNumber()).isEqualTo(pageNumber);
         assertThat(result.getPageInfo().getPageSize()).isEqualTo(pageSize);
         assertThat(result.getPageInfo().getTotalElements()).isEqualTo(totalElements);
@@ -84,7 +83,6 @@ class PageResultTest {
         // Then
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getData()).isEmpty();
-        assertThat(result.getPageInfo()).isNotNull();
         assertThat(result.getPageInfo().getPageNumber()).isEqualTo(pageNumber);
         assertThat(result.getPageInfo().getPageSize()).isEqualTo(pageSize);
         assertThat(result.getPageInfo().getTotalElements()).isZero();

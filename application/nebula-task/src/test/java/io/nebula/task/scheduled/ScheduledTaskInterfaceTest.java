@@ -51,7 +51,6 @@ class ScheduledTaskInterfaceTest {
     void testEveryMinuteExecuteWithNoTasks() {
         ReturnT<String> result = timedTaskJobHandler.everyMinuteExecuteJobHandler(null);
         
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -75,7 +74,6 @@ class ScheduledTaskInterfaceTest {
         verify(task2, times(1)).execute();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -96,7 +94,6 @@ class ScheduledTaskInterfaceTest {
         verify(task1, times(1)).execute();
         
         // 子任务失败时返回 FAIL 并列出失败任务, 调度中心据此触发告警/重试
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(ReturnT.FAIL_CODE);
         assertThat(result.getMsg()).contains("1/1 tasks failed");
     }
@@ -129,7 +126,6 @@ class ScheduledTaskInterfaceTest {
     void testEveryFiveMinuteExecuteWithNoTasks() {
         ReturnT<String> result = timedTaskJobHandler.everyFiveMinuteExecuteJobHandler(null);
         
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -153,7 +149,6 @@ class ScheduledTaskInterfaceTest {
         verify(task2, times(1)).execute();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -165,7 +160,6 @@ class ScheduledTaskInterfaceTest {
     void testEveryHourExecuteWithNoTasks() {
         ReturnT<String> result = timedTaskJobHandler.everyHourExecuteJobHandler(null);
         
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -189,7 +183,6 @@ class ScheduledTaskInterfaceTest {
         verify(task2, times(1)).execute();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -201,7 +194,6 @@ class ScheduledTaskInterfaceTest {
     void testEveryDayExecuteWithNoTasks() {
         ReturnT<String> result = timedTaskJobHandler.everyDayExecuteJobHandler(null);
         
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }
@@ -225,7 +217,6 @@ class ScheduledTaskInterfaceTest {
         verify(task2, times(1)).execute();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getMsg()).isEqualTo("SUCCESS");
     }

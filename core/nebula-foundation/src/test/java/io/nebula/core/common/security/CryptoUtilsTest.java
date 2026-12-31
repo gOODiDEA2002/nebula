@@ -18,7 +18,6 @@ class CryptoUtilsTest {
         String data = "test data";
         String hash = CryptoUtils.md5(data);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(32);  // MD5哈希长度
         assertThat(hash).matches("^[a-f0-9]{32}$");
     }
@@ -45,7 +44,6 @@ class CryptoUtilsTest {
         String data = "test data";
         String hash = CryptoUtils.sha1(data);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(40);  // SHA-1哈希长度
         assertThat(hash).matches("^[a-f0-9]{40}$");
     }
@@ -55,7 +53,6 @@ class CryptoUtilsTest {
         String data = "test data";
         String hash = CryptoUtils.sha256(data);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(64);  // SHA-256哈希长度
         assertThat(hash).matches("^[a-f0-9]{64}$");
     }
@@ -67,7 +64,6 @@ class CryptoUtilsTest {
         
         String hash = CryptoUtils.sha256WithSalt(data, salt);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(64);
     }
     
@@ -93,7 +89,6 @@ class CryptoUtilsTest {
         String password = "MyPassword123";
         String encrypted = CryptoUtils.encrypt(password);
         
-        assertThat(encrypted).isNotNull();
         assertThat(encrypted).contains(":");  // 格式：salt:hash
         
         String[] parts = encrypted.split(":");
@@ -205,7 +200,6 @@ class CryptoUtilsTest {
     void testGenerateAESKey() {
         String key = CryptoUtils.generateAESKey();
         
-        assertThat(key).isNotNull();
         assertThat(key).isNotEmpty();
         assertThat(key).isBase64();
     }
@@ -261,7 +255,6 @@ class CryptoUtilsTest {
         String data = "test data";
         String encoded = CryptoUtils.base64Encode(data);
         
-        assertThat(encoded).isNotNull();
         assertThat(encoded).isBase64();
     }
     
@@ -288,7 +281,6 @@ class CryptoUtilsTest {
         String data = "test data with special chars !@#$%";
         String encoded = CryptoUtils.base64UrlEncode(data);
         
-        assertThat(encoded).isNotNull();
         assertThat(encoded).doesNotContain("+", "/", "=");  // URL安全的Base64不包含这些字符
     }
     
@@ -309,7 +301,6 @@ class CryptoUtilsTest {
     void testGenerateRandomString() {
         String random = CryptoUtils.generateRandomString(16);
         
-        assertThat(random).isNotNull();
         assertThat(random.length()).isLessThanOrEqualTo(16);
     }
     
@@ -326,7 +317,6 @@ class CryptoUtilsTest {
     void testGenerateSalt() {
         String salt = CryptoUtils.generateSalt(16);
         
-        assertThat(salt).isNotNull();
         assertThat(salt).isBase64();
     }
     

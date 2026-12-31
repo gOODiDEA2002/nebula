@@ -23,7 +23,6 @@ class CohereRerankWireCodecTest {
         String body = codec.encode("查询", List.of("文档A", "文档B", "文档C"), "rerank-v3");
 
         JsonNode node = JsonUtils.parseJson(body);
-        assertThat(node).isNotNull();
         assertThat(node.get("model").asText()).isEqualTo("rerank-v3");
         assertThat(node.get("query").asText()).isEqualTo("查询");
         assertThat(node.get("documents").isArray()).isTrue();

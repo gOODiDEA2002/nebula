@@ -66,7 +66,6 @@ class UserPrincipalTest {
         
         UserPrincipal principal = new UserPrincipal(1L, "user", authorities);
         
-        assertThat(principal.getAuthorities()).isNotNull();
         assertThat(principal.getAuthorities()).hasSize(3);
     }
     

@@ -158,7 +158,6 @@ class AuthInterceptorTest {
         
         // 验证 AuthContext 已正确填充
         var authUser = io.nebula.web.auth.AuthContext.getCurrentUser();
-        assertThat(authUser).isNotNull();
         assertThat(authUser.getUserId()).isEqualTo("456");
         assertThat(authUser.getUsername()).isEqualTo("datauser");
         assertThat(authUser.getRoles()).containsExactlyInAnyOrder("ADMIN", "USER");

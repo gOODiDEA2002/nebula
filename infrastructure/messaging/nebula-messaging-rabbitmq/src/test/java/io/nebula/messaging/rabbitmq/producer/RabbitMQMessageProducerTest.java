@@ -59,7 +59,6 @@ class RabbitMQMessageProducerTest {
         
         MessageProducer.SendResult result = producer.send(topic, payload);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTopic()).isEqualTo(topic);
         verify(messageSerializer).serialize(payload);
@@ -77,7 +76,6 @@ class RabbitMQMessageProducerTest {
         
         MessageProducer.SendResult result = producer.send(message);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         verify(channel).basicPublish(eq(topic), anyString(), any(), any(byte[].class));
     }
@@ -119,7 +117,6 @@ class RabbitMQMessageProducerTest {
         when(channel.waitForConfirms(5000L)).thenReturn(true);
         MessageProducer.SendResult result = producer.send(topic, queue, payload);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getTopic()).isEqualTo(topic);
         assertThat(result.getQueue()).isEqualTo(queue);
@@ -211,7 +208,6 @@ class RabbitMQMessageProducerTest {
         
         MessageProducer.SendResult result = producer.send(topic, payload, headers);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         verify(channel).basicPublish(eq(topic), anyString(), any(), any(byte[].class));
     }
@@ -225,7 +221,6 @@ class RabbitMQMessageProducerTest {
         
         MessageProducer.SendResult result = producer.send(topic, payload);
         
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getErrorMessage()).contains("Connection error");
     }

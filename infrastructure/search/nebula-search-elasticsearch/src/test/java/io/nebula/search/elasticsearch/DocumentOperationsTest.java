@@ -67,7 +67,6 @@ class DocumentOperationsTest {
         DocumentResult result = searchService.indexDocument("test-index", "doc-1", testDoc);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getId()).isEqualTo("doc-1");
         assertThat(result.getIndex()).isEqualTo("test_test-index");
@@ -97,7 +96,6 @@ class DocumentOperationsTest {
         TestDocument result = searchService.getDocument("test-index", "doc-1", TestDocument.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getId()).isEqualTo("doc-1");
         assertThat(result.getContent()).isEqualTo("Test Content");
         
@@ -146,7 +144,6 @@ class DocumentOperationsTest {
         DocumentResult result = searchService.updateDocument("test-index", "doc-1", updatedDoc);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getId()).isEqualTo("doc-1");
         assertThat(result.getIndex()).isEqualTo("test_test-index");
@@ -173,7 +170,6 @@ class DocumentOperationsTest {
         DocumentResult result = searchService.deleteDocument("test-index", "doc-1");
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getId()).isEqualTo("doc-1");
         assertThat(result.getIndex()).isEqualTo("test_test-index");
@@ -198,7 +194,6 @@ class DocumentOperationsTest {
         DocumentResult result = searchService.indexDocument("test-index", "doc-1", testDoc);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getErrorMessage()).contains("Indexing failed");
     }

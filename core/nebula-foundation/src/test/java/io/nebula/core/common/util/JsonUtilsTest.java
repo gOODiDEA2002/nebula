@@ -37,7 +37,6 @@ class JsonUtilsTest {
         
         String json = JsonUtils.toJson(user);
         
-        assertThat(json).isNotNull();
         assertThat(json).contains("\"id\":\"1\"");
         assertThat(json).contains("\"name\":\"张三\"");
         assertThat(json).contains("\"age\":25");
@@ -56,7 +55,6 @@ class JsonUtilsTest {
         
         String json = JsonUtils.toPrettyJson(user);
         
-        assertThat(json).isNotNull();
         assertThat(json).contains("\n");  // 美化输出应包含换行
         assertThat(json).contains("  ");  // 美化输出应包含缩进
     }
@@ -67,7 +65,6 @@ class JsonUtilsTest {
         
         byte[] bytes = JsonUtils.toJsonBytes(user);
         
-        assertThat(bytes).isNotNull();
         assertThat(bytes).isNotEmpty();
     }
     
@@ -81,7 +78,6 @@ class JsonUtilsTest {
         
         TestUser user = JsonUtils.fromJson(json, TestUser.class);
         
-        assertThat(user).isNotNull();
         assertThat(user.getId()).isEqualTo("1");
         assertThat(user.getName()).isEqualTo("张三");
         assertThat(user.getAge()).isEqualTo(25);
@@ -109,7 +105,6 @@ class JsonUtilsTest {
         TypeReference<List<TestUser>> typeRef = new TypeReference<List<TestUser>>() {};
         List<TestUser> users = JsonUtils.fromJson(json, typeRef);
         
-        assertThat(users).isNotNull();
         assertThat(users).hasSize(2);
         assertThat(users.get(0).getName()).isEqualTo("张三");
         assertThat(users.get(1).getName()).isEqualTo("李四");
@@ -122,7 +117,6 @@ class JsonUtilsTest {
         
         TestUser user = JsonUtils.fromJsonBytes(bytes, TestUser.class);
         
-        assertThat(user).isNotNull();
         assertThat(user.getName()).isEqualTo("张三");
     }
     
@@ -136,7 +130,6 @@ class JsonUtilsTest {
         
         Map<String, Object> map = JsonUtils.toMap(json);
         
-        assertThat(map).isNotNull();
         assertThat(map.get("id")).isEqualTo("1");
         assertThat(map.get("name")).isEqualTo("张三");
         assertThat(map.get("age")).isEqualTo(25);
@@ -148,7 +141,6 @@ class JsonUtilsTest {
         
         List<TestUser> users = JsonUtils.toList(json, TestUser.class);
         
-        assertThat(users).isNotNull();
         assertThat(users).hasSize(2);
         assertThat(users.get(0).getId()).isEqualTo("1");
         assertThat(users.get(1).getId()).isEqualTo("2");
@@ -160,7 +152,6 @@ class JsonUtilsTest {
         
         Map<String, Object> map = JsonUtils.objectToMap(user);
         
-        assertThat(map).isNotNull();
         assertThat(map.get("id")).isEqualTo("1");
         assertThat(map.get("name")).isEqualTo("张三");
         assertThat(map.get("age")).isEqualTo(25);
@@ -175,7 +166,6 @@ class JsonUtilsTest {
         
         TestUser user = JsonUtils.mapToObject(map, TestUser.class);
         
-        assertThat(user).isNotNull();
         assertThat(user.getId()).isEqualTo("1");
         assertThat(user.getName()).isEqualTo("张三");
         assertThat(user.getAge()).isEqualTo(25);
@@ -191,7 +181,6 @@ class JsonUtilsTest {
         
         JsonNode node = JsonUtils.parseJson(json);
         
-        assertThat(node).isNotNull();
         assertThat(node.isObject()).isTrue();
     }
     
@@ -348,7 +337,6 @@ class JsonUtilsTest {
         
         String formatted = JsonUtils.formatJson(compactJson);
         
-        assertThat(formatted).isNotNull();
         assertThat(formatted).contains("\n");
         assertThat(formatted).contains("  ");
     }

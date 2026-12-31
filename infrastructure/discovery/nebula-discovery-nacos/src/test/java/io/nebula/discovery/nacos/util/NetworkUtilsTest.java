@@ -21,16 +21,13 @@ class NetworkUtilsTest {
         String localHost = NetworkUtils.getLocalHost();
         
         // 验证不为空且不是默认地址
-        assertThat(localHost).isNotNull().isNotEmpty();
         assertThat(localHost).isNotEqualTo("0.0.0.0");
         
-        // 验证是合法的IP地址格式
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
     }
     
     @Test
     void testGetLocalHostWithPreferredNetworks() {
-        // 测试带首选网络的情况
         // 注意：这个测试可能会因为实际网络环境而有不同的结果
         
         // 常见的内网IP段
@@ -38,11 +35,6 @@ class NetworkUtilsTest {
         
         String localHost = NetworkUtils.getLocalHost(preferredNetworks, null);
         
-        // 验证不为空
-        assertThat(localHost).isNotNull().isNotEmpty();
-        
-        // 如果有匹配的网络，应该返回对应的地址
-        // 验证是合法的IP地址格式
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
     }
     
@@ -53,10 +45,6 @@ class NetworkUtilsTest {
         
         String localHost = NetworkUtils.getLocalHost(null, ignoredInterfaces);
         
-        // 验证不为空
-        assertThat(localHost).isNotNull().isNotEmpty();
-        
-        // 验证是合法的IP地址格式
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
     }
     
@@ -68,10 +56,6 @@ class NetworkUtilsTest {
         
         String localHost = NetworkUtils.getLocalHost(preferredNetworks, ignoredInterfaces);
         
-        // 验证不为空
-        assertThat(localHost).isNotNull().isNotEmpty();
-        
-        // 验证是合法的IP地址格式
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
     }
     
@@ -80,10 +64,6 @@ class NetworkUtilsTest {
         // 测试空的首选网络列表
         String localHost = NetworkUtils.getLocalHost(Collections.emptyList(), null);
         
-        // 验证不为空
-        assertThat(localHost).isNotNull().isNotEmpty();
-        
-        // 验证是合法的IP地址格式
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
     }
     
@@ -92,23 +72,7 @@ class NetworkUtilsTest {
         // 测试空的忽略接口列表
         String localHost = NetworkUtils.getLocalHost(null, Collections.emptyList());
         
-        // 验证不为空
-        assertThat(localHost).isNotNull().isNotEmpty();
-        
-        // 验证是合法的IP地址格式
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
-    }
-    
-    @Test
-    void testGetLocalHostNotLocalhost() {
-        // 确保返回的不是localhost地址
-        String localHost = NetworkUtils.getLocalHost();
-        
-        // 在正常情况下（有网卡），应该不返回127.0.0.1
-        // 但在某些特殊环境下可能会返回127.0.0.1，所以这个断言可能需要根据实际情况调整
-        if (!"127.0.0.1".equals(localHost)) {
-            assertThat(localHost).isNotEqualTo("127.0.0.1");
-        }
     }
     
     @Test
@@ -125,27 +89,11 @@ class NetworkUtilsTest {
     
     @Test
     void testPreferredNetworkPriority() {
-        // 测试首选网络的优先级
-        // 如果机器有多个网卡，首选网络应该优先返回
-        
         // 设置一个通常不会匹配的首选网络
         List<String> preferredNetworks = Arrays.asList("240.240.");
         String localHost = NetworkUtils.getLocalHost(preferredNetworks, null);
         
-        // 如果没有匹配的首选网络，应该返回其他可用地址
-        assertThat(localHost).isNotNull().isNotEmpty();
         assertThat(localHost).matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
-    }
-    
-    @Test
-    void testGetLocalHostIsNotEmpty() {
-        // 最基本的测试：确保不会返回空值或空字符串
-        String localHost = NetworkUtils.getLocalHost();
-        
-        assertThat(localHost)
-                .as("Local host should not be null or empty")
-                .isNotNull()
-                .isNotEmpty();
     }
     
     @Test

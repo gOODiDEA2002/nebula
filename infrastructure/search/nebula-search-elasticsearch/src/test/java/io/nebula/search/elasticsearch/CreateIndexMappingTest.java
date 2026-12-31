@@ -69,7 +69,6 @@ class CreateIndexMappingTest {
 
         CreateIndexRequest request = captureRequest(mapping);
 
-        assertThat(request.mappings()).isNotNull();
         assertThat(request.mappings().properties()).containsKeys("content", "docId");
         assertThat(request.mappings().properties().get("content").isText()).isTrue();
     }
@@ -87,12 +86,10 @@ class CreateIndexMappingTest {
 
         CreateIndexRequest request = captureRequest(mapping);
 
-        assertThat(request.settings()).isNotNull();
         assertThat(request.settings().numberOfShards()).isEqualTo("3");
         // 默认副本仍在（未被用户覆盖）
         assertThat(request.settings().numberOfReplicas()).isEqualTo("1");
         // IK analyzer 进入 analysis
-        assertThat(request.settings().analysis()).isNotNull();
         assertThat(request.settings().analysis().analyzer()).containsKey("ik_analyzer");
     }
 
@@ -101,7 +98,6 @@ class CreateIndexMappingTest {
         CreateIndexRequest request = captureRequest(new IndexMapping());
 
         assertThat(request.mappings()).isNull();
-        assertThat(request.settings()).isNotNull();
         assertThat(request.settings().numberOfShards()).isEqualTo("1");
         assertThat(request.settings().numberOfReplicas()).isEqualTo("1");
     }

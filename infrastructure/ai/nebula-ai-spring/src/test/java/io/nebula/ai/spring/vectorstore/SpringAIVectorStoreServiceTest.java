@@ -168,7 +168,6 @@ class SpringAIVectorStoreServiceTest {
         SearchResult result = vectorStoreService.search(query, topK);
 
         // Then: 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getDocuments()).hasSize(2);
         assertThat(result.getTotalFound()).isEqualTo(2);
         assertThat(result.getQuery()).isEqualTo(query);
@@ -247,7 +246,6 @@ class SpringAIVectorStoreServiceTest {
         SearchResult result = vectorStoreService.search(query, topK, filter);
 
         // Then: 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getDocuments()).hasSize(1);
 
         // 验证 filterExpression 被正确构建
@@ -255,7 +253,6 @@ class SpringAIVectorStoreServiceTest {
         verify(vectorStore).similaritySearch(captor.capture());
 
         SearchRequest capturedRequest = captor.getValue();
-        assertThat(capturedRequest.getFilterExpression()).isNotNull();
         // 过滤表达式应该存在（具体格式由 Spring AI 实现）
         assertThat(capturedRequest.getFilterExpression().toString()).contains("category");
         assertThat(capturedRequest.getFilterExpression().toString()).contains("status");

@@ -86,7 +86,6 @@ class AggregationTest {
         AggregationResult result = searchService.aggregate(query);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getAggregations()).containsKey("category-stats");
     }
@@ -120,7 +119,6 @@ class AggregationTest {
         AggregationResult result = searchService.aggregate(query);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getAggregations()).containsKey("avg-price");
         
@@ -159,7 +157,6 @@ class AggregationTest {
         AggregationResult result = searchService.aggregate(query);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getAggregations()).containsKey("total-sales");
     }
@@ -200,7 +197,6 @@ class AggregationTest {
         AggregationResult result = searchService.aggregate(query);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getAggregations()).containsKey("daily-stats");
     }
@@ -252,7 +248,6 @@ class AggregationTest {
         AggregationResult result = searchService.aggregate(query);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getAggregations()).containsKey("categories");
     }
@@ -287,7 +282,6 @@ class AggregationTest {
         AggregationResult result = searchService.aggregate(query);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getAggregations()).containsKey("avg-price");
     }

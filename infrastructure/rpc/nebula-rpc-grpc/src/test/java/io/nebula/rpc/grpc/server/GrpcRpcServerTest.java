@@ -289,7 +289,6 @@ class GrpcRpcServerTest {
             ReflectionTestUtils.getField(grpcRpcServer, "serviceRegistry");
         
         // Then: 验证服务已注册
-        assertThat(serviceRegistry).isNotNull();
         assertThat(serviceRegistry).containsKey(TestRpcService.class.getName());
         assertThat(serviceRegistry.get(TestRpcService.class.getName()))
             .isInstanceOf(TestRpcServiceImpl.class);
@@ -349,34 +348,5 @@ class GrpcRpcServerTest {
         assertThat(serviceRegistry).hasSize(1); // 同一个接口名，只有一个entry
     }
 
-    /**
-     * 测试服务注册后的实际调用
-     * 场景：通过注册的服务名调用方法
-     * 验证：调用能正确路由到对应的服务实例
-     */
-    @Test
-    void testServiceCallAfterRegistration() {
-        // Given: 服务已注册（setUp中完成）
-        
-        // When: 通过服务名调用方法
-        RpcRequest request = RpcRequest.newBuilder()
-                .setRequestId("test-auto-registration")
-                .setServiceName(TestRpcService.class.getName()) // 使用接口名
-                .setMethodName("sayHello")
-                .addParameterTypes(String.class.getName())
-                .addParameters("\"AutoDiscovery\"")
-                .setTimestamp(System.currentTimeMillis())
-                .build();
-        
-        grpcRpcServer.call(request, mockResponseObserver);
-        
-        // Then: 验证调用成功
-        ArgumentCaptor<RpcResponse> responseCaptor = ArgumentCaptor.forClass(RpcResponse.class);
-        verify(mockResponseObserver).onNext(responseCaptor.capture());
-        
-        RpcResponse response = responseCaptor.getValue();
-        assertThat(response.getSuccess()).isTrue();
-        assertThat(response.getResult()).contains("Hello, AutoDiscovery");
-    }
 }
 

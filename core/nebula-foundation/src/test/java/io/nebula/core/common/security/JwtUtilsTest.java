@@ -31,7 +31,6 @@ class JwtUtilsTest {
     void testGenerateKey() {
         SecretKey key = JwtUtils.generateKey();
         
-        assertThat(key).isNotNull();
         assertThat(key.getAlgorithm()).isEqualTo("HmacSHA256");
         assertThat(key.getEncoded()).isNotEmpty();
     }
@@ -40,7 +39,6 @@ class JwtUtilsTest {
     void testKeyToBase64() {
         String base64Key = JwtUtils.keyToBase64(testKey);
         
-        assertThat(base64Key).isNotNull();
         assertThat(base64Key).isNotEmpty();
         assertThat(base64Key).isBase64();
     }
@@ -50,7 +48,6 @@ class JwtUtilsTest {
         String base64Key = JwtUtils.keyToBase64(testKey);
         SecretKey restoredKey = JwtUtils.keyFromBase64(base64Key);
         
-        assertThat(restoredKey).isNotNull();
         assertThat(restoredKey.getEncoded()).isEqualTo(testKey.getEncoded());
     }
     
@@ -62,7 +59,6 @@ class JwtUtilsTest {
     void testGenerateToken() {
         String token = JwtUtils.generateToken("user-123", testKey);
         
-        assertThat(token).isNotNull();
         assertThat(token).isNotEmpty();
         assertThat(token.split("\\.")).hasSize(3);  // JWT格式：header.payload.signature
     }
@@ -75,7 +71,6 @@ class JwtUtilsTest {
         
         String token = JwtUtils.generateToken("user-123", claims, testKey);
         
-        assertThat(token).isNotNull();
         assertThat(token).isNotEmpty();
     }
     
@@ -85,7 +80,6 @@ class JwtUtilsTest {
         
         String token = JwtUtils.generateToken("user-123", null, expiration, testKey);
         
-        assertThat(token).isNotNull();
         assertThat(token).isNotEmpty();
     }
     
@@ -99,7 +93,6 @@ class JwtUtilsTest {
         
         JwtParseResult result = JwtUtils.parseToken(token, testKey);
         
-        assertThat(result).isNotNull();
         assertThat(result.isValid()).isTrue();
         assertThat(result.getSubject()).isEqualTo("user-123");
         assertThat(result.getIssuer()).isEqualTo("nebula");
@@ -278,7 +271,6 @@ class JwtUtilsTest {
         JwtParseResult result = JwtUtils.parseToken(token, testKey);
         Duration remaining = result.getRemainingTime();
         
-        assertThat(remaining).isNotNull();
         assertThat(remaining.toMinutes()).isCloseTo(60, within(1L));
     }
     

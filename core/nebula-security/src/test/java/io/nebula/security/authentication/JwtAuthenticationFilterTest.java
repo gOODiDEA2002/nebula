@@ -49,7 +49,6 @@ class JwtAuthenticationFilterTest {
 
         // 处理期间已填充
         Authentication auth = during.get();
-        assertThat(auth).isNotNull();
         assertThat(auth.isAuthenticated()).isTrue();
         UserPrincipal principal = (UserPrincipal) auth.getPrincipal();
         assertThat(principal.getUserId()).isEqualTo(42L);

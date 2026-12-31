@@ -53,7 +53,6 @@ class FileMetadataTest {
         ObjectMetadata metadata = storageService.getObjectMetadata(bucket, key);
         
         // 验证元数据
-        assertThat(metadata).isNotNull();
         assertThat(metadata.getContentLength()).isEqualTo(1024L);
         assertThat(metadata.getContentType()).isEqualTo("text/plain");
         assertThat(metadata.getEtag()).isEqualTo("abc123");
@@ -79,7 +78,6 @@ class FileMetadataTest {
         
         ObjectMetadata metadata = storageService.getObjectMetadata(bucket, key);
         
-        assertThat(metadata).isNotNull();
         assertThat(metadata.getContentLength()).isEqualTo(2048L);
         assertThat(metadata.getUserMetadata()).isNotNull(); // 应该返回空Map而不是null
     }

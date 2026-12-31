@@ -22,7 +22,6 @@ class IdGeneratorTest {
     void testUuidGeneration() {
         String uuid = IdGenerator.uuid();
         
-        assertThat(uuid).isNotNull();
         assertThat(uuid).hasSize(36);  // 标准UUID长度：8-4-4-4-12 = 36
         assertThat(uuid).matches("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$");
     }
@@ -31,7 +30,6 @@ class IdGeneratorTest {
     void testUuidSimple() {
         String uuid = IdGenerator.uuidSimple();
         
-        assertThat(uuid).isNotNull();
         assertThat(uuid).hasSize(32);  // 无横线UUID长度：32
         assertThat(uuid).matches("^[a-f0-9]{32}$");
         assertThat(uuid).doesNotContain("-");
@@ -41,7 +39,6 @@ class IdGeneratorTest {
     void testUuidUpper() {
         String uuid = IdGenerator.uuidUpper();
         
-        assertThat(uuid).isNotNull();
         assertThat(uuid).hasSize(36);
         assertThat(uuid).matches("^[A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}$");
         assertThat(uuid).isUpperCase();
@@ -75,7 +72,6 @@ class IdGeneratorTest {
     void testSnowflakeIdString() {
         String id = IdGenerator.snowflakeIdString();
         
-        assertThat(id).isNotNull();
         assertThat(id).matches("^\\d+$");  // 纯数字字符串
         assertThat(Long.parseLong(id)).isPositive();
     }
@@ -136,7 +132,6 @@ class IdGeneratorTest {
     void testOrderNo() {
         String orderNo = IdGenerator.orderNo();
         
-        assertThat(orderNo).isNotNull();
         assertThat(orderNo).hasSize(20);  // yyyyMMddHHmmss(14位) + 6位随机数
         assertThat(orderNo).matches("^\\d{20}$");
     }
@@ -156,7 +151,6 @@ class IdGeneratorTest {
     void testUserId() {
         String userId = IdGenerator.userId();
         
-        assertThat(userId).isNotNull();
         assertThat(userId).hasSize(8);
         assertThat(userId.charAt(0)).isBetween('A', 'Z');  // 首字母大写
     }
@@ -165,7 +159,6 @@ class IdGeneratorTest {
     void testPrefixedId() {
         String id = IdGenerator.prefixedId("USER", 10);
         
-        assertThat(id).isNotNull();
         assertThat(id).startsWith("USER");
         assertThat(id).hasSize(14);  // USER(4) + 10位
     }
@@ -185,7 +178,6 @@ class IdGeneratorTest {
     void testPrefixedNumericId() {
         String id = IdGenerator.prefixedNumericId("ORDER", 10);
         
-        assertThat(id).isNotNull();
         assertThat(id).startsWith("ORDER");
         assertThat(id).hasSize(15);  // ORDER(5) + 10位
         
@@ -198,7 +190,6 @@ class IdGeneratorTest {
     void testShortId() {
         String id = IdGenerator.shortId();
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(8);  // 默认8位
         assertThat(id).matches("^[0-9A-Za-z]+$");
     }
@@ -207,7 +198,6 @@ class IdGeneratorTest {
     void testShortIdWithLength() {
         String id = IdGenerator.shortId(12);
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(12);
         assertThat(id).matches("^[0-9A-Za-z]+$");
     }
@@ -220,7 +210,6 @@ class IdGeneratorTest {
     void testNumericId() {
         String id = IdGenerator.numericId(10);
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(10);
         assertThat(id).matches("^\\d{10}$");
         assertThat(id.charAt(0)).isNotEqualTo('0');  // 第一位不能为0
@@ -241,7 +230,6 @@ class IdGeneratorTest {
     void testAlphanumericId() {
         String id = IdGenerator.alphanumericId(16);
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(16);
         assertThat(id).matches("^[0-9A-Za-z]+$");
     }
@@ -269,7 +257,6 @@ class IdGeneratorTest {
     void testTimestampIdString() {
         String id = IdGenerator.timestampIdString();
         
-        assertThat(id).isNotNull();
         assertThat(id).matches("^\\d{13}$");  // 13位时间戳（毫秒）
     }
     
@@ -284,7 +271,6 @@ class IdGeneratorTest {
         
         IdGenerator.IdInfo info = generator.parseId(id);
         
-        assertThat(info).isNotNull();
         assertThat(info.getWorkerId()).isEqualTo(5);
         assertThat(info.getDatacenterId()).isEqualTo(10);
         assertThat(info.getTimestamp()).isGreaterThan(1640995200000L);

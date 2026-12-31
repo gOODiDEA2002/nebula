@@ -92,7 +92,6 @@ class AgentMetricsAutoConfigurationTest {
             assertThat(registry.find(MicrometerAgentMetrics.POOL_ACTIVE).gauges())
                     .extracting(gauge -> gauge.getId().getTag("pool")).containsExactlyInAnyOrder("model", "source", "rag");
             var gauge = registry.find(MicrometerAgentMetrics.POOL_QUEUED).tag("pool", "rag").gauge();
-            assertThat(gauge).isNotNull();
             assertThat(gauge.value()).isZero();
         });
     }

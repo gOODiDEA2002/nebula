@@ -65,7 +65,6 @@ class SpringAIEmbeddingServiceTest {
         EmbeddingResponse response = embeddingService.embed(text);
 
         // Then: 验证结果
-        assertThat(response).isNotNull();
         assertThat(response.getEmbeddings()).hasSize(1);
         assertThat(response.getFirstVector()).hasSize(1536);
         assertThat(response.getTimestamp()).isNotNull();
@@ -111,7 +110,6 @@ class SpringAIEmbeddingServiceTest {
         EmbeddingResponse response = embeddingService.embed(texts);
 
         // Then: 验证结果
-        assertThat(response).isNotNull();
         assertThat(response.getEmbeddings()).hasSize(10);
         assertThat(response.getAllVectors()).hasSize(10);
         

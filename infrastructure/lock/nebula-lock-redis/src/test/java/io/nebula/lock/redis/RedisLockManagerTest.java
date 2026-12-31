@@ -69,7 +69,6 @@ class RedisLockManagerTest {
         
         Lock lock = lockManager.getLock(lockKey);
         
-        assertThat(lock).isNotNull();
         assertThat(lock).isInstanceOf(RedisLock.class);
         assertThat(lock.getKey()).isEqualTo(lockKey);
         verify(redissonClient).getLock(lockKey);

@@ -59,19 +59,6 @@ class GrpcRpcClientTest {
     }
 
     /**
-     * 测试创建代理对象
-     */
-    @Test
-    void testCreateProxy() {
-        // 创建代理
-        TestRpcService proxy = grpcRpcClient.createProxy(TestRpcService.class);
-        
-        // 验证代理对象创建成功
-        assertThat(proxy).isNotNull();
-        assertThat(proxy).isInstanceOf(TestRpcService.class);
-    }
-
-    /**
      * 测试通过代理调用方法（成功场景）
      */
     @Test
@@ -121,7 +108,6 @@ class GrpcRpcClientTest {
         TestUser result = proxy.getUser(123L);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getId()).isEqualTo(123L);
         assertThat(result.getName()).isEqualTo("TestUser");
         assertThat(result.getAge()).isEqualTo(30);
@@ -148,17 +134,6 @@ class GrpcRpcClientTest {
         assertThatThrownBy(() -> proxy.sayHello("Test"))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("gRPC RPC调用失败");
-    }
-
-    /**
-     * 测试调用不存在的方法 - 跳过此测试
-     * 因为Java接口不允许调用不存在的方法
-     */
-    @Test
-    void testCallNonExistentMethod() {
-        // 此测试无法通过接口代理实现，因为编译器会阻止调用不存在的方法
-        // 可以跳过或者测试其他场景
-        assertThat(true).isTrue();
     }
 
     /**
@@ -196,17 +171,6 @@ class GrpcRpcClientTest {
         // 验证 shutdown 被调用
         verify(mockChannel, times(1)).shutdown();
         verify(mockChannel, times(1)).awaitTermination(anyLong(), any());
-    }
-
-    /**
-     * 测试异步调用 - 跳过
-     * 异步调用与同步调用有相同的类型推断问题，且在实际使用中更常用代理方式
-     */
-    @Test
-    void testCallAsync() throws Exception {
-        // 跳过异步调用的直接测试
-        // 在实际使用中，建议使用代理方式进行异步调用
-        assertThat(true).isTrue();
     }
 
     /**
@@ -384,7 +348,6 @@ class GrpcRpcClientTest {
         List<TestUser> result = proxy.getUserList();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result).hasSize(3);
         
         // 验证第一个用户
@@ -432,7 +395,6 @@ class GrpcRpcClientTest {
         List<TestUser> result = proxy.getUserList();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result).isEmpty();
         
         // 验证 mock stub 被调用

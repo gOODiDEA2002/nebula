@@ -144,7 +144,6 @@ class SearchServiceCollectionSwitcherTest {
                 new SearchServiceIndexTargetFactory(searchService, "standard", "standard");
         assertThat(factory.name()).isEqualTo(SearchServiceIndexSink.NAME);
         IndexSink sink = factory.sinkFor("chunks-g2");
-        assertThat(sink).isNotNull();
         assertThat(sink.name()).isEqualTo(SearchServiceIndexSink.NAME);
     }
 }

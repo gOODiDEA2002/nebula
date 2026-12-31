@@ -142,7 +142,6 @@ class DelayMessageConsumerTest {
         
         // 验证context信息
         DelayMessageContext context = capturedContext.get();
-        assertThat(context).isNotNull();
         assertThat(context.getMessageId()).isEqualTo(messageId);
         assertThat(context.getOriginalTopic()).isEqualTo("test.topic");
         assertThat(context.getOriginalQueue()).isEqualTo("test.queue");
@@ -316,7 +315,6 @@ class DelayMessageConsumerTest {
         
         // 验证DelayMessageContext信息
         DelayMessageContext context = capturedContext.get();
-        assertThat(context).isNotNull();
         assertThat(context.getMessageId()).isEqualTo("msg-456");
         assertThat(context.getOriginalTopic()).isEqualTo("test.topic");
         assertThat(context.getOriginalQueue()).isEqualTo("test.queue");
