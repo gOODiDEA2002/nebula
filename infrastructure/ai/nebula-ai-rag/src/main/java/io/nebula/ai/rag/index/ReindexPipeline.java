@@ -108,8 +108,15 @@ public class ReindexPipeline {
         ReindexReport report = new ReindexReport(to);
         IndexGenerationBinding binding;
         List<SourceDocument> snapshot;
+        Map<String, StructureParser> table;
         try {
             snapshot = IndexPlanner.readSnapshot(source, state.getSourceName());
+            table = IndexingPipeline.parserTable(parsers);
+            var preflight = IndexingPipeline.validateFormats(sourceName, snapshot, table);
+            if (preflight.getFailed() != 0) {
+                report.setIndexRun(preflight);
+                return fail(report, ReindexReport.STAGE_PREPARE, new IllegalArgumentException(preflight.toComparableSummary()));
+            }
             binding = prepareGeneration(state, to);
         } catch (Exception e) {
             return fail(report, ReindexReport.STAGE_PREPARE, e);
@@ -117,7 +124,7 @@ public class ReindexPipeline {
 
         try {
             List<IndexSink> sinks = GenerationRouting.bind(targets, binding, true);
-            var pipeline = new IndexingPipeline(parsers, packOptions, sinks, stateRepository, planner);
+            var pipeline = new IndexingPipeline(packOptions, sinks, stateRepository, planner, List.of(), table);
             var indexRun = pipeline.runPartition(state.getSourceName(), snapshot,
                     GenerationRouting.partition(state.getSourceName(), to),
                     sinks, stateFormat);

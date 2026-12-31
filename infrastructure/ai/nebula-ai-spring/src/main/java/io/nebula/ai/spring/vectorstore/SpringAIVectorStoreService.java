@@ -23,7 +23,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
@@ -249,32 +248,37 @@ public class SpringAIVectorStoreService implements VectorStoreService {
             return List.of();
         }
         NativeVectorStore backend = requireNativeStore();
+        boolean nativeUuid = nativeUuidMode();
         Map<String, String> requested = new LinkedHashMap<>();
+        List<String> lookup = new ArrayList<>(ids.size());
         for (String id : ids) {
             requireId(id);
             String nativeId = mapping == null ? backend.nativeId(id) : mapping.toPointId(id);
+            lookup.add(nativeId);
             String previous = requested.putIfAbsent(nativeId, id);
-            if (previous != null && !previous.equals(id)) {
+            if (!nativeUuid && previous != null && !previous.equals(id)) {
                 throw new VectorStoreException("多个业务 ID 指向同一向量主键: " + nativeId);
             }
         }
 
         List<String> keys = new ArrayList<>(requested.keySet());
-        Map<String, Document> found = new HashMap<>();
+        Map<String, NativeVectorStore.Row> found = new HashMap<>();
         try {
             for (int i = 0; i < keys.size(); i += READ_BATCH_SIZE) {
                 var batch = keys.subList(i, Math.min(i + READ_BATCH_SIZE, keys.size()));
                 var pending = new HashSet<>(batch);
                 for (var row : backend.read(batch)) {
-                    String id = requested.get(row.id());
-                    if (!pending.remove(row.id())) {
+                    String key = nativeUuid ? backend.nativeId(row.id()) : row.id();
+                    String id = requested.get(key);
+                    if (!pending.remove(key)) {
                         throw new VectorStoreException("向量库返回了未请求或重复的主键: " + row.id());
                     }
-                    verifyId(row, "nebula_id", id);
+                    if (nativeUuid) nativeSearchId(key, row.metadata());
+                    else verifyId(row, "nebula_id", id);
                     if (mapping != null) {
                         verifyId(row, mapping.getOriginalDocIdField(), id);
                     }
-                    found.put(id, Document.builder().id(id).content(row.content()).metadata(row.metadata()).build());
+                    found.put(key, row);
                 }
             }
         } catch (VectorStoreException e) {
@@ -282,7 +286,31 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         } catch (RuntimeException e) {
             throw new VectorStoreException("按主键读取向量文档失败: " + getCollectionName(), e);
         }
-        return ids.stream().map(found::get).filter(Objects::nonNull).collect(Collectors.toList());
+        List<Document> result = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i++) {
+            var row = found.get(lookup.get(i));
+            if (row != null) {
+                result.add(Document.builder().id(ids.get(i)).content(row.content()).metadata(row.metadata()).build());
+            }
+        }
+        return result;
+    }
+
+    private boolean nativeUuidMode() {
+        return mapping == null && nativeStore instanceof NativeQdrantVectorStore;
+    }
+
+    // 物理 UUID 按规范形式核对。搜索保留写入时的拼写，数值点仍按原值校验。
+    private String nativeSearchId(String pointId, Map<String, Object> metadata) {
+        if (!metadata.containsKey("nebula_id")) return pointId;
+        if (metadata.get("nebula_id") instanceof String original) {
+            if (pointId.equals(original)) return original;
+            if (pointId.equalsIgnoreCase(original)) {
+                nativeStore.nativeId(pointId);
+                return original;
+            }
+        }
+        throw new VectorStoreException("文档身份冲突: " + pointId + ", nebula_id");
     }
 
     private static void verifyId(NativeVectorStore.Row row, String field, String id) {
@@ -563,7 +591,8 @@ public class SpringAIVectorStoreService implements VectorStoreService {
             }
             id = businessId;
         }
-        verifyId(row, "nebula_id", id);
+        if (nativeUuidMode()) id = nativeSearchId(id, row.metadata());
+        else verifyId(row, "nebula_id", id);
         var document = Document.builder().id(id).content(row.content()).metadata(row.metadata()).build();
         return SearchResult.DocumentResult.fromDocument(document, hit.score());
     }
@@ -660,7 +689,8 @@ public class SpringAIVectorStoreService implements VectorStoreService {
      */
     private Document convertToNebulaDocument(org.springframework.ai.document.Document springDocument) {
         return Document.builder()
-                .id(springDocument.getId())
+                .id(nativeUuidMode() ? nativeSearchId(springDocument.getId(), springDocument.getMetadata())
+                        : springDocument.getId())
                 .content(springDocument.getText())
                 .metadata(springDocument.getMetadata())
                 .build();

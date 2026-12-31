@@ -340,4 +340,36 @@ class AsyncRpcExecutionManagerTest {
         String execute(String input);
         @AsyncRpc(retry = true, timeout = 1) int retried();
     }
+
+    @Test
+    void cancelRejectsWrongIdentityWithoutWritingEitherRecord() {
+        var other = AsyncRpcExecution.builder().executionId("B").status(ExecutionStatus.PENDING).build();
+        var legacy = mock(AsyncExecutionStorage.class);
+        when(legacy.findById("A")).thenReturn(other);
+        var versioned = mock(ConditionalAsyncExecutionStorage.class);
+        when(versioned.findSnapshot("A")).thenReturn(new Snapshot(other, "v1"), new Snapshot(null, "v2"));
+        for (var storage : List.of(legacy, versioned)) {
+            try (var manager = new AsyncRpcExecutionManager(storage, Runnable::run, JsonMapper.builder().build())) {
+                assertThat(manager.cancel("A")).isFalse();
+                assertThat(manager.cancel("A")).isFalse();
+                assertThat(manager.cancel(" ")).isFalse();
+                assertThat(manager.cancel(null)).isFalse();
+                verify(storage, org.mockito.Mockito.never()).save(any());
+            }
+        }
+        verify(versioned, org.mockito.Mockito.never()).replace(any(), any());
+        assertThat(other.getStatus()).isEqualTo(ExecutionStatus.PENDING);
+    }
+
+    @Test
+    void cancelStopsWhenReadBackReturnsAnotherExecution() {
+        var storage = mock(ConditionalAsyncExecutionStorage.class);
+        var a = AsyncRpcExecution.builder().executionId("A").status(ExecutionStatus.PENDING).build();
+        when(storage.findSnapshot("A")).thenReturn(new Snapshot(a, "1"),
+                new Snapshot(a.toBuilder().executionId("B").build(), "2"));
+        try (var manager = new AsyncRpcExecutionManager(storage, Runnable::run, JsonMapper.builder().build())) {
+            assertThat(manager.cancel("A")).isFalse();
+        }
+        verify(storage).replace(any(), any());
+    }
 }

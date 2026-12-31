@@ -186,4 +186,63 @@ class CacheCompatibilityTest {
         assertThatThrownBy(manager::clearL2).isSameAs(failure);
         verify(template, never()).delete(anyCollection());
     }
+
+    @Test
+    void inheritedAsyncWritesPropagateTimedOverrideFailureAndEvictUnconfirmedValues() {
+        var calls = new AtomicInteger();
+        var extension = new DefaultCacheManager(new RedisTemplate<>()) {
+            @Override public void set(String key, Object value, Duration ttl) {
+                calls.incrementAndGet();
+                if ("fail".equals(value)) throw new IllegalArgumentException("fail");
+            }
+        };
+        var manager = new MultiLevelCacheManager(local, extension);
+        local.set("k", "old");
+        manager.setAsync("k", "rejected").join();
+        assertThat(local.exists("k")).isFalse();
+        local.set("k", "old");
+        assertThatThrownBy(() -> manager.setAsync("k", "fail").join())
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+        assertThat(local.exists("k")).isFalse();
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void inheritedAsyncMutationsPreferMoreSpecificConfirmations() {
+        class Legacy extends DefaultCacheManager {
+            Legacy() { super(new RedisTemplate<>()); }
+            @Override public void set(String key, Object value) { fail("legacy"); }
+            @Override public void set(String key, Object value, Duration ttl) { fail("legacy"); }
+            @Override public boolean delete(String key) { throw new AssertionError("legacy"); }
+        }
+        var calls = new AtomicInteger();
+        var extension = new Legacy() {
+            @Override public void setConfirmed(String key, Object value, Duration ttl) { calls.incrementAndGet(); }
+            @Override public boolean deleteConfirmed(String key) { calls.incrementAndGet(); return false; }
+        };
+        extension.setAsync("k", "v").join();
+        var manager = new MultiLevelCacheManager(local, extension);
+        manager.setAsync("k", "v").join();
+        assertThat(local.get("k", String.class)).contains("v");
+        assertThat(manager.deleteAsync("k").join()).isFalse();
+        assertThat(calls).hasValue(3);
+    }
+
+    @Test
+    void proxyExposesOnlyMarkerNotBusinessValueThroughObjectRead() {
+        var proxy = (CacheManager) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{CacheManager.class}, (instance, method, args) -> {
+                    if (method.getName().equals("getName")) return "proxy";
+                    assertThat(method.getName()).isEqualTo("get");
+                    if (args[1] == String.class) return java.util.Optional.empty();
+                    return java.util.Optional.of("empty".equals(args[0]) ? MultiLevelCacheManager.NULL_SENTINEL : "hidden");
+                });
+        config.setNullCachingEnabled(true);
+        config.setL2WriteEnabled(false);
+        var manager = new MultiLevelCacheManager(local, proxy, config);
+        local.set("k", "old");
+        assertThat(manager.get("k", String.class)).isEmpty();
+        assertThat(manager.getOrSet("k", String.class, () -> "filtered")).isEqualTo("filtered");
+        assertThat(manager.getOrSet("empty", String.class, () -> "unexpected")).isNull();
+    }
 }

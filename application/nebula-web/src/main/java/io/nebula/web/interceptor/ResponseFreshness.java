@@ -23,7 +23,13 @@ record ResponseFreshness(int ttlSeconds, long initialAgeMillis) {
     static boolean bypass(HttpServletRequest request) {
         var values = request.getHeaders("Cache-Control");
         if (!values.hasMoreElements()) {
-            return "no-cache".equalsIgnoreCase(request.getHeader("Pragma"));
+            var pragmas = request.getHeaders("Pragma");
+            while (pragmas.hasMoreElements()) {
+                for (String directive : directives(pragmas.nextElement())) {
+                    if ("no-cache".equals(name(directive))) return true;
+                }
+            }
+            return false;
         }
         while (values.hasMoreElements()) {
             for (String directive : directives(values.nextElement())) {

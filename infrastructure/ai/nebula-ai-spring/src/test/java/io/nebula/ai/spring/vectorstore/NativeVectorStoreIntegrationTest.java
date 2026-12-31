@@ -436,4 +436,27 @@ class NativeVectorStoreIntegrationTest {
             api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
         }
     }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
+    void nativeUuidUsesStoredSpellingForSearchAndRequestedSpellingForLookup() throws Exception {
+        int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
+        try (var client = new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false)
+                .withTimeout(Duration.ofSeconds(30)).build())) {
+            var service = service(QdrantVectorStoreFactory.create(client, model, collection, false, false, null, null));
+            service.createCollection(4);
+            try {
+                String upper = "BABABABA-1111-2222-3333-444444444444";
+                String lower = upper.toLowerCase(java.util.Locale.ROOT);
+                when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+                assertThat(service.update(Document.simple(upper, "fixed"))).isTrue();
+                assertThat(service.searchByVector(List.of(1d, 0d, 0d, 0d), 1).getDocumentIds()).containsExactly(upper);
+                assertThat(service.exists(lower)).isTrue();
+                assertThat(service.getAll(List.of(lower, upper, lower))).extracting(Document::getId)
+                        .containsExactly(lower, upper, lower);
+            } finally {
+                client.deleteCollectionAsync(collection).get();
+            }
+        }
+    }
 }

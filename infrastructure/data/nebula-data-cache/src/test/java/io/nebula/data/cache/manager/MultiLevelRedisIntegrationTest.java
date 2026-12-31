@@ -666,4 +666,166 @@ class MultiLevelRedisIntegrationTest {
         assertThat(first.exists("shown")).isFalse();
         assertThat(manager.get("shown", String.class)).contains("decoded");
     }
+
+    @Test
+    void inheritedAsyncMutationsHonorLegacyOverrides() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var deleted = new AtomicInteger();
+        class Legacy extends DefaultCacheManager {
+            Legacy() { super(template); }
+            @Override public boolean delete(String key) { deleted.incrementAndGet(); return false; }
+            @Override public void set(String key, Object value) { super.set(key, "plain-" + value); }
+            @Override public void set(String key, Object value, Duration ttl) {
+                super.set(key, "timed-" + value, ttl);
+            }
+        }
+        var extension = new Legacy() {};
+        extension.setKeyPrefix(prefix);
+        var manager = new MultiLevelCacheManager(first, extension);
+        remote.set("preserved", "original");
+        first.set("preserved", "original");
+        assertThat(extension.deleteAsync("preserved").join()).isFalse();
+        assertThat(manager.deleteAsync("preserved").join()).isFalse();
+        assertThat(deleted).hasValue(2);
+        assertThat(first.exists("preserved")).isFalse();
+        assertThat(remote.get("preserved", String.class)).contains("original");
+
+        extension.setAsync("k", "a").join();
+        assertThat(remote.get("k", String.class)).contains("plain-a");
+        first.set("k", "old");
+        manager.setAsync("k", "b").join();
+        assertThat(first.exists("k")).isFalse();
+        assertThat(remote.get("k", String.class)).contains("timed-b");
+        assertThat(remote.getExpire("k")).isPositive();
+        assertThat(extension.getOrSet("auto", String.class, () -> "value")).isEqualTo("value");
+        assertThat(remote.exists("auto")).isFalse();
+    }
+
+    @Test
+    void plainOnlyExtensionRetainsOwnTtlAndRejectsExplicitExpiry() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var calls = new AtomicInteger();
+        var extension = new DefaultCacheManager(template) {
+            @Override public void set(String key, Object value) {
+                calls.incrementAndGet();
+                super.set(key, "wrapped-" + value, Duration.ofSeconds(2));
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        var manager = new MultiLevelCacheManager(first, extension);
+        manager.setAsync("k", "a").join();
+        assertThat(calls).hasValue(1);
+        assertThat(first.exists("k")).isFalse();
+        assertThat(remote.getExpire("k")).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(2));
+        assertThatThrownBy(() -> extension.setAsync("k", "b", Duration.ofSeconds(5)).join())
+                .hasCauseInstanceOf(UnsupportedOperationException.class);
+        assertThat(calls).hasValue(1);
+        assertThat(remote.get("k", String.class)).contains("wrapped-a");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void typedFiltersCannotBeBypassedByObjectReads(boolean cacheNulls) throws Exception {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var extension = new DefaultCacheManager(template) {
+            @Override public <T> java.util.Optional<T> get(String key, Class<T> type) {
+                return type == String.class ? java.util.Optional.empty() : super.get(key, type);
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        config.setNullCachingEnabled(cacheNulls);
+        var manager = new MultiLevelCacheManager(first, extension, config);
+        remote.set("protected", "secret");
+        first.set("protected", "stale");
+        assertThat(manager.get("protected", String.class)).isEmpty();
+        assertThat(manager.getAsync("protected", String.class).join()).isEmpty();
+        assertThat(manager.getOrSet("protected", String.class, () -> "filtered")).isEqualTo("filtered");
+        assertThat(remote.get("protected", String.class)).contains("secret");
+        if (cacheNulls) {
+            remote.set("empty", MultiLevelCacheManager.NULL_SENTINEL);
+            assertThat(manager.getOrSet("empty", String.class, () -> "unexpected")).isNull();
+        }
+
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var leader = new FutureTask<>(() -> manager.getOrSet("race", Object.class, () -> {
+            entered.complete(null);
+            release.join();
+            return "original";
+        }));
+        var waiter = new FutureTask<>(() -> manager.getOrSet("race", String.class, () -> "filtered"));
+        Thread.ofPlatform().daemon().start(leader);
+        try {
+            entered.get(3, TimeUnit.SECONDS);
+            Thread waiting = Thread.ofPlatform().daemon().start(waiter);
+            await().atMost(Duration.ofSeconds(3)).until(() -> waiting.getState() == Thread.State.WAITING);
+        } finally {
+            release.complete(null);
+        }
+        assertThat(leader.get(3, TimeUnit.SECONDS)).isEqualTo("original");
+        assertThat(waiter.get(3, TimeUnit.SECONDS)).isEqualTo("filtered");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void standaloneFillPreservesStructuredKeysAndConcurrentValues(boolean timed) throws Exception {
+        var reader = new StringRedisTemplate(factory);
+        var ttl = Duration.ofSeconds(10);
+        for (String key : List.of("hash", "list", "set", "zset")) {
+            String full = prefix + key;
+            switch (key) {
+                case "hash" -> reader.opsForHash().put(full, "field", "v");
+                case "list" -> reader.opsForList().leftPush(full, "v");
+                case "set" -> reader.opsForSet().add(full, "v");
+                case "zset" -> reader.opsForZSet().add(full, "v", 1);
+            }
+            reader.expire(full, ttl);
+            byte[] previous = reader.dump(full);
+            String value = timed ? remote.getOrSet(key, String.class, () -> "loaded", ttl)
+                    : remote.getOrSet(key, String.class, () -> "loaded");
+            assertThat(value).isEqualTo("loaded");
+            assertThat(reader.dump(full)).isEqualTo(previous);
+            assertThat(reader.getExpire(full, TimeUnit.MILLISECONDS)).isPositive().isLessThanOrEqualTo(ttl.toMillis());
+        }
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var load = new FutureTask<>(() -> remote.getOrSet("key", String.class, () -> {
+            entered.complete(null);
+            release.join();
+            return "old";
+        }, ttl));
+        Thread.ofPlatform().daemon().start(load);
+        try {
+            entered.get(3, TimeUnit.SECONDS);
+            remote.set("key", "winner");
+        } finally {
+            release.complete(null);
+        }
+        assertThat(load.get(3, TimeUnit.SECONDS)).isEqualTo("old");
+        assertThat(remote.get("key", String.class)).contains("winner");
+        assertThat(remote.getOrSet("中文", String.class, () -> "值", ttl)).isEqualTo("值");
+        assertThat(remote.get("中文", String.class)).contains("值");
+        assertThat(remote.getExpire("中文")).isPositive().isLessThanOrEqualTo(ttl);
+        assertThat(remote.getOrSet("empty", String.class, () -> null)).isNull();
+        assertThat(remote.exists("empty")).isFalse();
+    }
+
+    @Test
+    void healthCheckDoesNotOverwriteBusinessKeys() {
+        var reader = new StringRedisTemplate(factory);
+        String full = prefix + "health:check";
+        reader.opsForHash().put(full, "field", "value");
+        assertThat(remote.isAvailable()).isTrue();
+        assertThat(reader.opsForHash().get(full, "field")).isEqualTo("value");
+        reader.delete(full);
+        remote.set("health:check", "business", Duration.ofSeconds(20));
+        assertThat(java.util.stream.IntStream.range(0, 8).parallel().allMatch(i -> remote.isAvailable())).isTrue();
+        assertThat(remote.get("health:check", String.class)).contains("business");
+        assertThat(remote.getExpire("health:check")).isGreaterThan(Duration.ofSeconds(10));
+        await().atMost(Duration.ofSeconds(4)).untilAsserted(() ->
+                assertThat(remote.keys("*")).containsExactly("health:check"));
+    }
 }

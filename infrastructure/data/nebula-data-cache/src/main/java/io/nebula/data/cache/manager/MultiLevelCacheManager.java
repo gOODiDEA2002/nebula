@@ -1,10 +1,10 @@
 package io.nebula.data.cache.manager;
 
 import io.nebula.data.cache.manager.impl.DefaultCacheManager;
+import io.nebula.data.cache.manager.impl.RedisCacheMethods;
 import io.nebula.data.cache.sync.CacheInvalidationBroadcaster;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.Assert;
-import org.springframework.util.ClassUtils;
 
 import java.time.Duration;
 import java.util.*;
@@ -44,7 +44,10 @@ public class MultiLevelCacheManager implements CacheManager {
     private final CacheManager l1Cache;    // 本地缓存（L1）
     private final CacheManager l2Cache;    // 远程缓存（L2）
     private final MultiLevelCacheConfig config;
-    private final BackendMethods methods;
+    private final RedisCacheMethods methods;
+    private final boolean customRead;
+    private final boolean asyncTtl;
+    private final boolean publishAsync;
     
     private final CacheWriteOrder<Load> writes = new CacheWriteOrder<>();
     // 按进入顺序保存本线程拥有的加载，末项是发起下一次嵌套调用的父加载。
@@ -58,6 +61,12 @@ public class MultiLevelCacheManager implements CacheManager {
     }
 
     private static final class Load {
+        private final Class<?> type;
+
+        private Load(Class<?> type) {
+            this.type = type;
+        }
+
         // 同步嵌套调用只会同时依赖一个子加载。该字段只在 dependencies 锁下访问。
         private Load child;
         private boolean publishing;
@@ -119,7 +128,11 @@ public class MultiLevelCacheManager implements CacheManager {
         this.l1Cache = l1Cache;
         this.l2Cache = l2Cache;
         this.config = config;
-        this.methods = METHODS.get(l2Cache.getClass());
+        this.methods = l2Cache instanceof DefaultCacheManager redis ? RedisCacheMethods.of(redis) : null;
+        boolean proxy = java.lang.reflect.Proxy.isProxyClass(l2Cache.getClass());
+        this.customRead = methods != null ? methods.customRead() : proxy;
+        this.asyncTtl = methods != null ? methods.asyncTtl() : !proxy && l2Cache instanceof AsyncTtlCache;
+        this.publishAsync = methods != null ? methods.publishAsync() : asyncTtl;
         Arrays.setAll(stripes, i -> new Stripe());
         
         log.info("MultiLevelCacheManager initialized with L1: {}, L2: {}", 
@@ -248,17 +261,16 @@ public class MultiLevelCacheManager implements CacheManager {
     }
     
     private boolean requiresCustomRead() {
-        return config.isL2ReadEnabled() && !methods.snapshot();
+        return config.isL2ReadEnabled() && customRead;
     }
 
     private <T> Optional<T> readRemote(String key, Class<T> type, boolean recovering) {
-        boolean writeBack = config.isL1ReadEnabled() && config.isL1WriteBackEnabled() && methods.snapshot();
-        if (!(l2Cache instanceof DefaultCacheManager redis)) {
-            return l2Cache.get(key, type);
-        }
-        if (recovering ? !methods.strictSnapshot() : !writeBack) {
-            Optional<T> value = redis.get(key, type);
-            if (recovering && value.isEmpty()) {
+        boolean writeBack = methods != null && config.isL1ReadEnabled() && config.isL1WriteBackEnabled()
+                && methods.snapshot();
+        if (!(l2Cache instanceof DefaultCacheManager redis)
+                || (recovering ? !methods.strictSnapshot() : !writeBack)) {
+            Optional<T> value = l2Cache.get(key, type);
+            if (recovering && customRead && value.isEmpty()) {
                 throw new IllegalStateException("自定义读取无法确认缓存未命中");
             }
             return value;
@@ -267,7 +279,7 @@ public class MultiLevelCacheManager implements CacheManager {
         long version = stripe.version;
         long start = System.nanoTime();
         var snapshot = recovering ? redis.getWithTtlConfirmed(key, type) : redis.getWithTtl(key, type);
-        if (writeBack && snapshot.value().isPresent() && (snapshot.ttlMillis() > 0 || snapshot.ttlMillis() == -1)) {
+        if (writeBack && !methods.customRead() && snapshot.value().isPresent() && (snapshot.ttlMillis() > 0 || snapshot.ttlMillis() == -1)) {
             synchronized (stripe) {
                 if (version == stripe.version) {
                     Duration ttl = config.getL1WriteBackTtl();
@@ -382,29 +394,41 @@ public class MultiLevelCacheManager implements CacheManager {
         if (active != null && active.containsKey(key)) {
             throw new RecursiveLoadException(key);
         }
-        Load mine = new Load();
-        Load current = writes.joinLoad(key, mine);
-        Load target = current == null ? mine : current;
+        Load mine = new Load(type);
         Load parent = active == null ? null : active.lastEntry().getValue();
-        if (parent != null) {
-            // 新建子加载也要登记，否则 A 同步加载 B，B 等 C，C 等 A 时会漏判。
-            synchronized (dependencies) {
-                for (Load node = target; node != null && !node.result.isDone(); node = node.child) {
-                    if (node == parent) {
-                        throw new RecursiveLoadException(key);
-                    }
+        while (true) {
+            Load current = writes.joinLoad(key, mine);
+            Load target = current == null ? mine : current;
+            link(parent, target, key);
+            try {
+                if (current == null) {
+                    return load(key, type, supplier, duration, mine, null);
                 }
-                parent.child = target;
+                if (current.type != type) {
+                    // 不同类型可能对应不同过滤规则，不能共用结果或接手对方的失败。
+                    current.awaitResult();
+                    writes.leaveLoad(key, current);
+                    continue;
+                }
+                RuntimeException failure = current.awaitHandoff();
+                return failure == null ? (T) current.awaitResult()
+                        : load(key, type, supplier, duration, current, failure);
+            } finally {
+                unlink(parent);
             }
         }
-        try {
-            RuntimeException failure = current == null ? null : current.awaitHandoff();
-            if (current != null && failure == null) {
-                return (T) current.awaitResult();
+    }
+
+    private void link(Load parent, Load target, String key) {
+        if (parent == null) return;
+        // 新建子加载也要登记，否则 A 同步加载 B，B 等 C，C 等 A 时会漏判。
+        synchronized (dependencies) {
+            for (Load node = target; node != null && !node.result.isDone(); node = node.child) {
+                if (node == parent) {
+                    throw new RecursiveLoadException(key);
+                }
             }
-            return load(key, type, supplier, duration, target, failure);
-        } finally {
-            unlink(parent);
+            parent.child = target;
         }
     }
 
@@ -498,6 +522,19 @@ public class MultiLevelCacheManager implements CacheManager {
      * 缓存查找: 未命中返回 null; 命中空值哨兵返回 {@link #NULL_HIT}; 否则返回命中的值
      */
     private Object lookupRaw(String key, Class<?> type, boolean recovering) {
+        if (requiresCustomRead()) {
+            Object value = read(key, type, recovering).orElse(null);
+            if (isNullMarker(value)) return NULL_HIT;
+            if (value == null && config.isNullCachingEnabled() && type != Object.class && !recovering) {
+                // 宽类型仅用于辨认保留标记，不能把被业务类型过滤的值交还调用方。
+                try {
+                    if (l2Cache.get(key, Object.class).filter(this::isNullMarker).isPresent()) return NULL_HIT;
+                } catch (RuntimeException failure) {
+                    log.debug("无法确认空值标记: key={}", key, failure);
+                }
+            }
+            return value;
+        }
         // 先以 Object 读取: 同时识别空值哨兵与正常值, 避免以业务类型读哨兵触发类型不匹配告警
         Optional<Object> raw = read(key, Object.class, recovering);
         if (raw.isEmpty()) {
@@ -879,35 +916,6 @@ public class MultiLevelCacheManager implements CacheManager {
     
     // ========== 异步操作 ==========
 
-    // 新增的确认和快照方法不能越过旧子类的覆盖。每个入口独立判断其声明层级。
-    private record BackendMethods(boolean confirmedWrite, boolean nativeFill, boolean snapshot,
-                                  boolean strictSnapshot, boolean asyncTtl) {}
-
-    private static final ClassValue<BackendMethods> METHODS = new ClassValue<>() {
-        @Override
-        protected BackendMethods computeValue(Class<?> type) {
-            Class<?> user = ClassUtils.getUserClass(type);
-            boolean timed = AsyncTtlCache.class.isAssignableFrom(user) && !java.lang.reflect.Proxy.isProxyClass(type);
-            if (!DefaultCacheManager.class.isAssignableFrom(user)) {
-                return new BackendMethods(false, false, true, false, timed);
-            }
-            try {
-                Class<?> writer = user.getMethod("set", String.class, Object.class, Duration.class).getDeclaringClass();
-                Class<?> confirmed = user.getMethod("setConfirmed", String.class, Object.class, Duration.class).getDeclaringClass();
-                Class<?> reader = user.getMethod("get", String.class, Class.class).getDeclaringClass();
-                Class<?> snapshot = user.getMethod("getWithTtl", String.class, Class.class).getDeclaringClass();
-                Class<?> strict = user.getMethod("getWithTtlConfirmed", String.class, Class.class).getDeclaringClass();
-                Class<?> legacy = user.getMethod("setAsync", String.class, Object.class).getDeclaringClass();
-                Class<?> async = user.getMethod("setAsync", String.class, Object.class, Duration.class).getDeclaringClass();
-                return new BackendMethods(writer.isAssignableFrom(confirmed), confirmed == DefaultCacheManager.class,
-                        reader.isAssignableFrom(snapshot), reader.isAssignableFrom(strict),
-                        timed && legacy.isAssignableFrom(async));
-            } catch (ReflectiveOperationException | SecurityException e) {
-                return new BackendMethods(false, false, false, false, false);
-            }
-        }
-    };
-
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
         checkBusinessValue(value);
@@ -917,10 +925,10 @@ public class MultiLevelCacheManager implements CacheManager {
             if (!writeRemote) {
                 return CompletableFuture.completedFuture(null);
             }
-            return l2Cache instanceof AsyncTtlCache backend && methods.asyncTtl()
+            return l2Cache instanceof AsyncTtlCache backend && asyncTtl
                     ? backend.setAsync(key, value, ttl) : l2Cache.setAsync(key, value);
         }, (ignored, start) -> {
-            if (writeRemote && !methods.asyncTtl()) {
+            if (writeRemote && !publishAsync) {
                 evictCopy(key);
             } else {
                 storeLocal(key, value, ttl, start.version(), start.nanos());

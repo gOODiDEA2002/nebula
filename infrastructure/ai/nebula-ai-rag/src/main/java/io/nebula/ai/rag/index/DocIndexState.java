@@ -25,6 +25,10 @@ public class DocIndexState {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String indexedFormat;
 
+    /** 与已完成块清单同时提交，历史记录缺失时重新分块。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String indexedPackSignature;
+
     private List<String> chunkIds;
 
     /** sinkName → DONE / PENDING */
@@ -81,6 +85,7 @@ public class DocIndexState {
         DocIndexState copy = new DocIndexState(docId);
         copy.contentHash = contentHash;
         copy.indexedFormat = indexedFormat;
+        copy.indexedPackSignature = indexedPackSignature;
         copy.chunkIds = chunkIds != null ? List.copyOf(chunkIds) : null;
         copy.sinkStatus = new LinkedHashMap<>(sinkStatus);
         copy.generation = generation;
@@ -105,6 +110,14 @@ public class DocIndexState {
 
     public void setIndexedFormat(String indexedFormat) {
         this.indexedFormat = indexedFormat;
+    }
+
+    public String getIndexedPackSignature() {
+        return indexedPackSignature;
+    }
+
+    public void setIndexedPackSignature(String indexedPackSignature) {
+        this.indexedPackSignature = indexedPackSignature;
     }
 
     public String getContentHash() {

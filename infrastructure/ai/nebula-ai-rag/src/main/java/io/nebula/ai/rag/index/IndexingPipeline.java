@@ -10,6 +10,8 @@ import io.nebula.ai.rag.chunking.parse.StructureParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,8 +30,9 @@ public class IndexingPipeline {
 
     private static final Logger log = LoggerFactory.getLogger(IndexingPipeline.class);
 
-    private final Map<String, StructureParser> parsersByFormat = new LinkedHashMap<>();
+    private final Map<String, StructureParser> parsersByFormat;
     private final PackOptions effectiveOptions;
+    private final PackSignature packSignature;
     private final List<IndexSink> sinks;
     private final IndexStateRepository stateRepository;
     private final IndexPlanner planner;
@@ -46,9 +49,23 @@ public class IndexingPipeline {
     public IndexingPipeline(List<StructureParser> parsers, PackOptions packOptions,
                             List<IndexSink> sinks, IndexStateRepository stateRepository,
                             IndexPlanner planner, List<ReindexTarget> targets) {
+        this(packOptions, sinks, stateRepository, planner, targets, parserTable(parsers));
+    }
+
+    static Map<String, StructureParser> parserTable(List<StructureParser> parsers) {
         if (parsers == null || parsers.isEmpty()) {
             throw new IllegalArgumentException("至少需要一个 StructureParser");
         }
+        var table = new LinkedHashMap<String, StructureParser>();
+        for (StructureParser parser : parsers) {
+            table.putIfAbsent(parser.format(), parser);
+        }
+        return table;
+    }
+
+    // 重建先按本轮解析器表预检快照，再将同一张表交给绑定物理目标的管线。
+    IndexingPipeline(PackOptions packOptions, List<IndexSink> sinks, IndexStateRepository stateRepository,
+                     IndexPlanner planner, List<ReindexTarget> targets, Map<String, StructureParser> parsersByFormat) {
         if (sinks == null || sinks.isEmpty()) {
             throw new IllegalArgumentException("至少需要一个 IndexSink");
         }
@@ -58,11 +75,11 @@ public class IndexingPipeline {
         if (planner == null) {
             throw new IllegalArgumentException("IndexPlanner 不能为空");
         }
-        for (StructureParser parser : parsers) {
-            parsersByFormat.putIfAbsent(parser.format(), parser);
-        }
+        this.parsersByFormat = parsersByFormat;
         this.effectiveOptions = forceDeterministicId(
                 packOptions != null ? packOptions : PackOptions.defaults());
+        this.effectiveOptions.validate();
+        this.packSignature = PackSignature.of(effectiveOptions);
         this.sinks = List.copyOf(sinks);
         this.stateRepository = stateRepository;
         this.stateFormat = new IndexStateFormat(stateRepository);
@@ -86,6 +103,10 @@ public class IndexingPipeline {
     public IndexRunReport run(DocumentSource source) {
         String sourceName = GenerationRouting.sourceName(source);
         var snapshot = IndexPlanner.readSnapshot(source, sourceName);
+        var preflight = validateFormats(sourceName, snapshot, parsersByFormat);
+        if (preflight.getFailed() != 0) {
+            return preflight;
+        }
         IndexGenerationState state = GenerationRouting.load(stateRepository, sourceName);
         if (state.getActiveGeneration() == 0 && state.getBuildingGeneration() == 0) {
             return runPartition(sourceName, snapshot, sourceName, sinks, stateFormat);
@@ -110,6 +131,21 @@ public class IndexingPipeline {
         return runPartition(sourceName, snapshot, partition, active, stateFormat);
     }
 
+    static IndexRunReport validateFormats(String sourceName, List<SourceDocument> snapshot,
+                                          Map<String, StructureParser> parsers) {
+        var report = new IndexRunReport(sourceName);
+        int position = 0;
+        for (var doc : snapshot) {
+            position++;
+            String format = doc.getFormat();
+            if (format == null || format.isBlank() || !parsers.containsKey(format)) {
+                String reason = format == null || format.isBlank() ? "格式为空" : "没有注册对应的解析器";
+                report.recordFailure(doc.getId(), "format", "位置 " + position + "，格式 [" + format + "]，" + reason);
+            }
+        }
+        return report;
+    }
+
     // 重建显式固定在建代，不再解析活动代，避免在续跑中覆盖线上内容。
     IndexRunReport runPartition(String sourceName, List<SourceDocument> snapshot, String partition,
                                 List<IndexSink> bound, IndexStateFormat format) {
@@ -123,35 +159,63 @@ public class IndexingPipeline {
 
         Map<String, DocIndexState> states = stateRepository.load(partition);
         IndexPlan plan = planner.plan(snapshot, states, sinkNames);
-        if (!plan.getToAdd().isEmpty() || !plan.getToUpdate().isEmpty() || !plan.getToDelete().isEmpty()) {
+        var recheck = packingChanges(snapshot, states, plan);
+        if (!recheck.isEmpty() || !plan.getToAdd().isEmpty() || !plan.getToUpdate().isEmpty() || !plan.getToDelete().isEmpty()) {
             format.verify();
         }
 
         for (DocIndexState toDelete : plan.getToDelete()) {
-            change(partition, bound, null, toDelete, report);
+            change(partition, bound, null, toDelete, report, false);
         }
         for (SourceDocument doc : plan.getToAdd()) {
-            change(partition, bound, doc, states.get(doc.getId()), report);
+            change(partition, bound, doc, states.get(doc.getId()), report, false);
         }
         for (SourceDocument doc : plan.getToUpdate()) {
-            change(partition, bound, doc, states.get(doc.getId()), report);
+            change(partition, bound, doc, states.get(doc.getId()), report, false);
+        }
+
+        for (SourceDocument doc : recheck) {
+            change(partition, bound, doc, states.get(doc.getId()), report, true);
         }
 
         log.info("索引运行完成: {}", report.toComparableSummary());
         return report;
     }
 
+    // 不改变自定义规划器已作出的增删改决定，只补充跳过的旧配置和需要重新度量的文档。
+    private List<SourceDocument> packingChanges(List<SourceDocument> snapshot, Map<String, DocIndexState> states,
+                                                 IndexPlan plan) {
+        if (states.isEmpty()) return List.of();
+        var planned = new HashSet<String>();
+        plan.getToAdd().forEach(doc -> planned.add(doc.getId()));
+        plan.getToUpdate().forEach(doc -> planned.add(doc.getId()));
+        plan.getToDelete().forEach(state -> planned.add(state.getDocId()));
+        var changes = new ArrayList<SourceDocument>();
+        for (var doc : snapshot) {
+            var previous = states.get(doc.getId());
+            if (previous != null && !planned.contains(doc.getId())
+                    && (packSignature.compareOutput() || !packSignature.settings().equals(previous.getIndexedPackSignature()))) {
+                changes.add(doc);
+            }
+        }
+        return changes;
+    }
+
     private void change(String partition, List<IndexSink> bound, SourceDocument doc,
-                        DocIndexState existing, IndexRunReport report) {
+                        DocIndexState existing, IndexRunReport report, boolean recheck) {
         boolean removing = doc == null;
         DocIndexState state = existing == null ? new DocIndexState(doc.getId()) : existing.copy();
         String stage = "parse";
         try {
             List<DocumentChunk> chunks = removing ? List.of() : parseAndPack(doc);
             List<String> ids = chunks.stream().map(DocumentChunk::getId).toList();
-            String version = removing ? null : targetVersion(doc, chunks);
+            var version = removing ? null : packSignature.version(doc, chunks);
+            if (recheck && state.getProgress() == null && version.signature().equals(state.getIndexedPackSignature())
+                    && ids.equals(state.getChunkIds())) {
+                return;
+            }
             stage = "state";
-            IndexProgress.begin(state, sinkNames, version, ids);
+            IndexProgress.begin(state, sinkNames, removing ? null : version.target(), ids);
             // 任何一次远端调用都可能已经部分生效，必须先把待处理范围安全落库。
             stateRepository.save(partition, state);
             Set<String> desired = Set.copyOf(ids);
@@ -174,6 +238,7 @@ public class IndexingPipeline {
             } else {
                 state.setContentHash(doc.getContentHash());
                 state.setIndexedFormat(doc.getFormat());
+                state.setIndexedPackSignature(version.signature());
                 state.setChunkIds(ids);
                 state.setGeneration(state.getGeneration() + 1);
                 state.setProgress(null);
@@ -216,23 +281,6 @@ public class IndexingPipeline {
         }
     }
 
-    // 只对未完成的变更比较写入内容，排除每次装箱都会变化的 createdAt。
-    private String targetVersion(SourceDocument doc, List<DocumentChunk> chunks) {
-        StringBuilder value = new StringBuilder(doc.getContentHash()).append(':').append(doc.getFormat())
-                .append(':').append(effectiveOptions.getMaxChunkSize()).append(':').append(effectiveOptions.getOverlap())
-                .append(':').append(effectiveOptions.isBreadcrumbToContent())
-                .append(':').append(effectiveOptions.isCodeSummaryToContent())
-                .append(':').append(effectiveOptions.getPreserveTypes());
-        var separators = effectiveOptions.getSeparators();
-        for (int i = 0; i < separators.levelCount(); i++) {
-            value.append(':').append(separators.separatorsAt(i));
-        }
-        for (DocumentChunk chunk : chunks) {
-            value.append(':').append(Sha256ContentHash.of(chunk.getContent()));
-        }
-        return Sha256ContentHash.of(value.toString());
-    }
-
     private List<DocumentChunk> parseAndPack(SourceDocument doc) {
         StructureParser parser = parsersByFormat.get(doc.getFormat());
         if (parser == null) {
@@ -254,6 +302,7 @@ public class IndexingPipeline {
         options.setPreserveTypes(source.getPreserveTypes());
         options.setSeparators(source.getSeparators());
         options.setLengthMeasure(source.getLengthMeasure());
+        options.setLengthMeasureVersion(source.getLengthMeasureVersion());
         options.setBreadcrumbToContent(source.isBreadcrumbToContent());
         options.setCodeSummaryToContent(source.isCodeSummaryToContent());
         options.setIdStrategy(ChunkIdStrategy.deterministic());

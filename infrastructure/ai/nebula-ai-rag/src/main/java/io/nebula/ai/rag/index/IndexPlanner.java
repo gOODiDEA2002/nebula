@@ -75,7 +75,12 @@ public class IndexPlanner {
         List<DocIndexState> toDelete = new ArrayList<>();
 
         Set<String> snapshotIds = uniqueIds("快照", snapshot);
+        int position = 0;
         for (SourceDocument doc : snapshot) {
+            position++;
+            if (doc.getFormat() == null || doc.getFormat().isBlank()) {
+                throw new IllegalArgumentException("快照文档 " + doc.getId() + " 格式为空，位置 " + position);
+            }
             DocIndexState state = states.get(doc.getId());
             if (state == null) {
                 toAdd.add(doc);

@@ -128,4 +128,43 @@ class WeightedRoundRobinLoadBalancerTest {
         long hits = IntStream.range(0, 60).filter(i -> balancer.choose(nodes) == nodes.getLast()).count();
         assertThat(hits).isBetween(19L, 21L);
     }
+
+    @Test
+    void separatesAnonymousPoolsEvenWhenInterleaved() {
+        for (String service : new String[]{null, "  "}) {
+            var left = pool(service, "shared", 1, 1);
+            var right = pool(service, "shared", 1, 1);
+            right.forEach(node -> node.setPort(node.getPort() + 100));
+            for (var nodes : List.of(left, right)) {
+                assertThat(balancer.choose(nodes)).isSameAs(nodes.getFirst());
+            }
+            for (var nodes : List.of(left, right)) {
+                assertThat(balancer.choose(nodes.reversed())).isSameAs(nodes.getLast());
+            }
+            long first = 0, second = 0;
+            for (int i = 0; i < 600; i++) {
+                if (balancer.choose(left) == left.getFirst()) first++;
+                if (balancer.choose(right) == right.getFirst()) second++;
+            }
+            assertThat(first).isEqualTo(300);
+            assertThat(second).isEqualTo(300);
+        }
+    }
+
+    @Test
+    void evictsColdPoolsWithoutResettingHotProgress() throws Exception {
+        var field = balancer.getClass().getDeclaredField("rounds");
+        field.setAccessible(true);
+        var cold = pool("cold", "g", 1, 1);
+        balancer.choose(cold);
+        var hot = pool("hot", "g", 1, 1);
+        for (int i = 0; i < 10_000; i++) {
+            assertThat(balancer.choose(hot)).isSameAs(hot.get(i % 2));
+            balancer.choose(pool("cold-" + i, "g", 1, 1));
+        }
+        assertThat((java.util.Map<?, ?>) field.get(balancer)).hasSize(1024);
+        assertThat(balancer.choose(cold)).isSameAs(cold.getFirst());
+        IntStream.range(0, 10_000).parallel().forEach(i -> balancer.choose(pool("parallel-" + i, "g", 1, 1)));
+        assertThat((java.util.Map<?, ?>) field.get(balancer)).hasSize(1024);
+    }
 }

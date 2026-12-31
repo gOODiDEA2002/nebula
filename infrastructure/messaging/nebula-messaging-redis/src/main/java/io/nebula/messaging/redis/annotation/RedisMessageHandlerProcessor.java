@@ -16,6 +16,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 
 /**
  * RedisMessageHandler 注解处理器
@@ -122,10 +123,11 @@ public class RedisMessageHandlerProcessor implements BeanPostProcessor {
         boolean throwOnError = annotation.throwOnError();
         Class<?> payloadType = resolvePayloadType(method, annotation.payloadType());
 
-        return new MessageHandler<T>() {
+        return new RedisMessageConsumer.ScopedHandler<T>() {
             @Override
-            public void handle(Message<T> message) {
+            public void handle(Message<T> message, BooleanSupplier active) {
                 Runnable task = () -> {
+                    if (!active.getAsBoolean()) return;
                     try {
                         method.setAccessible(true);
                         

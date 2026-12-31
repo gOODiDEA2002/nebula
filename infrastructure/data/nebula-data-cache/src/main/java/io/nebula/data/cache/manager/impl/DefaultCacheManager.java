@@ -240,32 +240,30 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     
     @Override
     public <T> T getOrSet(String key, Class<T> type, Supplier<T> supplier) {
-        Optional<T> cached = get(key, type);
-        if (cached.isPresent()) {
-            return cached.get();
-        }
-        
-        T value = supplier.get();
-        if (value != null) {
-            set(key, value);
-        }
-        return value;
+        return loadIfAbsent(key, type, supplier, null);
     }
-    
+
     @Override
     public <T> T getOrSet(String key, Class<T> type, Supplier<T> supplier, Duration duration) {
+        return loadIfAbsent(key, type, supplier, duration);
+    }
+
+    private <T> T loadIfAbsent(String key, Class<T> type, Supplier<T> supplier, Duration duration) {
         Optional<T> cached = get(key, type);
         if (cached.isPresent()) {
             return cached.get();
         }
-        
         T value = supplier.get();
-        if (value != null) {
-            set(key, value, duration);
+        if (value != null && RedisCacheMethods.of(this).conditionalFill) {
+            try {
+                fillIfAbsent(key, value, duration);
+            } catch (RuntimeException failure) {
+                log.warn("回源结果未写入缓存: key={}", key, failure);
+            }
         }
         return value;
     }
-    
+
     @Override
     public boolean delete(String key) {
         try {
@@ -752,11 +750,25 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
+        RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (methods.plainOverride && !methods.customAsyncTtl) {
+            return CompletableFuture.runAsync(() -> set(key, value));
+        }
         return setAsync(key, value, null);
     }
 
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
+        RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (methods.timedOverride) {
+            return CompletableFuture.runAsync(() -> set(key, value, ttl));
+        }
+        if (methods.plainOverride) {
+            if (ttl != null) {
+                return CompletableFuture.failedFuture(new UnsupportedOperationException("旧缓存扩展不支持指定写入期限"));
+            }
+            return CompletableFuture.runAsync(() -> set(key, value));
+        }
         return CompletableFuture.runAsync(() -> setConfirmed(key, value, ttl));
     }
 
@@ -790,7 +802,8 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     
     @Override
     public CompletableFuture<Boolean> deleteAsync(String key) {
-        return CompletableFuture.supplyAsync(() -> deleteConfirmed(key));
+        return CompletableFuture.supplyAsync(() ->
+                RedisCacheMethods.of(this).confirmedDelete ? deleteConfirmed(key) : delete(key));
     }
     
     @Override
@@ -822,8 +835,8 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     @Override
     public boolean isAvailable() {
         try {
-            redisTemplate.opsForValue().set(keyPrefix + "health:check", "ok", Duration.ofSeconds(1));
-            return true;
+            String probe = buildKey("health:check:" + UUID.randomUUID());
+            return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(probe, "ok", Duration.ofSeconds(1)));
         } catch (Exception e) {
             log.error("缓存不可用", e);
             return false;

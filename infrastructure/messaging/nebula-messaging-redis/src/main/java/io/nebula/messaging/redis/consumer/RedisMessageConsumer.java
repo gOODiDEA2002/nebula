@@ -15,14 +15,19 @@ import org.springframework.data.redis.listener.Topic;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Redis Pub/Sub 消息消费者
@@ -43,6 +48,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     private record SubscriptionKey(Kind kind, String topic, String selector) {}
 
     private final Map<SubscriptionKey, SubscriptionInfo> subscriptions = new LinkedHashMap<>();
+    private final Set<SubscriptionInfo> independent = new LinkedHashSet<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
     private final DefaultConsumerStats stats = new DefaultConsumerStats();
@@ -80,20 +86,38 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
         register(new SubscriptionKey(Kind.PATTERN, pattern, null), handler);
     }
 
-    private synchronized void register(SubscriptionKey key, MessageHandler<T> handler) {
-        String name = key.kind == Kind.QUEUE ? RedisMessageAddress.name(key.topic, key.selector) : key.topic;
-        MessageListener delegate = createMessageListener(key, handler.getMessageType(), handler::handle);
-        SubscriptionInfo existing = subscriptions.get(key);
-        if (existing != null) {
-            // 保留容器中的同一个监听器，避免替换期间漏收或双发。
-            existing.replace(delegate, handler);
-            return;
+    /** 注解处理器将回调提交给执行器后，需要在执行时再次核对本次分发资格。 */
+    public interface ScopedHandler<P> extends MessageHandler<P> {
+        void handle(Message<P> message, BooleanSupplier active);
+
+        @Override
+        default void handle(Message<P> message) {
+            handle(message, () -> true);
         }
+    }
+
+    private void register(SubscriptionKey key, MessageHandler<T> handler) {
+        String name = key.kind == Kind.QUEUE ? RedisMessageAddress.name(key.topic, key.selector) : key.topic;
+        Class<T> type = handler.getMessageType();
+        BiConsumer<Message<T>, BooleanSupplier> dispatch = handler instanceof ScopedHandler<T> scoped
+                ? scoped::handle : (message, active) -> handler.handle(message);
         String channel = buildChannel(name);
         Topic target = key.kind == Kind.PATTERN ? new PatternTopic(channel) : new ChannelTopic(channel);
-        var info = new SubscriptionInfo(name, target, delegate, handler);
-        listenerContainer.addMessageListener(info.listener, target);
-        subscriptions.put(key, info);
+        var info = new SubscriptionInfo(name, target, active -> createMessageListener(key, type, dispatch, active));
+        synchronized (this) {
+            var old = subscriptions.get(key);
+            if (running.get()) {
+                if (old != null) detach(old);
+                try {
+                    attach(info);
+                } catch (RuntimeException failure) {
+                    // 原逻辑订阅仍保留，停止本轮，下一次启动按原订阅表重建。
+                    stop();
+                    throw failure;
+                }
+            }
+            subscriptions.put(key, info);
+        }
     }
 
     @Override
@@ -115,11 +139,38 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     }
 
     private void remove(SubscriptionKey key) {
-        SubscriptionInfo info = subscriptions.get(key);
-        if (info != null) {
-            listenerContainer.removeMessageListener(info.listener, info.topic);
-            subscriptions.remove(key);
+        SubscriptionInfo info = subscriptions.remove(key);
+        if (info != null) detach(info);
+    }
+
+    private void attach(SubscriptionInfo info) {
+        // 监听器的身份同时标识本次启动和本次订阅。容器排队任务不能复用下一次绑定。
+        Object token = new Object();
+        info.listener = info.factory.apply(() -> running.get() && !paused.get() && info.active == token);
+        try {
+            listenerContainer.addMessageListener(info.listener, info.topic);
+            info.active = token;
+        } catch (RuntimeException failure) {
+            detach(info);
+            throw failure;
         }
+    }
+
+    private void detach(SubscriptionInfo info) {
+        info.active = null;
+        MessageListener listener = info.listener;
+        info.listener = null;
+        if (listener == null) return;
+        try {
+            listenerContainer.removeMessageListener(listener, info.topic);
+        } catch (RuntimeException failure) {
+            log.warn("Redis 监听器已失效，但容器解绑失败: topic={}", info.topicName, failure);
+        }
+    }
+
+    private void detachAll() {
+        subscriptions.values().forEach(this::detach);
+        independent.forEach(this::detach);
     }
 
     @Override
@@ -152,19 +203,27 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     }
 
     @Override
-    public void start() {
-        if (running.compareAndSet(false, true)) {
+    public synchronized void start() {
+        if (running.get()) return;
+        try {
+            subscriptions.values().forEach(this::attach);
+            independent.forEach(this::attach);
             if (!listenerContainer.isRunning()) {
                 listenerContainer.start();
             }
-            log.info("Redis 消息消费者已启动");
+        } catch (RuntimeException failure) {
+            detachAll();
+            throw failure;
         }
+        running.set(true);
+        log.info("Redis 消息消费者已启动");
     }
 
     @Override
-    public void stop() {
-        if (running.compareAndSet(true, false)) {
-            // 不停止 listenerContainer，因为可能有其他消费者使用
+    public synchronized void stop() {
+        if (running.getAndSet(false)) {
+            // 先禁止分发，再逐项解绑。共享容器及其他消费者保持运行。
+            detachAll();
             log.info("Redis 消息消费者已停止");
         }
     }
@@ -231,31 +290,20 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     /**
      * 独立订阅并返回只移除当前监听器的取消操作，不覆盖按频道管理的业务订阅。
      */
-    public <P> Runnable listen(String topic, boolean pattern, Class<P> payloadType, Consumer<Message<P>> handler) {
+    public synchronized <P> Runnable listen(String topic, boolean pattern, Class<P> payloadType, Consumer<Message<P>> handler) {
         String channel = buildChannel(topic);
         Topic target = pattern ? new PatternTopic(channel) : new ChannelTopic(channel);
-        AtomicBoolean active = new AtomicBoolean(true);
         var key = new SubscriptionKey(pattern ? Kind.PATTERN : Kind.TOPIC, topic, null);
-        MessageListener listener = createMessageListener(key, payloadType, envelope -> {
-            if (active.get()) {
-                handler.accept(envelope);
+        Objects.requireNonNull(handler, "handler");
+        var info = new SubscriptionInfo(topic, target, active ->
+                createMessageListener(key, payloadType, (message, guard) -> handler.accept(message), active));
+        if (running.get()) attach(info);
+        independent.add(info);
+        return () -> {
+            synchronized (this) {
+                if (independent.remove(info)) detach(info);
             }
-        });
-        Runnable cancel = () -> {
-            active.set(false);
-            listenerContainer.removeMessageListener(listener, target);
         };
-        try {
-            listenerContainer.addMessageListener(listener, target);
-            return cancel;
-        } catch (RuntimeException failure) {
-            try {
-                cancel.run();
-            } catch (RuntimeException cleanup) {
-                failure.addSuppressed(cleanup);
-            }
-            throw failure;
-        }
     }
 
     private boolean matches(SubscriptionKey key, byte[] channel, Message<Void> envelope) {
@@ -273,15 +321,11 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     }
 
     private <P> MessageListener createMessageListener(SubscriptionKey key, Class<P> payloadType,
-            Consumer<Message<P>> handler) {
+            BiConsumer<Message<P>, BooleanSupplier> handler, BooleanSupplier active) {
         String topic = key.topic;
         String tag = key.kind == Kind.TAG ? key.selector : null;
         return (message, pattern) -> {
-            if (paused.get()) {
-                log.debug("消费者已暂停，忽略消息");
-                return;
-            }
-
+            if (!active.getAsBoolean()) return;
             stats.incrementProcessing();
             long startTime = System.currentTimeMillis();
 
@@ -298,7 +342,9 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
                 }
 
                 log.debug("收到消息: topic={}, messageId={}", topic, msg.getId());
-                handler.accept(msg);
+                // 反序列化期间可能已停止或取消。最后一次校验通过后允许正在执行的业务自然退出。
+                if (!active.getAsBoolean()) return;
+                handler.accept(msg, active);
 
                 long elapsed = System.currentTimeMillis() - startTime;
                 stats.recordSuccess(elapsed);
@@ -326,19 +372,14 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
     public static class SubscriptionInfo {
         final String topicName;
         final Topic topic;
-        private volatile MessageListener delegate;
-        final MessageListener listener = (message, pattern) -> delegate.onMessage(message, pattern);
-        volatile MessageHandler<?> handler;
+        private final Function<BooleanSupplier, MessageListener> factory;
+        private MessageListener listener;
+        private volatile Object active;
 
-        SubscriptionInfo(String topicName, Topic topic, MessageListener listener, MessageHandler<?> handler) {
+        SubscriptionInfo(String topicName, Topic topic, Function<BooleanSupplier, MessageListener> factory) {
             this.topicName = topicName;
             this.topic = topic;
-            replace(listener, handler);
-        }
-
-        private void replace(MessageListener listener, MessageHandler<?> handler) {
-            this.handler = handler;
-            this.delegate = listener;
+            this.factory = factory;
         }
     }
 

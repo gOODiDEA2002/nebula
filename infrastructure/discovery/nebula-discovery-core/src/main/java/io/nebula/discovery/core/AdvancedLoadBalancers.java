@@ -13,70 +13,130 @@ import java.util.concurrent.atomic.AtomicLong;
  * 加权轮询负载均衡器
  */
 class WeightedRoundRobinLoadBalancer implements LoadBalancer {
-    private record ServiceKey(String service, String group) {}
+    private static final int MAX_GROUPS = 1024;
+    private record ServiceKey(String service, String group, Set<InstanceKey> anonymous) {}
     private record InstanceKey(String cluster, String id, String ip, int port) {}
-    private record Round(Map<InstanceKey, Score> nodes, int selected) {}
 
     private static final class Score {
+        final InstanceKey key;
         final int weight;
         final int index;
         long current;
 
-        Score(int weight, int index) {
+        Score(InstanceKey key, int weight, int index) {
+            this.key = key;
             this.weight = weight;
             this.index = index;
         }
     }
 
-    private final Map<ServiceKey, Round> rounds = new ConcurrentHashMap<>();
+    private static final class Group {
+        List<Score> scores = List.of();
+        volatile long accessed = System.nanoTime();
+    }
+
+    private final Map<ServiceKey, Group> rounds = new ConcurrentHashMap<>();
 
     @Override
     public ServiceInstance choose(List<ServiceInstance> instances) {
-        if (instances == null || instances.isEmpty()) {
-            return null;
-        }
+        if (instances == null || instances.isEmpty()) return null;
         var service = instances.getFirst();
-        var key = new ServiceKey(service.getServiceName(), service.getGroupName());
-        if (instances.size() == 1) {
-            rounds.remove(key);
-            return service.isAvailable() ? service : null;
-        }
-        // 同一服务的加权、选中和扣减必须一起完成。只保留本轮可用实例的进度。
-        Round result = rounds.compute(key, (ignored, last) -> nextRound(instances, last));
-        return result == null ? null : instances.get(result.selected());
-    }
-
-    private Round nextRound(List<ServiceInstance> instances, Round last) {
-        // 只保存当轮的数值和位置，注册中心可原地修改实例。
-        var nodes = LinkedHashMap.<InstanceKey, Score>newLinkedHashMap(instances.size());
-        boolean weightsChanged = false;
-        long total = 0;
+        String name = service.getServiceName();
+        boolean anonymous = name == null || name.isBlank();
+        Set<InstanceKey> members = anonymous ? new HashSet<>() : Set.of();
+        var nodes = new ArrayList<Score>(instances.size());
         int index = 0;
         for (ServiceInstance instance : instances) {
-            if (instance.isAvailable()) {
+            boolean available = instance.isAvailable();
+            if (anonymous || available) {
                 var key = new InstanceKey(instance.getClusterName(), instance.getInstanceId(),
                         instance.getIp(), instance.getPort());
-                var score = new Score(Math.max(1, (int) instance.getWeight()), index);
-                Score previous = last == null ? null : last.nodes.get(key);
-                if (previous != null) {
-                    weightsChanged |= previous.weight != score.weight;
-                    score.current = previous.current;
-                }
-                total += score.weight;
-                nodes.put(key, score);
+                // 匿名池由全体成员决定，健康变化只影响本轮候选。
+                if (anonymous) members.add(key);
+                if (available) nodes.add(new Score(key, Math.max(1, (int) instance.getWeight()), index));
             }
             index++;
         }
-        if (nodes.isEmpty()) return null;
+        var key = new ServiceKey(anonymous ? null : name, service.getGroupName(), members);
+        int selected = next(key, nodes);
+        return selected < 0 ? null : instances.get(selected);
+    }
+
+    private int next(ServiceKey key, List<Score> nodes) {
+        if (nodes.size() <= 1) {
+            rounds.remove(key);
+            return nodes.isEmpty() ? -1 : nodes.getFirst().index;
+        }
+        // 热路径只锁当前服务。若旧组已被淘汰，必须基于新组重新计分。
+        while (true) {
+            Group group = rounds.get(key);
+            if (group == null) group = register(key);
+            synchronized (group) {
+                if (rounds.get(key) != group) continue;
+                group.accessed = System.nanoTime();
+                int selected = advance(nodes, group.scores);
+                group.scores = nodes;
+                return selected;
+            }
+        }
+    }
+
+    // 只在新组进入且容量已满时查找最久未访问的组，所有分组共用同一上限。
+    private synchronized Group register(ServiceKey key) {
+        Group existing = rounds.get(key);
+        if (existing != null) return existing;
+        while (rounds.size() >= MAX_GROUPS) {
+            Map.Entry<ServiceKey, Group> oldest = null;
+            long time = 0;
+            for (var entry : rounds.entrySet()) {
+                long accessed = entry.getValue().accessed;
+                if (oldest == null || accessed - time < 0) {
+                    oldest = entry;
+                    time = accessed;
+                }
+            }
+            if (oldest == null) break;
+            var candidate = oldest.getValue();
+            synchronized (candidate) {
+                if (candidate.accessed == time && rounds.size() >= MAX_GROUPS) {
+                    rounds.remove(oldest.getKey(), candidate);
+                }
+            }
+        }
+        Group group = new Group();
+        rounds.put(key, group);
+        return group;
+    }
+
+    private static int advance(List<Score> nodes, List<Score> last) {
+        boolean weightsChanged = false;
+        long total = 0;
+        Map<InstanceKey, Score> byKey = null;
+        for (int i = 0; i < nodes.size(); i++) {
+            Score score = nodes.get(i);
+            Score previous = i < last.size() ? last.get(i) : null;
+            // 成员及顺序稳定时直接比较同一位置，只有变动时才为旧分数建索引。
+            if (!last.isEmpty() && (previous == null || !previous.key.equals(score.key))) {
+                if (byKey == null) {
+                    byKey = HashMap.newHashMap(last.size());
+                    for (Score prior : last) byKey.put(prior.key, prior);
+                }
+                previous = byKey.get(score.key);
+            }
+            if (previous != null) {
+                weightsChanged |= previous.weight != score.weight;
+                score.current = previous.current;
+            }
+            total += score.weight;
+        }
         // 只有持续在线的节点改权时才重置。成员减少后历史分差最多保留一轮的额度。
-        boolean reset = weightsChanged || nodes.size() == 1;
         Score winner = null;
-        for (Score score : nodes.values()) {
-            score.current = score.weight + (reset ? 0L : Math.clamp(score.current, -total, total));
+        for (Score score : nodes) {
+            score.current = score.weight + (weightsChanged ? 0L : Math.clamp(score.current, -total, total));
             if (winner == null || score.current > winner.current) winner = score;
         }
         winner.current -= total;
-        return new Round(nodes, winner.index);
+        return winner.index;
     }
 }
 

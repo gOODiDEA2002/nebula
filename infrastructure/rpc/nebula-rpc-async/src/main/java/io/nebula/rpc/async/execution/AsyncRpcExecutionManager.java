@@ -294,7 +294,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
                 if (storage instanceof ConditionalAsyncExecutionStorage conditional) {
                     Snapshot saved = conditional.replace(expected, update);
                     if (saved != null) {
-                        return saved;
+                        return sameExecution(id, saved, "write-response") ? saved : null;
                     }
                 } else {
                     storage.save(update);
@@ -305,6 +305,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
             }
             try {
                 Snapshot actual = read(id);
+                if (actual != null && !sameExecution(id, actual, "write-readback")) return null;
                 if (actual != null && actual.execution().equals(update)) {
                     return actual;
                 }
@@ -350,12 +351,13 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
      * @return 是否成功取消
      */
     public boolean cancel(String executionId) {
+        if (executionId == null || executionId.isBlank()) return false;
         Submission task = active.get(executionId);
         if (task == null) {
-            return cancelPending(read(executionId)) != null;
+            return cancelPending(executionId, read(executionId)) != null;
         }
         synchronized (task) {
-            Snapshot cancelled = cancelPending(task.current);
+            Snapshot cancelled = cancelPending(executionId, task.current);
             if (cancelled == null) {
                 return false;
             }
@@ -364,8 +366,16 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         }
     }
 
-    private Snapshot cancelPending(Snapshot current) {
-        if (current == null || current.execution().getStatus() != ExecutionStatus.PENDING) {
+    private static boolean sameExecution(String requested, Snapshot snapshot, String stage) {
+        String actual = snapshot.execution() == null ? null : snapshot.execution().getExecutionId();
+        if (requested.equals(actual)) return true;
+        log.error("[AsyncRpc] 执行记录不匹配: requested={}, actual={}, stage={}", requested, actual, stage);
+        return false;
+    }
+
+    private Snapshot cancelPending(String requested, Snapshot current) {
+        if (current == null || !sameExecution(requested, current, "cancel")
+                || current.execution().getStatus() != ExecutionStatus.PENDING) {
             return null;
         }
         var metadata = new HashMap<String, String>();

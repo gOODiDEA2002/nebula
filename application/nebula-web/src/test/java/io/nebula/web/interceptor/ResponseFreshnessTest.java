@@ -209,4 +209,19 @@ class ResponseFreshnessTest {
             cache.shutdown();
         }
     }
+
+    @Test
+    void pragmaUsesAllLinesAndStandaloneDirectivesOnlyWithoutCacheControl() {
+        var request = new MockHttpServletRequest("GET", "/");
+        request.addHeader("Pragma", "x-no-cache, ext=\"x,no-cache,y\"");
+        assertThat(ResponseFreshness.bypass(request)).isFalse();
+        request.addHeader("Pragma", "foo, No-Cache ");
+        assertThat(ResponseFreshness.bypass(request)).isTrue();
+        request.addHeader("Cache-Control", "public");
+        assertThat(ResponseFreshness.bypass(request)).isFalse();
+        var repeated = new MockHttpServletRequest("GET", "/");
+        repeated.addHeader("Pragma", "foo");
+        repeated.addHeader("Pragma", "no-cache");
+        assertThat(ResponseFreshness.bypass(repeated)).isTrue();
+    }
 }

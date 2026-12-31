@@ -10,14 +10,19 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.ValueOperations;
 
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -66,6 +71,37 @@ class DefaultCacheManagerKeyPrefixTest {
                 .hasCauseInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> manager.deleteAsync("orders:1").join())
                 .hasCauseInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void healthProbeRequiresConfirmedConditionalWriteAndNeverDeletesOnCollision() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.setIfAbsent(anyString(), eq("ok"), eq(Duration.ofSeconds(1))))
+                .thenReturn(false, null).thenThrow(new IllegalStateException("拒写"));
+        for (int i = 0; i < 3; i++) {
+            assertThat(manager.isAvailable()).isFalse();
+        }
+        verify(redisTemplate, times(3)).opsForValue();
+        verify(valueOps, times(3)).setIfAbsent(anyString(), eq("ok"), eq(Duration.ofSeconds(1)));
+        verifyNoMoreInteractions(redisTemplate, valueOps);
+    }
+
+    @Test
+    void failedStandaloneFillDoesNotRepeatTheLoadOrFallbackToSet() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        String key = "nebula:cache:missing";
+        when(valueOps.setIfAbsent(key, "ok")).thenReturn(null, false).thenThrow(new IllegalStateException("断连"));
+        var loads = new AtomicInteger();
+        for (int i = 0; i < 3; i++) {
+            assertThat(manager.getOrSet("missing", String.class, () -> {
+                loads.incrementAndGet();
+                return "ok";
+            })).isEqualTo("ok");
+        }
+        assertThat(loads).hasValue(3);
+        verify(valueOps, times(3)).get(key);
+        verify(valueOps, times(3)).setIfAbsent(key, "ok");
+        verifyNoMoreInteractions(valueOps);
     }
 
     @Test

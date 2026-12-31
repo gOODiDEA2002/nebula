@@ -105,7 +105,8 @@ class RedisClusterMessageBrokerTest {
             broker.start();
             assertThat(listeners).hasSize(4);
         });
-        assertThat(listeners).hasSize(1);
+        // 上下文关闭后管理器停止，业务订阅也应解除绑定。
+        assertThat(listeners).isEmpty();
     }
 
     @Test
