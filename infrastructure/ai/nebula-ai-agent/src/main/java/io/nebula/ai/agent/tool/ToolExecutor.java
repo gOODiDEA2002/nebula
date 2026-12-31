@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -259,11 +260,23 @@ public final class ToolExecutor {
     }
 
     private Optional<ToolEffectRecord> settleEffect(Attempt attempt, AgentToolResult result) {
-        if (attempt.effect == null || attempt.owner == null || effects == null) return Optional.empty();
-        ToolEffectRecord current = attempt.effect;
+        if (attempt.owner == null || effects == null) return Optional.empty();
+        if (attempt.effect == null && attempt.dispatchDecision == null) return Optional.empty();
         long remaining = Math.min(TimeUnit.MILLISECONDS.toNanos(Math.max(1,
                 attempt.context.budget().remainingCommitMillis())), attempt.binding.timeout().toNanos());
         long deadline = System.nanoTime() + remaining;
+        // 取消会先唤醒调用方。准备结果和是否派发必须一并确认，等待与后续读写共用结算时限。
+        CountDownLatch decision = attempt.dispatchDecision;
+        if (decision != null && decision.getCount() != 0) {
+            try {
+                if (!decision.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) return Optional.empty();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return Optional.empty();
+            }
+        }
+        ToolEffectRecord current = attempt.effect;
+        if (current == null) return Optional.empty();
         try {
             ToolEffectRecord fallback = current;
             ToolEffectRecord found = calls.call(new CancellationSignal(), deadline,
@@ -400,18 +413,26 @@ public final class ToolExecutor {
                 attempt.invocation.runId(), attempt.binding.descriptor().toolId(), preparation.targetRef(),
                 attempt.inputDigest, preparation.beforeHash(), preparation.intendedAfterHash(), preparation.preparedAt());
         attempt.effectIntent = intent;
-        ToolEffectPrepareResult prepared = Objects.requireNonNull(effects.prepare(attempt.owner, intent));
-        requireEffectIdentity(intent, prepared.record());
-        if (prepared.created() && (prepared.record().state() != ToolEffectState.PREPARED
-                || prepared.record().revision() != 0 || !prepared.record().equals(intent.prepared()))) {
-            throw new IllegalArgumentException("INVALID_EFFECT_PREPARE_RESULT");
+        var decision = new CountDownLatch(1);
+        attempt.dispatchDecision = decision;
+        try {
+            child.requireActive();
+            ToolEffectPrepareResult prepared = Objects.requireNonNull(effects.prepare(attempt.owner, intent));
+            requireEffectIdentity(intent, prepared.record());
+            if (prepared.created() && (prepared.record().state() != ToolEffectState.PREPARED
+                    || prepared.record().revision() != 0 || !prepared.record().equals(intent.prepared()))) {
+                throw new IllegalArgumentException("INVALID_EFFECT_PREPARE_RESULT");
+            }
+            attempt.effect = prepared.record();
+            attempt.effectCreated = prepared.created();
+            if (prepared.created()) {
+                child.requireActive();
+                attempt.dispatched.set(true);
+            }
+        } finally {
+            decision.countDown();
         }
-        attempt.effect = prepared.record();
-        attempt.effectCreated = prepared.created();
-        if (!prepared.created()) return reuseControlled(attempt, source, prepared.record(), child);
-
-        child.requireActive();
-        attempt.dispatched.set(true);
+        if (!attempt.effectCreated) return reuseControlled(attempt, source, attempt.effect, child);
         ToolExecutionOutcome outcome = Objects.requireNonNull(source.invokePrepared(attempt.invocation,
                 attempt.effect, attempt.owner, effects, child));
         return acceptControlledOutcome(attempt, outcome);
@@ -536,6 +557,7 @@ public final class ToolExecutor {
         private boolean scopePassed;
         private AgentToolResult early;
         private ToolEffectOwnerKey owner;
+        private volatile CountDownLatch dispatchDecision;
         private volatile ToolEffectRecord effect;
         private ToolEffectIntent effectIntent;
         private String operationId;
