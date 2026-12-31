@@ -51,10 +51,10 @@ public class VectorStoreIndexSink implements IndexSink {
         List<String> succeeded = new ArrayList<>(chunks.size());
         for (DocumentChunk chunk : chunks) {
             try {
-                boolean ok = vectorStoreService.add(toDocument(docId, chunk));
+                boolean ok = vectorStoreService.upsert(toDocument(docId, chunk));
                 if (!ok) {
                     throw new IndexSinkException(NAME, docId, succeeded,
-                            "向量库 add 返回 false, 块 ID=" + chunk.getId(), null);
+                            "向量库 upsert 返回 false, 块 ID=" + chunk.getId(), null);
                 }
                 succeeded.add(chunk.getId());
             } catch (IndexSinkException e) {

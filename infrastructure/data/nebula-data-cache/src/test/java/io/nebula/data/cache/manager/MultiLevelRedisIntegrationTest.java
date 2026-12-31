@@ -7,10 +7,13 @@ import io.nebula.data.cache.sync.RedisCacheInvalidationBroadcaster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
@@ -19,8 +22,12 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
 
@@ -248,7 +255,7 @@ class MultiLevelRedisIntegrationTest {
             assertThat(remote.get("set", String.class)).contains("next");
             assertThat(writer.deleteAsync("delete").join()).isFalse();
             first.set("delete", "local");
-            assertThat(writer.deleteAsync("delete").join()).isTrue();
+            assertThat(writer.deleteAsync("delete").join()).isFalse();
             assertThat(first.exists("delete")).isFalse();
         } finally {
             client.destroy();
@@ -359,6 +366,167 @@ class MultiLevelRedisIntegrationTest {
             assertThat(peer.get("count", Integer.class)).contains(2);
         } finally {
             listeners.destroy();
+        }
+    }
+
+    @Test
+    void deleteCountsOnlyRemoteChangesAndEvictsEvenWhenDisconnected() {
+        var events = mock(CacheInvalidationBroadcaster.class);
+        cache.setInvalidationBroadcaster(events);
+        first.set("local", "stale");
+        remote.set("remote", "old");
+        cache.set("both", "old");
+        assertThat(cache.delete(List.of("local", "remote", "both", "remote"))).isEqualTo(2);
+        assertThat(first.exists("local")).isFalse();
+        assertThat(remote.exists("remote")).isFalse();
+        verify(events, times(2)).publishEvict("remote");
+
+        var client = connection();
+        var writer = new MultiLevelCacheManager(first, backend(client, new RedisTemplate<>()), config);
+        writer.setInvalidationBroadcaster(events);
+        cache.set("disconnected", "old");
+        client.destroy();
+        assertThat(writer.delete("disconnected")).isFalse();
+        assertThat(first.exists("disconnected")).isFalse();
+        assertThat(remote.get("disconnected", String.class)).contains("old");
+        verify(events, times(2)).publishEvict("disconnected");
+    }
+
+    @Test
+    void lostDeleteReplyDoesNotEraseReplacementAndBatchContinues() {
+        var template = new RedisTemplate<String, Object>() {
+            int commands;
+            @Override public <T> T execute(RedisCallback<T> action, boolean expose, boolean pipeline) {
+                var result = super.execute(action, expose, pipeline);
+                if (++commands == 1) {
+                    remote.set("lost", "replacement");
+                    throw new IllegalStateException("确认丢失");
+                }
+                return result;
+            }
+        };
+        cache.set("lost", "old");
+        cache.set("other", "old");
+        var writer = new MultiLevelCacheManager(first, backend(factory, template), config);
+        var events = mock(CacheInvalidationBroadcaster.class);
+        writer.setInvalidationBroadcaster(events);
+        assertThat(writer.delete(List.of("lost", "other"))).isOne();
+        assertThat(template.commands).isEqualTo(2);
+        verify(events).publishEvict("lost");
+        assertThat(first.exists("lost")).isFalse();
+        assertThat(remote.get("lost", String.class)).contains("replacement");
+        assertThat(remote.exists("other")).isFalse();
+        writer.set("lost", "next");
+        assertThat(remote.get("lost", String.class)).contains("next");
+    }
+
+    @Test
+    void asyncWriteHasSameShortDefaultTtlAsSyncWrite() {
+        var raw = new StringRedisTemplate(factory);
+        config.setDefaultTtl(Duration.ofMillis(500));
+        cache.set("sync", "value");
+        cache.setAsync("async", "value").join();
+        for (String key : new String[]{"sync", "async"}) {
+            assertThat(raw.getExpire(prefix + key, TimeUnit.MILLISECONDS)).isBetween(1L, 500L);
+            assertThat(first.getExpire(key)).isPositive().isLessThanOrEqualTo(config.getDefaultTtl());
+        }
+        remote.setAsync("single", "v").join();
+        assertThat(raw.getExpire(prefix + "single", TimeUnit.MILLISECONDS)).isEqualTo(-1L);
+        await().atMost(Duration.ofSeconds(3)).until(() -> !remote.exists("async"));
+        assertThat(cache.getOrSet("async", String.class, () -> "fresh")).isEqualTo("fresh");
+    }
+
+    @Test
+    void nullMarkerStaysInternalOnlyWhenNegativeCachingIsEnabled() {
+        String marker = "__NEBULA_NULL__";
+        cache.setAsync("legacy", marker).join();
+        assertThat(cache.get("legacy", String.class)).contains(marker);
+        first.clear();
+        config.setNullCachingEnabled(true);
+        assertThat(cache.get("legacy", String.class)).isEmpty();
+        assertThat(cache.get("legacy", Object.class)).isEmpty();
+        assertThat(cache.get("legacy", Integer.class, 42)).isEqualTo(42);
+        assertThat(cache.getAsync("legacy", Object.class).join()).isEmpty();
+        assertThat(cache.getOrSet("legacy", Integer.class, () -> 1)).isNull();
+        assertThat(cache.exists("legacy")).isTrue();
+        assertThatThrownBy(() -> cache.set("literal", marker)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cache.setAsync("literal", marker)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(cache.getOrSet("literal", String.class, () -> marker)).isEqualTo(marker);
+        assertThat(first.exists("literal")).isFalse();
+        assertThat(remote.exists("literal")).isFalse();
+        config.setNullValueTtl(Duration.ofMillis(400));
+        assertThat(cache.getOrSet("empty", String.class, () -> null)).isNull();
+        assertThat(remote.get("empty", String.class)).contains(marker);
+        assertThat(cache.getOrSet("empty", String.class, () -> "unexpected")).isNull();
+        await().atMost(Duration.ofSeconds(3)).until(() -> !remote.exists("empty"));
+        assertThat(cache.getOrSet("empty", String.class, () -> "ok")).isEqualTo("ok");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hit", "negative", "miss", "disconnected", "invalid-json", "wrong-type", "bad-reply", "get-only"})
+    void retryRequiresConfirmedMiss(String mode) throws Exception {
+        var client = connection();
+        config.setNullCachingEnabled(true);
+        config.setL1WriteBackEnabled(!mode.equals("disconnected"));
+        var template = new RedisTemplate<String, Object>() {
+            @Override public <R> R execute(RedisScript<R> script, List<String> keys, Object... args) {
+                if (mode.equals("get-only")) throw new UnsupportedOperationException("脚本不可用");
+                if (mode.equals("bad-reply")) return null;
+                return super.execute(script, keys, args);
+            }
+        };
+        var reader = new MultiLevelCacheManager(first, backend(client, template), config);
+        var calls = new AtomicInteger();
+        var started = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var original = new IllegalArgumentException("首次查询失败");
+        var leader = new FutureTask<>(() -> reader.getOrSet("k", String.class, () -> {
+            calls.incrementAndGet();
+            started.complete(null);
+            release.join();
+            throw original;
+        }));
+        var waiter = new FutureTask<>(() -> reader.getOrSet("k", String.class, () -> {
+            calls.incrementAndGet();
+            return "second";
+        }));
+        try {
+            Thread.ofPlatform().daemon().start(leader);
+            started.get(3, TimeUnit.SECONDS);
+            Thread waiting = Thread.ofPlatform().daemon().start(waiter);
+            await().atMost(Duration.ofSeconds(3)).until(() -> Arrays.stream(waiting.getStackTrace())
+                    .anyMatch(frame -> frame.getMethodName().equals("awaitHandoff")));
+            switch (mode) {
+                case "negative" -> remote.set("k", "__NEBULA_NULL__");
+                case "invalid-json" -> new StringRedisTemplate(factory).opsForValue().set(prefix + "k", "{");
+                case "wrong-type" -> remote.set("k", 1);
+                case "disconnected" -> {
+                    remote.set("k", "concurrent");
+                    client.destroy();
+                }
+                case "hit", "get-only" -> remote.set("k", "concurrent");
+            }
+            release.complete(null);
+            assertThatThrownBy(() -> leader.get(3, TimeUnit.SECONDS)).hasCause(original);
+            switch (mode) {
+                case "hit", "get-only" -> assertThat(waiter.get(3, TimeUnit.SECONDS)).isEqualTo("concurrent");
+                case "negative" -> assertThat(waiter.get(3, TimeUnit.SECONDS)).isNull();
+                case "miss" -> assertThat(waiter.get(3, TimeUnit.SECONDS)).isEqualTo("second");
+                default -> assertThatThrownBy(() -> waiter.get(3, TimeUnit.SECONDS))
+                        .cause().satisfies(error -> assertThat(error.getSuppressed()).contains(original));
+            }
+            assertThat(calls).hasValue(mode.equals("miss") ? 2 : 1);
+            if (mode.equals("get-only")) assertThat(first.exists("k")).isFalse();
+            if (mode.equals("disconnected")) {
+                assertThat(remote.get("k", String.class)).contains("concurrent");
+                client.afterPropertiesSet();
+            }
+            first.clear();
+            remote.delete("k");
+            assertThat(reader.getOrSet("k", String.class, () -> "new")).isEqualTo("new");
+        } finally {
+            release.complete(null);
+            client.destroy();
         }
     }
 }

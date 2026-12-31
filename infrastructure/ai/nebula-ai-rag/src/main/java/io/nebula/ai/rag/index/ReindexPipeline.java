@@ -96,14 +96,20 @@ public class ReindexPipeline {
      * 跑一次版本化重灌
      */
     public ReindexReport reindex() {
-        IndexGenerationState state = loadGenerationState(source.name());
+        String sourceName;
+        try {
+            sourceName = GenerationRouting.sourceName(source);
+        } catch (RuntimeException e) {
+            return fail(new ReindexReport(0), ReindexReport.STAGE_PREPARE, e);
+        }
+        IndexGenerationState state = loadGenerationState(sourceName);
         long to = state.getBuildingGeneration() == 0
                 ? Math.incrementExact(state.getActiveGeneration()) : state.getBuildingGeneration();
         ReindexReport report = new ReindexReport(to);
         IndexGenerationBinding binding;
         List<SourceDocument> snapshot;
         try {
-            snapshot = IndexPlanner.readSnapshot(source);
+            snapshot = IndexPlanner.readSnapshot(source, state.getSourceName());
             binding = prepareGeneration(state, to);
         } catch (Exception e) {
             return fail(report, ReindexReport.STAGE_PREPARE, e);
@@ -112,7 +118,8 @@ public class ReindexPipeline {
         try {
             List<IndexSink> sinks = GenerationRouting.bind(targets, binding, true);
             var pipeline = new IndexingPipeline(parsers, packOptions, sinks, stateRepository, planner);
-            var indexRun = pipeline.runPartition(source, snapshot, GenerationRouting.partition(source.name(), to),
+            var indexRun = pipeline.runPartition(state.getSourceName(), snapshot,
+                    GenerationRouting.partition(state.getSourceName(), to),
                     sinks, stateFormat);
             report.setIndexRun(indexRun);
             if (indexRun.getFailed() != 0) {
@@ -162,7 +169,7 @@ public class ReindexPipeline {
             log.warn("代际 g{} 保存结果未知，正在核对状态和别名", to, e);
         }
         try {
-            IndexGenerationState actual = loadGenerationState(source.name());
+            IndexGenerationState actual = loadGenerationState(state.getSourceName());
             GenerationRouting.inspect(actual, targets, actual.getBuildingGeneration());
             if (actual.getSchemaVersion() != 4 || actual.getActiveGeneration() != to || actual.getBuildingGeneration() != 0
                     || !state.getGenerationHistory().equals(actual.getGenerationHistory())
@@ -179,8 +186,8 @@ public class ReindexPipeline {
 
     private IndexGenerationBinding prepareGeneration(IndexGenerationState state, long generation) {
         var binding = GenerationRouting.inspect(state, targets, generation);
-        String partition = GenerationRouting.partition(source.name(), generation);
-        requireUnambiguousPartition(partition);
+        String partition = GenerationRouting.partition(state.getSourceName(), generation);
+        GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
         boolean hasProgress = !stateRepository.load(partition).isEmpty();
         // 所有后端都通过预检之后才登记意图。旧版的 building 字段不能证明创建归属。
         for (var target : targets) {
@@ -188,7 +195,7 @@ public class ReindexPipeline {
             boolean confirmed = binding.created().containsKey(target.name());
             if (target.getSwitcher().exists(physical) != confirmed || (!confirmed && hasProgress)) {
                 throw new IllegalStateException("后端 " + target.name() + " 物理目标 " + physical
-                        + " 与创建记录不一致，请核对 " + source.name() + GENERATION_PARTITION_SUFFIX
+                        + " 与创建记录不一致，请核对 " + state.getSourceName() + GENERATION_PARTITION_SUFFIX
                         + " 和 " + partition);
             }
         }
@@ -212,7 +219,7 @@ public class ReindexPipeline {
                 GenerationRouting.checkpoint(stateRepository, state);
             } catch (RuntimeException e) {
                 throw new IllegalStateException("后端 " + target.name() + " 未确认创建或持久化 " + physical
-                        + "，请核对 " + source.name() + GENERATION_PARTITION_SUFFIX + ": " + e.getMessage(), e);
+                        + "，请核对 " + state.getSourceName() + GENERATION_PARTITION_SUFFIX + ": " + e.getMessage(), e);
             }
         }
         // 创建期间若有运维调整别名，重新核验后才允许写入。
@@ -227,12 +234,6 @@ public class ReindexPipeline {
             if (physical == null || !target.getSwitcher().exists(physical)) {
                 throw new IllegalStateException("后端 " + target.name() + " 在建目标已丢失: " + physical);
             }
-        }
-    }
-
-    private void requireUnambiguousPartition(String partition) {
-        if (!stateRepository.load(partition + GENERATION_PARTITION_SUFFIX).isEmpty()) {
-            throw new IllegalStateException("代际分区与其他数据源重名: " + partition);
         }
     }
 
@@ -302,7 +303,7 @@ public class ReindexPipeline {
     /** 后端或分区失败保留该代供重试。清理进度无法落盘时返回 false，停止所有后续删除。 */
     private boolean cleanupGeneration(IndexGenerationState state, long gen, String partition,
                                       IndexGenerationHistory.Entry entry, boolean expired, ReindexReport report) {
-        requireUnambiguousPartition(partition);
+        GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
         GenerationRouting.inspect(state, targets, 0);
         boolean intact = true;
         for (var target : targets) {

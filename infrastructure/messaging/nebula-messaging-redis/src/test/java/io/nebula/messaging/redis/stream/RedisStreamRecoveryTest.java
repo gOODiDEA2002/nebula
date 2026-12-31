@@ -3,11 +3,13 @@ package io.nebula.messaging.redis.stream;
 import io.nebula.messaging.core.message.Message;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.Consumer;
 import org.springframework.data.redis.connection.stream.ReadOffset;
 import org.springframework.data.redis.connection.stream.StreamOffset;
 import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.core.script.RedisScript;
 
 import java.time.Duration;
 import java.util.List;
@@ -17,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_REDIS_PORT", matches = "[0-9]+")
@@ -95,6 +98,81 @@ class RedisStreamRecoveryTest extends RedisFixture {
         });
     }
 
+    private String adopt(String last, String expected, String boundary) {
+        String group = properties.getStream().getConsumerGroup();
+        RedisScript<String> script = RedisScript.of(new ClassPathResource("adopt.lua", getClass()), String.class);
+        return redis.execute(script, List.of(key(), new StreamKeys(key()).boundary(group)),
+                group, "adopt", last, expected, boundary);
+    }
+
+    @Test
+    void concurrentFreshSubscriptionsCreateOneGroupAndRejectOverflowingBoundary() throws Exception {
+        var first = consumer();
+        var peer = consumer();
+        var marker = new StreamKeys(key()).boundary(first.getConsumerGroup());
+        CompletableFuture.allOf(CompletableFuture.runAsync(() -> first.subscribe(topic, handler(m -> {})), executor),
+                CompletableFuture.runAsync(() -> peer.subscribe(topic, handler(m -> {})), executor))
+                .get(4, TimeUnit.SECONDS);
+        assertThat(redis.opsForStream().groups(key()).size()).isOne();
+        assertThat(redis.opsForValue().get(marker)).isEqualTo("0-0");
+        redis.opsForValue().set(marker, "18446744073709551616-0");
+        assertThatThrownBy(() -> first.pullOne(topic, wait)).hasStackTraceContaining("Invalid stream ID");
+        assertThat(redis.opsForValue().get(marker)).isEqualTo("18446744073709551616-0");
+    }
+
+    @Test
+    void missingBoundaryDoesNotAdvanceOnPullRestartOrConcurrentAdoption() throws Exception {
+        var client = consumer();
+        var peer = consumer();
+        var group = client.getConsumerGroup();
+        var marker = new StreamKeys(key()).boundary(group);
+        producer.send(topic, "pending");
+        var receipt = client.pullOne(topic, wait);
+        String last = receipt.getHeaders().get("_recordId");
+        redis.delete(marker);
+        assertThatThrownBy(() -> client.pullOne(topic, wait)).hasStackTraceContaining("missing stream recovery boundary");
+        assertThatThrownBy(() -> peer.subscribe(topic, handler(m -> {}))).hasStackTraceContaining("missing stream recovery boundary");
+        assertThatThrownBy(() -> adopt("0-0", "1", "0-0")).hasStackTraceContaining("position changed");
+        assertThatThrownBy(() -> adopt(last, "0", "0-0")).hasStackTraceContaining("position changed");
+        assertThatThrownBy(() -> adopt(last, "1", "9999999999999999999-0")).hasStackTraceContaining("invalid stream");
+        assertThat(redis.hasKey(marker)).isFalse();
+        assertThat(pending()).isOne();
+        var winners = new AtomicInteger();
+        Runnable attempt = () -> {
+            try {
+                assertThat(adopt(last, "1", "0-0")).isEqualTo("0-0");
+                winners.incrementAndGet();
+            } catch (RuntimeException e) {
+                assertThat(e).hasStackTraceContaining("boundary already exists");
+            }
+        };
+        CompletableFuture.allOf(CompletableFuture.runAsync(attempt, executor),
+                CompletableFuture.runAsync(attempt, executor)).get(4, TimeUnit.SECONDS);
+        assertThat(winners.get()).isOne();
+        assertThat(redis.opsForValue().get(marker)).isEqualTo("0-0");
+        peer.getConfig().setConsumeTimeout(Duration.ofMillis(10));
+        var retry = peer.pullOne(topic, wait);
+        assertThat(retry.getId()).isEqualTo(receipt.getId());
+        assertThat(peer.ack(retry)).isTrue();
+    }
+
+    @Test
+    void lostBoundaryStopsPushAndDelaysUntilRepaired() {
+        var client = consumer();
+        var keys = new StreamKeys(key());
+        var processed = new ConcurrentLinkedQueue<String>();
+        client.subscribe(topic, handler(m -> processed.add(m.getPayload())));
+        client.start();
+        producer.send(topic, "initial");
+        await().atMost(Duration.ofSeconds(4)).until(() -> processed.size() == 1 && pending() == 0);
+        redis.delete(keys.boundary(client.getConsumerGroup()));
+        producer.sendDelayMessage(topic, "delayed", Duration.ofMillis(10));
+        await().atMost(Duration.ofSeconds(4)).until(() -> !client.isRunning());
+        assertThat(processed).containsExactly("initial");
+        assertThat(redis.hasKey(keys.boundary(client.getConsumerGroup()))).isFalse();
+        assertThat(redis.opsForZSet().zCard(keys.delayed())).isOne();
+    }
+
     @Test
     void preUpgradePendingIsExcludedAcrossRestarts() {
         String group = properties.getStream().getConsumerGroup();
@@ -105,6 +183,8 @@ class RedisStreamRecoveryTest extends RedisFixture {
         var client = consumer();
         client.getConfig().setConsumeTimeout(Duration.ofMillis(50));
         producer.send(topic, "new");
+        assertThatThrownBy(() -> client.pullOne(topic, wait)).hasStackTraceContaining("missing stream recovery boundary");
+        adopt(old.getId().getValue(), "1", old.getId().getValue());
         var current = client.pullOne(topic, wait);
         assertThat(current.getPayload()).isEqualTo("new");
         var restarted = consumer();

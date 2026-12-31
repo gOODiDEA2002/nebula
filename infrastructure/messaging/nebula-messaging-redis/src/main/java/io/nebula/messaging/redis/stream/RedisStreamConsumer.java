@@ -232,6 +232,9 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         for (var record : readRecords(key, count, blockMillis)) {
             decode(key, delivery(record), messages);
         }
+        if (!messages.isEmpty()) {
+            recovery.verify(new StreamKeys(key));
+        }
     }
 
     private Delivery delivery(ObjectRecord<String, String> record) {
@@ -254,6 +257,8 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         for (var cause = failure; cause != null; cause = cause.getCause()) {
             String message = cause.getMessage();
             if (message != null && (message.startsWith("NOGROUP ") || message.startsWith("NOPERM ") || message.startsWith("WRONGTYPE ")
+                    || message.contains("ACL failure in script")
+                    || message.contains("Invalid stream ID specified")
                     || message.contains("invalid stream recovery boundary")
                     || message.contains("missing stream recovery boundary"))) {
                 return true;
@@ -463,10 +468,17 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                 while (active()) {
                     try {
                         for (var record : readBatch()) {
-                            if (!active()) {
-                                return;
+                            var item = delivery(record);
+                            if (active()) {
+                                try {
+                                    // 阻塞读取期间边界可能已丢失。
+                                    recovery.verify(info.keys);
+                                } catch (RuntimeException failure) {
+                                    giveBack(item);
+                                    throw failure;
+                                }
                             }
-                            info.dispatch(this, delivery(record));
+                            info.dispatch(this, item);
                         }
                     } catch (RuntimeException e) {
                         if (!active()) {
@@ -513,10 +525,32 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                     recovery.verify(info.keys);
                     verified = true;
                 }
-                return active() ? readRecords(info.keys.stream(), batchSize(), pollMillis()) : List.of();
+                return active() ? readRecords(info.keys.stream(), 1, pollMillis()) : List.of();
             } finally {
                 synchronized (this) {
                     reading = false;
+                }
+            }
+        }
+
+        // 与 cancel 互斥。从这里开始由回调或标签过滤负责结算。
+        private synchronized boolean beginDispatch() {
+            return active();
+        }
+
+        private void giveBack(Delivery delivery) {
+            boolean interrupted = Thread.interrupted();
+            try {
+                if (!recovery.returnUnread(info.keys, delivery, config)) {
+                    log.warn("未分发消息已失去归还资格: stream={}, group={}, id={}",
+                            info.keys.stream(), consumerGroup, delivery.recordId());
+                }
+            } catch (RuntimeException e) {
+                log.error("未分发消息归还结果不明: stream={}, group={}, id={}",
+                        info.keys.stream(), consumerGroup, delivery.recordId(), e);
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
@@ -546,19 +580,22 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
 
         private void recover() {
             try {
-                if (!active() || !verified) {
-                    return;
-                }
-                var page = recovery.recover(info.keys, cursor, batchSize(), config);
-                if (page.delayed() && active()) {
-                    promote(info.keys);
-                }
-                cursor = page.cursor();
-                for (Delivery delivery : page.deliveries()) {
-                    if (!active()) {
+                int remaining = batchSize();
+                boolean promoted = false;
+                while (active() && verified && remaining > 0) {
+                    var page = recovery.recoverOne(info.keys, cursor, remaining, config);
+                    cursor = page.cursor();
+                    remaining -= page.scanned();
+                    if (!page.deliveries().isEmpty()) {
+                        info.dispatch(this, page.deliveries().getFirst());
+                    }
+                    if (!promoted && page.delayed() && active()) {
+                        promote(info.keys);
+                        promoted = true;
+                    }
+                    if (cursor.isEmpty()) {
                         break;
                     }
-                    info.dispatch(this, delivery);
                 }
             } catch (RuntimeException e) {
                 if (requiresRepair(e)) {
@@ -589,6 +626,10 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         }
 
         private void dispatch(Reader reader, Delivery delivery) {
+            if (!reader.active()) {
+                reader.giveBack(delivery);
+                return;
+            }
             stats.incrementProcessing();
             long start = System.currentTimeMillis();
             try {
@@ -599,7 +640,8 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                     message = serializer.deserializeTagged(delivery.body(), payloadType, tag);
                     if (message == null) {
                         // 本组过滤的记录不交给业务，手动确认模式下也由框架结清。
-                        if (!reader.active()) {
+                        if (!reader.beginDispatch()) {
+                            reader.giveBack(delivery);
                             return;
                         }
                         if (!ack(recovery.receipt(keys.stream(), delivery, new Message<>()))) {
@@ -609,7 +651,8 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                     }
                     recovery.receipt(keys.stream(), delivery, message);
                 }
-                if (!reader.active()) {
+                if (!reader.beginDispatch()) {
+                    reader.giveBack(delivery);
                     return;
                 }
                 handler.handle(message);

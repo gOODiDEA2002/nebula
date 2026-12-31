@@ -5,7 +5,6 @@ import io.nebula.data.persistence.readwrite.annotation.ReadDataSource;
 import io.nebula.data.persistence.readwrite.annotation.WriteDataSource;
 import org.springframework.aop.support.AopUtils;
 
-import java.lang.annotation.Annotation;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -112,23 +111,22 @@ final class RouteMetadata {
         if (elements == null || elements.isEmpty()) {
             return null;
         }
-        Annotation declaration = null;
+        Selection declaration = null;
         for (AnnotatedElement element : elements) {
             ReadDataSource read = element.getDeclaredAnnotation(ReadDataSource.class);
             WriteDataSource write = element.getDeclaredAnnotation(WriteDataSource.class);
             if (read != null && write != null) {
                 throw new IllegalStateException("同一位置不能同时声明读库和写库: " + element);
             }
-            var next = read != null ? read : write;
+            // 只比较实际参与选库的属性，说明和保留字段不改变路由。
+            Selection next = read != null
+                    ? new Selection(read.cluster(), DataSourceType.READ, read.priority())
+                    : new Selection(write.cluster(), DataSourceType.WRITE, write.priority());
             if (declaration != null && !declaration.equals(next)) {
                 throw new IllegalStateException("方法 " + invoked + " 的路由声明冲突: " + elements);
             }
             declaration = next;
         }
-        if (declaration instanceof ReadDataSource read) {
-            return new Selection(read.cluster(), DataSourceType.READ, read.priority());
-        }
-        var write = (WriteDataSource) declaration;
-        return new Selection(write.cluster(), DataSourceType.WRITE, write.priority());
+        return declaration;
     }
 }

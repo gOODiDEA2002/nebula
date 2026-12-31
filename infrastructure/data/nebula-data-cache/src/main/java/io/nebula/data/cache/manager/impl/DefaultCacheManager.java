@@ -2,6 +2,7 @@ package io.nebula.data.cache.manager.impl;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import io.nebula.data.cache.manager.AsyncTtlCache;
 import io.nebula.data.cache.manager.CacheManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -10,6 +11,8 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.serializer.RedisSerializer;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 import java.time.Duration;
@@ -25,7 +28,7 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @RequiredArgsConstructor
-public class DefaultCacheManager implements CacheManager {
+public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     
     private final RedisTemplate<String, Object> redisTemplate;
     private static final String CACHE_NAME = "DefaultCache";
@@ -108,18 +111,69 @@ public class DefaultCacheManager implements CacheManager {
 
     public <T> Snapshot<T> getWithTtl(String key, Class<T> type) {
         try {
-            List<?> result = redisTemplate.execute(VALUE_AND_TTL, List.of(buildKey(key)));
-            if (result != null && result.isEmpty()) {
-                missCount.increment();
-                return new Snapshot<>(Optional.empty(), -2);
-            }
-            if (result != null && result.size() == 2 && result.get(1) instanceof Long ttl) {
-                return new Snapshot<>(convert(key, result.get(0), type), ttl);
-            }
+            return readSnapshot(key, type, false);
         } catch (Exception e) {
             log.debug("无法原子读取缓存期限，仅返回普通读取结果: key={}", key, e);
+            return new Snapshot<>(get(key, type), -2);
         }
-        return new Snapshot<>(get(key, type), -2);
+    }
+
+    /** 仅供回源失败后的复查使用，只有明确不存在的键才能返回空值。 */
+    public <T> Snapshot<T> getWithTtlConfirmed(String key, Class<T> type) {
+        return readSnapshot(key, type, true);
+    }
+
+    private <T> Snapshot<T> readSnapshot(String key, Class<T> type, boolean strict) {
+        List<?> result;
+        try {
+            result = redisTemplate.execute(VALUE_AND_TTL, List.of(buildKey(key)));
+        } catch (RuntimeException failure) {
+            if (!strict || failure instanceof SerializationException) {
+                throw failure;
+            }
+            // 允许不支持脚本的后端直接 GET。没有可靠期限时只返回结果，不回填本地。
+            try {
+                return new Snapshot<>(readConfirmed(key, type), -2);
+            } catch (RuntimeException fallback) {
+                if (failure != fallback) {
+                    fallback.addSuppressed(failure);
+                }
+                throw fallback;
+            }
+        }
+        if (result != null && result.isEmpty()) {
+            missCount.increment();
+            return new Snapshot<>(Optional.empty(), -2);
+        }
+        if (result == null || result.size() != 2 || !(result.get(1) instanceof Long ttl) || ttl < -1) {
+            throw new IllegalStateException("Redis 未确认缓存值及期限");
+        }
+        Optional<T> value = convert(key, result.get(0), type);
+        if (strict && value.isEmpty()) {
+            throw new IllegalStateException("Redis 缓存值无法转换为目标类型");
+        }
+        return new Snapshot<>(value, ttl);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> Optional<T> readConfirmed(String key, Class<T> type) {
+        var serializer = (RedisSerializer<String>) redisTemplate.getKeySerializer();
+        byte[] rawKey = serializer.serialize(buildKey(key));
+        // 必须区分 Redis 返回空字节指针与反序列化为 null，排队中的命令也不能作为未命中。
+        Optional<T> result = redisTemplate.execute((RedisCallback<Optional<T>>) connection -> {
+            if (connection.isPipelined() || connection.isQueueing()) {
+                throw new IllegalStateException("Redis 未确认读取结果");
+            }
+            byte[] raw = connection.stringCommands().get(rawKey);
+            if (raw == null) {
+                missCount.increment();
+                return Optional.empty();
+            }
+            Object value = redisTemplate.getValueSerializer().deserialize(raw);
+            return Optional.of(convert(key, value, type)
+                    .orElseThrow(() -> new IllegalStateException("Redis 缓存值无法转换为目标类型")));
+        });
+        return Objects.requireNonNull(result, "Redis 未确认读取结果");
     }
 
     private <T> Optional<T> convert(String key, Object value, Class<T> type) {
@@ -210,7 +264,7 @@ public class DefaultCacheManager implements CacheManager {
         }
     }
     
-    private boolean deleteConfirmed(String key) {
+    public boolean deleteConfirmed(String key) {
         Boolean deleted = redisTemplate.delete(buildKey(key));
         if (deleted == null) {
             throw new IllegalStateException("Redis 未确认删除结果");
@@ -685,7 +739,12 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
-        return CompletableFuture.runAsync(() -> setConfirmed(key, value, null));
+        return setAsync(key, value, null);
+    }
+
+    @Override
+    public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
+        return CompletableFuture.runAsync(() -> setConfirmed(key, value, ttl));
     }
 
     /** 多级缓存和异步写入需要明确的 SET 结果，普通同步入口仍保留原有容错行为。 */

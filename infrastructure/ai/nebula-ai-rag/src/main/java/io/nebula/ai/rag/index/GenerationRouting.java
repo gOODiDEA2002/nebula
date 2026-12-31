@@ -6,10 +6,32 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** 增量和重建使用同一个源级代际记录。文档分区中的 generation 仍是该文档的更新次数。 */
 final class GenerationRouting {
+    private static final Pattern GENERATION_PARTITION =
+            Pattern.compile(Pattern.quote(ReindexPipeline.INGEST_PARTITION_INFIX) + "[0-9]+\\z");
+
     private GenerationRouting() {}
+
+    /** 业务源名也是第零代的分区键，不能占用代际状态或其他源的文档分区。 */
+    static String sourceName(DocumentSource source) {
+        String name = source.name();
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("索引数据源名称不能为空");
+        }
+        if (name.endsWith(ReindexPipeline.GENERATION_PARTITION_SUFFIX) || GENERATION_PARTITION.matcher(name).find()) {
+            throw new IllegalArgumentException("数据源名称与内部代际分区重名: " + name);
+        }
+        return name;
+    }
+
+    static void requireUnambiguousPartition(IndexStateRepository repository, String partition) {
+        if (!repository.load(partition + ReindexPipeline.GENERATION_PARTITION_SUFFIX).isEmpty()) {
+            throw new IllegalStateException("代际分区与其他数据源重名: " + partition);
+        }
+    }
 
     static String partition(String source, long generation) {
         return generation == 0 ? source : source + ReindexPipeline.INGEST_PARTITION_INFIX + generation;

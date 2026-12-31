@@ -1,26 +1,21 @@
--- KEYS: 业务流、消费组启用边界。首次新读取之前一次性记录原组最后投递的 ID。
+-- KEYS: 业务流、消费组启用边界。只有成功创建新组的实例才能写入初始边界。
 local boundary = redis.call('GET', KEYS[2])
-if boundary and not string.match(boundary, '^%d+%-%d+$') then
-    return redis.error_reply('invalid stream recovery boundary')
-end
 if boundary then
-    -- 边界不会随消费组删除。只取一条待确认记录来检查流和组均存在。
-    redis.call('XPENDING', KEYS[1], ARGV[1], '-', '+', 1)
+    if not string.match(boundary, '^%d+%-%d+$') then
+        return redis.error_reply('invalid stream recovery boundary')
+    end
+    redis.call('XPENDING', KEYS[1], ARGV[1], boundary, '+', 1)
     return boundary
 end
 if ARGV[2] == 'verify' then return redis.error_reply('missing stream recovery boundary') end
 
-local result = redis.pcall('XGROUP', 'CREATE', KEYS[1], ARGV[1], '0-0', 'MKSTREAM')
-local last = '0-0'
-if result.err then
-    if not string.find(result.err, 'BUSYGROUP', 1, true) then return result end
-    last = nil
-    for _, group in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
-        local info = {}
-        for i = 1, #group, 2 do info[group[i]] = group[i + 1] end
-        if info.name == ARGV[1] then last = info['last-delivered-id'] end
-    end
-    if not last then return redis.error_reply('missing last-delivered-id') end
+-- 先检查已有组，避免在只授予运行权限的节点上尝试重建组。
+local pending = redis.pcall('XPENDING', KEYS[1], ARGV[1], '-', '+', 1)
+if not pending.err then return redis.error_reply('missing stream recovery boundary') end
+if not string.find(pending.err, 'NOGROUP', 1, true) then return pending end
+if redis.acl_check_cmd and not redis.acl_check_cmd('SET', KEYS[2], '0-0', 'NX') then
+    return redis.error_reply('NOPERM cannot initialize stream recovery boundary')
 end
-redis.call('SET', KEYS[2], last, 'NX')
-return boundary or last
+redis.call('XGROUP', 'CREATE', KEYS[1], ARGV[1], '0-0', 'MKSTREAM')
+redis.call('SET', KEYS[2], '0-0', 'NX')
+return '0-0'

@@ -23,6 +23,14 @@ public interface VectorStoreService {
     boolean add(Document document);
 
     /**
+     * 按 ID 写入完整文档。默认复用原有的添加行为，合并元数据的后端应覆盖此方法以移除旧字段。
+     * 调用方须串行提交同一 ID 的变更。
+     */
+    default boolean upsert(Document document) {
+        return add(document);
+    }
+
+    /**
      * 批量添加文档到向量存储
      *
      * @param documents 文档列表

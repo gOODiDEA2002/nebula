@@ -151,6 +151,58 @@ class ActiveGenerationTest {
     }
 
     @Test
+    void invalidSourceNamesCannotReadOrMutateAnyPartition() {
+        assertThat(rebuild().isSuccessful()).isTrue();
+        var repository = spy(repo);
+        var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
+                List.of(a.sinkFor(a.current), b.sinkFor(b.current)), repository, new IndexPlanner());
+        for (String name : new String[]{null, "  ", "src@g1", "src@g0001", "src#generation", "old\n@g42"}) {
+            var conflict = mock(DocumentSource.class);
+            when(conflict.name()).thenReturn(name);
+            assertThatThrownBy(() -> pipeline.run(conflict)).isInstanceOf(IllegalArgumentException.class);
+            var report = new ReindexPipeline(conflict, List.of(a.target(), b.target()), repository,
+                    new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2).reindex();
+            assertThat(report.getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
+            verify(conflict, never()).snapshot();
+        }
+        verifyNoInteractions(repository);
+        assertThat(repo.load("src@g1")).containsOnlyKeys("d");
+        assertThat(a.data(1)).containsOnlyKeys("d#0");
+        assertThat(b.data(1)).containsOnlyKeys("d#0");
+    }
+
+    @Test
+    void activePartitionOwnedByAnotherSourceStopsIncrementBeforeDeletion() {
+        assertThat(rebuild().isSuccessful()).isTrue();
+        repo.save("src@g1#generation", new DocIndexState("src@g1"));
+        source.text = null;
+        assertThatThrownBy(this::increment).isInstanceOf(IllegalStateException.class).hasMessageContaining("src@g1");
+        assertThat(a.data(1)).containsOnlyKeys("d#0");
+        assertThat(b.data(1)).containsOnlyKeys("d#0");
+        assertThat(repo.load("src@g1")).containsOnlyKeys("d");
+        repo.remove("src@g1#generation", "src@g1");
+        assertThat(increment().getDeleted()).isOne();
+    }
+
+    @Test
+    void eachRunPinsTheValidatedSourceNameAcrossAllCheckpoints() {
+        var changing = mock(DocumentSource.class);
+        String name = "src#tag@gX";
+        when(changing.name()).thenReturn(name, name, name + "@g1");
+        when(changing.snapshot()).thenReturn(source.snapshot()).thenReturn(List.of());
+        var report = new ReindexPipeline(changing, List.of(a.target(), b.target()), repo,
+                new IndexPlanner(), List.of(new MarkdownStructureParser()), null, 2).reindex();
+        assertThat(report.isSuccessful()).isTrue();
+        assertThat(repo.load(name + "@g1")).containsOnlyKeys("d");
+        var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null,
+                List.of(a, b), repo, new IndexPlanner());
+        assertThat(pipeline.run(changing).getDeleted()).isOne();
+        verify(changing, times(2)).name();
+        assertThatThrownBy(() -> pipeline.run(changing)).isInstanceOf(IllegalArgumentException.class);
+        verify(changing, times(2)).snapshot();
+    }
+
+    @Test
     void invalidDocumentsRejectTheEntireSnapshotBeforeAnyMutation() {
         assertThat(rebuild().isSuccessful()).isTrue();
         repo.save("src@g1", new DocIndexState("absent"));

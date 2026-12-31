@@ -1,6 +1,8 @@
 package io.nebula.web.interceptor;
 
 import io.nebula.web.autoconfigure.WebProperties;
+import io.nebula.web.cache.CacheKeyGenerator;
+import io.nebula.web.cache.CachedResponse;
 import io.nebula.web.cache.DefaultCacheKeyGenerator;
 import io.nebula.web.cache.MemoryResponseCache;
 import io.nebula.web.cache.ResponseCacheable;
@@ -125,6 +127,59 @@ class ResponseFreshnessTest {
             var missing = new MockHttpServletResponse();
             assertThat(interceptor.preHandle(request, missing, handler)).isTrue();
             assertThat(missing.containsHeader("X-Cache")).isFalse();
+        } finally {
+            cache.shutdown();
+        }
+    }
+
+    @Test
+    void varyMustBeCoveredByTheActualKeyOnWriteAndReplay() throws Exception {
+        var cache = new MemoryResponseCache(10);
+        var config = new WebProperties.Cache();
+        config.setEnabled(true);
+        var handler = new HandlerMethod(this, getClass().getMethod("endpoint"));
+        var partial = new DefaultCacheKeyGenerator("partial", new String[]{"Accept"});
+        var full = new DefaultCacheKeyGenerator("full");
+        CacheKeyGenerator custom = request -> "fixed";
+        CacheKeyGenerator declared = new CacheKeyGenerator() {
+            public String generateKey(jakarta.servlet.http.HttpServletRequest request) {
+                return "custom-" + full.generateKey(request);
+            }
+            public boolean includesHeader(String name) { return full.includesHeader(name); }
+        };
+        try {
+            for (var keys : java.util.List.of(full, partial, custom, declared)) {
+                var interceptor = new ResponseCacheInterceptor(cache, keys, config);
+                for (String lang : new String[]{"en", "fr", "en"}) {
+                    var request = new MockHttpServletRequest("GET", "/");
+                    request.addHeader("Accept-Language", lang);
+                    var client = new MockHttpServletResponse();
+                    new ResponseCacheFilter(config).doFilter(request, client, (req, res) -> {
+                        var out = (HttpServletResponse) res;
+                        try {
+                            if (interceptor.preHandle(request, out, handler)) {
+                                out.setHeader("Vary", "Accept");
+                                out.addHeader("Vary", "ACCEPT-language, Accept-Encoding");
+                                out.getOutputStream().print(lang);
+                                interceptor.afterCompletion(request, out, handler, null);
+                            }
+                        } catch (Exception e) {
+                            throw new ServletException(e);
+                        }
+                    });
+                    assertThat(client.getContentAsString()).isEqualTo(lang);
+                    assertThat(cache.exists(keys.generateKey(request))).isEqualTo(keys == full || keys == declared);
+                }
+            }
+            var request = new MockHttpServletRequest("GET", "/");
+            String key = partial.generateKey(request);
+            for (String vary : new String[]{"Accept-Language", "Accept,", "*", "X-Tenant"}) {
+                var old = new CachedResponse(200, java.util.Map.of("vArY", vary), new byte[]{1}, null, null);
+                cache.put(key, old, 60);
+                assertThat(new ResponseCacheInterceptor(cache, partial, config)
+                        .preHandle(request, new MockHttpServletResponse(), handler)).isTrue();
+                assertThat(cache.exists(key)).isFalse();
+            }
         } finally {
             cache.shutdown();
         }

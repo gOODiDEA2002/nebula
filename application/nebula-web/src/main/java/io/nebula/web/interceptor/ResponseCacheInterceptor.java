@@ -68,6 +68,11 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 return true;
             }
             cached = responseCache.get(key);
+            if (cached != null && !supportsStoredVary(cached)) {
+                // 旧条目可能缺少请求维度，即使移除失败也不能回放。
+                cached = null;
+                responseCache.remove(key);
+            }
         } catch (RuntimeException e) {
             logger.warn("Failed to read response cache: {}", e.getMessage());
             return true;
@@ -118,7 +123,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
         try {
             if (response.getStatus() < 200 || response.getStatus() >= 300 || response.getStatus() == 206
                     || response.containsHeader("Content-Range") || response.containsHeader("Set-Cookie")
-                    || hasUnsupportedVary(response)) {
+                    || !response.getHeaders("Vary").stream().allMatch(this::supportsVary)) {
                 return;
             }
             long now = clock.getAsLong();
@@ -135,6 +140,10 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 String lower = name.toLowerCase(Locale.ROOT);
                 if (!lower.startsWith("x-cache") && !lower.equals("transfer-encoding")
                         && !lower.equals("connection") && !lower.equals("date")) {
+                    if (lower.equals("vary")) {
+                        headers.put(name, String.join(", ", response.getHeaders(name)));
+                        continue;
+                    }
                     // CachedResponse 每个头只保存一个值，不能完整回放时跳过缓存。
                     if (response.getHeaders(name).size() > 1) {
                         return;
@@ -164,15 +173,21 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 && !ResponseFreshness.bypass(request);
     }
 
-    private boolean hasUnsupportedVary(HttpServletResponse response) {
-        for (String value : response.getHeaders("Vary")) {
-            for (String name : value.split(",")) {
-                if (!VARY_HEADERS.contains(name.trim().toLowerCase(Locale.ROOT))) {
-                    return true;
-                }
+    private boolean supportsStoredVary(CachedResponse cached) {
+        return cached.getHeaders() == null || cached.getHeaders().entrySet().stream()
+                .filter(header -> "Vary".equalsIgnoreCase(header.getKey()))
+                .allMatch(header -> supportsVary(header.getValue()));
+    }
+
+    private boolean supportsVary(String value) {
+        if (value == null) return false;
+        for (String field : value.split(",", -1)) {
+            String name = field.trim().toLowerCase(Locale.ROOT);
+            if (!VARY_HEADERS.contains(name) || !keyGenerator.includesHeader(name)) {
+                return false;
             }
         }
-        return false;
+        return true;
     }
 
     private void writeCachedResponse(HttpServletResponse response, CachedResponse cached, long now)

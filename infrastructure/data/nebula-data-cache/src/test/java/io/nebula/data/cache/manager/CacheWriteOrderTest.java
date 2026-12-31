@@ -132,7 +132,7 @@ class CacheWriteOrderTest {
         }
         deleted.complete(false);
         assertThat(local.exists("k")).isFalse();
-        if (action.equals("wait")) assertThat(caller.get()).isTrue();
+        if (action.equals("wait")) assertThat(caller.get()).isFalse();
         if (action.equals("cancel")) assertThat(caller).isCancelled();
         var write = manager.setAsync("k", "new");
         write.cancel(false);
@@ -204,5 +204,91 @@ class CacheWriteOrderTest {
         } finally {
             slow.destroy();
         }
+    }
+
+    @Test
+    void failedBroadcastDoesNotChangeResultsOrHideFailure() {
+        var notices = mock(CacheInvalidationBroadcaster.class);
+        doThrow(new IllegalStateException("通知失败")).when(notices).publishEvict(anyString());
+        doThrow(new IllegalStateException("通知失败")).when(notices).publishClear();
+        cache.setInvalidationBroadcaster(notices);
+        assertThat(cache.getOrSet("k", String.class, () -> "v")).isEqualTo("v");
+        assertThat(remote.get("k", String.class)).contains("v");
+        assertThat(local.get("k", String.class)).contains("v");
+        assertThat(cache.delete("k")).isTrue();
+        cache.setAsync("k", "new").join();
+        assertThat(cache.deleteAsync("k").join()).isTrue();
+        assertThat(cache.increment("k")).isOne();
+        assertThat(cache.expire("k", Duration.ofSeconds(3))).isTrue();
+        assertThat(cache.persist("k")).isTrue();
+        cache.clear();
+        verify(notices, times(7)).publishEvict("k");
+        verify(notices).publishClear();
+        var backend = mock(CacheManager.class);
+        var failure = new IllegalArgumentException("原始异常");
+        when(backend.deleteAsync("broken")).thenReturn(CompletableFuture.failedFuture(failure));
+        var manager = new MultiLevelCacheManager(local, backend);
+        manager.setInvalidationBroadcaster(notices);
+        assertThatThrownBy(() -> manager.deleteAsync("broken").join()).hasCause(failure);
+        assertThat(failure.getSuppressed()).isEmpty();
+        verify(notices).publishEvict("broken");
+    }
+
+    @Test
+    void asyncTtlIsCapturedBeforeQueueingButAgesOnlyAfterSubmission() throws Exception {
+        class Delayed extends LocalCacheManager implements AsyncTtlCache {
+            @Override public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
+                if ("queued".equals(value)) {
+                    assertThat(local.exists(key)).isFalse();
+                }
+                super.set(key, value, ttl);
+                return value.equals("slow") ? release : CompletableFuture.completedFuture(null);
+            }
+        }
+        var backend = new Delayed();
+        try {
+            var config = MultiLevelCacheConfig.defaultConfig();
+            var manager = new MultiLevelCacheManager(local, backend, config);
+            config.setDefaultTtl(Duration.ofMillis(50));
+            local.set("k", "old");
+            var slow = manager.setAsync("k", "slow");
+            config.setDefaultTtl(Duration.ofSeconds(2));
+            var queued = manager.setAsync("k", "queued");
+            config.setDefaultTtl(Duration.ofHours(2));
+            Thread.sleep(90);
+            release.complete(null);
+            slow.get(3, TimeUnit.SECONDS);
+            queued.get(3, TimeUnit.SECONDS);
+            assertThat(local.getExpire("k")).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(2));
+            assertThat(backend.getExpire("k")).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(2));
+            config.setL2WriteEnabled(false);
+            manager.setAsync("local", "v").join();
+            assertThat(local.getExpire("local")).isPositive().isLessThanOrEqualTo(Duration.ofHours(1));
+            assertThat(manager.deleteAsync("local").join()).isTrue();
+            assertThat(manager.delete("local")).isFalse();
+        } finally {
+            backend.destroy();
+        }
+    }
+
+    @Test
+    void cleanupAndBroadcastFailuresCannotReplaceRemoteFailure() {
+        var notices = mock(CacheInvalidationBroadcaster.class);
+        var l1 = mock(CacheManager.class);
+        var l2 = mock(CacheManager.class);
+        var manager = new MultiLevelCacheManager(l1, l2);
+        manager.setInvalidationBroadcaster(notices);
+        var remoteFailure = new IllegalStateException("远端清空失败");
+        var localFailure = new IllegalStateException("本地清空失败");
+        doThrow(remoteFailure).when(l2).clear();
+        doThrow(localFailure).when(l1).clear();
+        doThrow(new IllegalStateException("广播失败")).when(notices).publishClear();
+        assertThatThrownBy(manager::clear).hasCause(remoteFailure);
+        assertThat(remoteFailure.getSuppressed()).containsExactly(localFailure);
+        verify(notices).publishClear();
+        when(l2.deleteAsync("key")).thenReturn(CompletableFuture.completedFuture(true));
+        when(l1.delete("key")).thenThrow(localFailure);
+        assertThat(manager.deleteAsync("key").join()).isTrue();
+        verify(notices).publishEvict("key");
     }
 }

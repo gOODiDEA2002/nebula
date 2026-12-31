@@ -24,9 +24,9 @@ import java.util.Set;
  */
 public class IndexPlanner {
 
-    static List<SourceDocument> readSnapshot(DocumentSource source) {
+    static List<SourceDocument> readSnapshot(DocumentSource source, String sourceName) {
         List<SourceDocument> documents = Collections.unmodifiableList(new ArrayList<>(source.snapshot()));
-        uniqueIds(source.name(), documents);
+        uniqueIds(sourceName, documents);
         return documents;
     }
 

@@ -42,11 +42,17 @@ class RouteBoundaryTest {
 
     interface Contract extends Parent, Generic<String> {
         @WriteDataSource(cluster = "other") String conflict();
+        @ReadDataSource(cluster = "other", description = "甲") String described();
+        @ReadDataSource(cluster = "other", force = true) String reserved();
+        @ReadDataSource(priority = 1) String priorityConflict();
         @ReadDataSource String same();
     }
 
     interface Second {
         @ReadDataSource String conflict();
+        @ReadDataSource(cluster = "other", description = "乙") String described();
+        @ReadDataSource(cluster = "other", force = false) String reserved();
+        @ReadDataSource(priority = 2) String priorityConflict();
         @ReadDataSource String same();
     }
 
@@ -61,6 +67,9 @@ class RouteBoundaryTest {
         public void combined() { jdbc.update("insert into events values (2)"); }
         @WriteDataSource public String implemented() { return url(jdbc); }
         public String conflict() { return url(jdbc); }
+        public String described() { return url(jdbc); }
+        public String reserved() { return url(jdbc); }
+        public String priorityConflict() { return url(jdbc); }
         public String same() { return url(jdbc); }
         public String generic(String value) { return url(jdbc); }
     }
@@ -133,6 +142,18 @@ class RouteBoundaryTest {
             assertThat(reader.read()).isEqualTo("jdbc:h2:mem:otherreader");
             assertThat(reader.typeWins()).isEqualTo("jdbc:h2:mem:otherreader");
             assertThat(reader.methodWins()).isEqualTo("jdbc:h2:mem:defaultmaster");
+            assertThat(DataSourceContextHolder.getClusterName()).isNull();
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(classes = {Interfaces.class, Classes.class})
+    void equalRoutesIgnoreDocumentationAndReservedAttributes(Class<?> configuration) {
+        runner(configuration).run(context -> {
+            var writer = context.getBean(Contract.class);
+            assertThat(writer.described()).isEqualTo("jdbc:h2:mem:otherreader");
+            assertThat(writer.reserved()).isEqualTo("jdbc:h2:mem:otherreader");
+            assertThatThrownBy(writer::priorityConflict).isInstanceOf(IllegalStateException.class);
             assertThat(DataSourceContextHolder.getClusterName()).isNull();
         });
     }

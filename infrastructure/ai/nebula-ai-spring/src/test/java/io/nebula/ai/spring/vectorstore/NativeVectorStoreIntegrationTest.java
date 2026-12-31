@@ -3,6 +3,9 @@ package io.nebula.ai.spring.vectorstore;
 import io.nebula.ai.core.embedding.EmbeddingService;
 import io.nebula.ai.core.exception.VectorStoreException;
 import io.nebula.ai.core.model.Document;
+import io.nebula.ai.rag.chunking.DocumentChunk;
+import io.nebula.ai.rag.index.IndexSinkException;
+import io.nebula.ai.rag.index.VectorStoreIndexSink;
 import io.nebula.ai.spring.config.VectorStoreProperties;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
@@ -31,6 +34,65 @@ class NativeVectorStoreIntegrationTest {
     private final String collection = "nebula-" + UUID.randomUUID();
     private final EmbeddingModel model = mock(EmbeddingModel.class);
     private final AtomicBoolean rejectEmbedding = new AtomicBoolean();
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
+    void ragReplacesChromaChunksAndReportsOnlyConfirmedIds() throws Exception {
+        var api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
+        var store = new NativeChromaVectorStore(api, model, collection, true);
+        var service = service(store);
+        var sink = new VectorStoreIndexSink(service);
+        store.afterPropertiesSet();
+        try {
+            var first = new DocumentChunk();
+            first.setId("doc#0");
+            first.setContent("v1");
+            first.setTitle("old");
+            first.addMetadata("revision", 1);
+            var second = new DocumentChunk();
+            second.setId("doc#1");
+            second.setContent("v1b");
+            when(model.embed(anyList(), any(), any()))
+                    .thenReturn(List.of(new float[]{1, 0, 0, 0}))
+                    .thenThrow(new IllegalStateException("嵌入失败"))
+                    .thenReturn(List.of(new float[]{0, 1, 0, 0}));
+            assertThatThrownBy(() -> sink.upsert("doc", List.of(first, second)))
+                    .isInstanceOfSatisfying(IndexSinkException.class,
+                            error -> assertThat(error.getSucceededIds()).containsExactly("doc#0"));
+            verify(api).upsertEmbeddings(any(), any(), any(), any());
+            assertThat(service.count()).isOne();
+            sink.upsert("doc", List.of(first, second));
+            assertThat(service.count()).isEqualTo(2);
+
+            first.setContent("v2");
+            first.setTitle(null);
+            first.addMetadata("revision", 2);
+            clearInvocations(api, model);
+            doAnswer(call -> {
+                call.callRealMethod();
+                throw new RuntimeException(new java.io.IOException("确认丢失"));
+            }).when(api).upsertEmbeddings(any(), any(), any(), any());
+            sink.upsert("doc", List.of(first));
+            verify(model).embed(anyList(), any(), any());
+            verify(api).upsertEmbeddings(any(), any(), any(), any());
+            verify(api, times(2)).getEmbeddings(any(), any(), any(), any());
+            verify(api, never()).deleteEmbeddings(any(), any(), any(), any());
+            var old = Map.<String, Object>of("title", "old");
+            assertThat(service.searchByVector(List.of(0d, 1d, 0d, 0d), 2, old).getDocumentIds()).isEmpty();
+            assertThat(service.count(old)).isZero();
+            assertThat(service.deleteByFilter(old)).isZero();
+            assertThat(service.count(Map.of("revision", 2))).isOne();
+            assertThat(service.get("doc#0").getContent()).isEqualTo("v2");
+
+            first.setMetadata(Map.of());
+            sink.upsert("doc", List.of(first));
+            assertThat(service.get("doc#0").getMetadata())
+                    .containsOnlyKeys("nebula_id", "nebula_created_at", "nebula_updated_at", "docId");
+            assertThat(service.count()).isEqualTo(2);
+        } finally {
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+        }
+    }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")

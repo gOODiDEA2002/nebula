@@ -27,7 +27,7 @@ import java.util.function.Supplier;
  *   <li>击穿防护: {@code getOrSet} 按 key single-flight, 并发同 key miss 只有一个线程回源,
  *       其余线程等待其结果</li>
  *   <li>穿透防护: 可配置空值哨兵({@code nullCachingEnabled}), 回源 null 时写入短 TTL 哨兵,
- *       窗口期内不再重复回源不存在的 key。哨兵仅由 getOrSet 识别, 直接 get 该 key 视为未命中</li>
+ *       窗口期内不再重复回源不存在的 key。普通读取将哨兵视为未命中，启用期间禁止业务显式写入保留值</li>
  * </ul>
  * 
  * @author Nebula Framework
@@ -128,6 +128,21 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public void set(String key, Object value, Duration duration) {
+        checkBusinessValue(value);
+        store(key, value, duration);
+    }
+
+    private void checkBusinessValue(Object value) {
+        if (isNullMarker(value)) {
+            throw new IllegalArgumentException("启用空值缓存时不能显式写入保留的空值标记");
+        }
+    }
+
+    private boolean isNullMarker(Object value) {
+        return config.isNullCachingEnabled() && NULL_SENTINEL.equals(value);
+    }
+
+    private void store(String key, Object value, Duration duration) {
         long version = stripe(key).version;
         var active = loading.get();
         Load publication = active == null ? null : active.get(key);
@@ -154,21 +169,11 @@ public class MultiLevelCacheManager implements CacheManager {
                     throw failure;
                 }
             }
-            updateLocal(key, version, () -> {
-                Duration ttl = getL1Duration(duration);
-                if (config.isL2WriteEnabled() && duration != null) {
-                    ttl = limitDuration(ttl, duration.toMillis(), start);
-                }
-                if (ttl.isPositive()) {
-                    l1Cache.set(key, value, ttl);
-                } else {
-                    l1Cache.delete(key);
-                }
-            });
-
-            // 通知其他节点驱逐 L1 旧副本(它们下次读取会从 L2 拿到新值)
-            broadcastEvict(key);
-            
+            try {
+                storeLocal(key, value, duration, version, start);
+            } finally {
+                broadcastEvict(key);
+            }
             log.debug("Set cache key: {} with duration: {}", key, duration);
         } catch (Exception e) {
             log.error("Error setting cache key: {}", key, e);
@@ -178,7 +183,11 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public <T> Optional<T> get(String key, Class<T> type) {
-        return read(key, type, false);
+        if (!config.isNullCachingEnabled()) {
+            return read(key, type, false);
+        }
+        Object value = lookupRaw(key, type, false);
+        return value == NULL_HIT ? Optional.empty() : Optional.ofNullable(type.cast(value));
     }
 
     private <T> Optional<T> read(String key, Class<T> type, boolean recovering) {
@@ -197,7 +206,7 @@ public class MultiLevelCacheManager implements CacheManager {
             
             // L1未命中，从L2缓存获取
             if (config.isL2ReadEnabled()) {
-                Optional<T> result = readRemote(key, type);
+                Optional<T> result = readRemote(key, type, recovering);
                 if (result.isPresent()) {
                     l2HitCount++;
                     return result;
@@ -219,15 +228,16 @@ public class MultiLevelCacheManager implements CacheManager {
         }
     }
     
-    private <T> Optional<T> readRemote(String key, Class<T> type) {
-        if (!config.isL1ReadEnabled() || !config.isL1WriteBackEnabled() || !(l2Cache instanceof DefaultCacheManager redis)) {
+    private <T> Optional<T> readRemote(String key, Class<T> type, boolean recovering) {
+        boolean writeBack = config.isL1ReadEnabled() && config.isL1WriteBackEnabled();
+        if (!(l2Cache instanceof DefaultCacheManager redis) || (!recovering && !writeBack)) {
             return l2Cache.get(key, type);
         }
         Stripe stripe = stripe(key);
         long version = stripe.version;
         long start = System.nanoTime();
-        var snapshot = redis.getWithTtl(key, type);
-        if (snapshot.value().isPresent() && (snapshot.ttlMillis() > 0 || snapshot.ttlMillis() == -1)) {
+        var snapshot = recovering ? redis.getWithTtlConfirmed(key, type) : redis.getWithTtl(key, type);
+        if (writeBack && snapshot.value().isPresent() && (snapshot.ttlMillis() > 0 || snapshot.ttlMillis() == -1)) {
             synchronized (stripe) {
                 if (version == stripe.version) {
                     Duration ttl = config.getL1WriteBackTtl();
@@ -251,6 +261,20 @@ public class MultiLevelCacheManager implements CacheManager {
         // 按毫秒向上取整扣除读取、反序列化和等待锁的时间。
         long remaining = ttlMillis - (System.nanoTime() - start + 999_999) / 1_000_000;
         return Duration.ofMillis(Math.min(limit.toMillis(), remaining));
+    }
+
+    private void storeLocal(String key, Object value, Duration duration, long version, long start) {
+        updateLocal(key, version, () -> {
+            Duration ttl = getL1Duration(duration);
+            if (config.isL2WriteEnabled() && duration != null) {
+                ttl = limitDuration(ttl, duration.toMillis(), start);
+            }
+            if (ttl.isPositive()) {
+                l1Cache.set(key, value, ttl);
+            } else {
+                l1Cache.delete(key);
+            }
+        });
     }
 
     private void updateLocal(String key, long version, Runnable write) {
@@ -336,7 +360,15 @@ public class MultiLevelCacheManager implements CacheManager {
             if (firstFailure != null && Thread.currentThread().isInterrupted()) {
                 throw firstFailure;
             }
-            Object cached = lookupRaw(key, type, firstFailure != null);
+            Object cached;
+            try {
+                cached = lookupRaw(key, type, firstFailure != null);
+            } catch (RuntimeException failure) {
+                if (firstFailure != null && firstFailure != failure) {
+                    failure.addSuppressed(firstFailure);
+                }
+                throw failure;
+            }
             T value;
             if (cached == null) {
                 var active = loading.get();
@@ -403,7 +435,7 @@ public class MultiLevelCacheManager implements CacheManager {
             return null;
         }
         Object value = raw.get();
-        if (config.isNullCachingEnabled() && NULL_SENTINEL.equals(value)) {
+        if (isNullMarker(value)) {
             log.debug("Null sentinel hit for key: {}, skip loading", key);
             return NULL_HIT;
         }
@@ -411,7 +443,11 @@ public class MultiLevelCacheManager implements CacheManager {
             return value;
         }
         // 反序列化产物与目标类型不一致(如 L2 JSON 反序列化出 Map): 走类型感知的 get 让实现层转换
-        return read(key, type, recovering).orElse(null);
+        Object converted = read(key, type, recovering).orElse(null);
+        if (recovering && converted == null) {
+            throw new IllegalStateException("复查命中的缓存值无法转换为目标类型");
+        }
+        return isNullMarker(converted) ? NULL_HIT : converted;
     }
     
     /**
@@ -419,33 +455,32 @@ public class MultiLevelCacheManager implements CacheManager {
      */
     private void cacheLoadedValue(String key, Object value, Duration duration) {
         if (value != null) {
-            set(key, value, duration);
+            if (!isNullMarker(value)) {
+                set(key, value, duration);
+            }
         } else if (config.isNullCachingEnabled()) {
-            set(key, NULL_SENTINEL, config.getNullValueTtl());
+            store(key, NULL_SENTINEL, config.getNullValueTtl());
             log.debug("Cached null sentinel for key: {} with TTL: {}", key, config.getNullValueTtl());
         }
     }
     
     @Override
     public boolean delete(String key) {
-        boolean l1Deleted = false;
-        boolean l2Deleted = false;
-        
         try (var turn = writes.reserveMutation(key)) {
             turn.await();
             if (config.isL2WriteEnabled()) {
-                l2Deleted = l2Cache.delete(key);
+                try {
+                    return l2Cache instanceof DefaultCacheManager redis
+                            ? redis.deleteConfirmed(key) : l2Cache.delete(key);
+                } finally {
+                    invalidateCopies(key);
+                }
             }
-            l1Deleted = evictLocal(key);
-
-            boolean result = l1Deleted || l2Deleted;
-            
-            // 通知其他节点驱逐 L1 副本, 否则删除后旧值仍会从其他节点的 L1 读出
-            broadcastEvict(key);
-            
-            log.debug("Deleted cache key: {}, L1: {}, L2: {}", key, l1Deleted, l2Deleted);
-            return result;
-            
+            try {
+                return evictLocal(key);
+            } finally {
+                broadcastEvict(key);
+            }
         } catch (Exception e) {
             log.error("Error deleting cache key: {}", key, e);
             return false;
@@ -559,15 +594,15 @@ public class MultiLevelCacheManager implements CacheManager {
 
     // 远端键可能已被替换或删除。两项清理分别执行，失败时保留远端操作结果。
     private void invalidateCopies(String key) {
+        evictCopy(key);
+        broadcastEvict(key);
+    }
+
+    private void evictCopy(String key) {
         try {
             evictLocal(key);
         } catch (RuntimeException e) {
             log.error("驱逐本地缓存失败: key={}", key, e);
-        }
-        try {
-            broadcastEvict(key);
-        } catch (RuntimeException e) {
-            log.error("广播失效失败: key={}", key, e);
         }
     }
 
@@ -600,8 +635,7 @@ public class MultiLevelCacheManager implements CacheManager {
                 return operation.getAsLong();
             } finally {
                 // 0 可能是计数结果，也可能表示远端操作结果不明。两种情况都不能保留旧副本。
-                evictLocal(key);
-                broadcastEvict(key);
+                invalidateCopies(key);
             }
         }
     }
@@ -611,15 +645,21 @@ public class MultiLevelCacheManager implements CacheManager {
     @Override
     public void hSet(String key, String field, Object value) {
         l2Cache.hSet(key, field, value);
-        evictLocal(key);
-        broadcastEvict(key);
+        try {
+            evictLocal(key);
+        } finally {
+            broadcastEvict(key);
+        }
     }
     
     @Override
     public void hMSet(String key, Map<String, Object> fields) {
         l2Cache.hMSet(key, fields);
-        evictLocal(key);
-        broadcastEvict(key);
+        try {
+            evictLocal(key);
+        } finally {
+            broadcastEvict(key);
+        }
     }
     
     @Override
@@ -635,8 +675,11 @@ public class MultiLevelCacheManager implements CacheManager {
     @Override
     public long hDelete(String key, String... fields) {
         long result = l2Cache.hDelete(key, fields);
-        evictLocal(key);
-        broadcastEvict(key);
+        try {
+            evictLocal(key);
+        } finally {
+            broadcastEvict(key);
+        }
         return result;
     }
     
@@ -772,12 +815,18 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
-        return mutateAsync(key,
-                () -> config.isL2WriteEnabled() ? l2Cache.setAsync(key, value) : CompletableFuture.completedFuture(null),
-                (ignored, version) -> {
-                    updateLocal(key, version, () -> l1Cache.set(key, value));
-                    return null;
-                });
+        checkBusinessValue(value);
+        Duration ttl = config.getDefaultTtl();
+        return mutateAsync(key, () -> {
+            if (!config.isL2WriteEnabled()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            return l2Cache instanceof AsyncTtlCache backend
+                    ? backend.setAsync(key, value, ttl) : l2Cache.setAsync(key, value);
+        }, (ignored, start) -> {
+            storeLocal(key, value, ttl, start.version(), start.nanos());
+            return null;
+        });
     }
 
     @Override
@@ -787,23 +836,29 @@ public class MultiLevelCacheManager implements CacheManager {
 
     @Override
     public CompletableFuture<Boolean> deleteAsync(String key) {
+        boolean remote = config.isL2WriteEnabled();
         return mutateAsync(key,
-                () -> config.isL2WriteEnabled() ? l2Cache.deleteAsync(key) : CompletableFuture.completedFuture(false),
-                (deleted, version) -> {
-                    boolean localDeleted = evictLocal(key);
+                () -> remote ? l2Cache.deleteAsync(key) : CompletableFuture.completedFuture(false),
+                (deleted, start) -> {
+                    if (!remote) {
+                        return evictLocal(key);
+                    }
+                    evictCopy(key);
                     if (deleted == null) {
                         throw new IllegalStateException("二级缓存未确认删除结果");
                     }
-                    return localDeleted || deleted;
+                    return deleted;
                 });
     }
 
+    private record WriteStart(long version, long nanos) {}
+
     private <T> CompletableFuture<T> mutateAsync(String key, Supplier<CompletableFuture<T>> remote,
-                                                 BiFunction<T, Long, T> local) {
+                                                 BiFunction<T, WriteStart, T> local) {
         var turn = writes.reserveMutation(key);
         // 无前序操作时立即提交。排队时异步唤醒，避免已完成的二级 Future 递归释放整条队列。
         CompletableFuture<T> internal = turn.previous.thenComposeAsync(ignored -> {
-            long version = stripe(key).version;
+            var start = new WriteStart(stripe(key).version, System.nanoTime());
             CompletableFuture<T> submitted;
             try {
                 submitted = Objects.requireNonNull(remote.get());
@@ -818,18 +873,14 @@ public class MultiLevelCacheManager implements CacheManager {
                 T result = null;
                 try {
                     if (error == null) {
-                        result = local.apply(value, version);
+                        result = local.apply(value, start);
                     } else {
                         evictLocal(key);
                     }
                 } catch (Throwable failure) {
                     error = combine(error, failure);
                 }
-                try {
-                    broadcastEvict(key);
-                } catch (Throwable failure) {
-                    error = combine(error, failure);
-                }
+                broadcastEvict(key);
                 if (error != null) {
                     throw new CompletionException(error);
                 }
@@ -857,17 +908,28 @@ public class MultiLevelCacheManager implements CacheManager {
     public void clear() {
         try (var turn = writes.reserveClear()) {
             turn.await();
-            if (config.isL2WriteEnabled()) {
-                l2Cache.clear();
+            RuntimeException remoteFailure = null;
+            try {
+                if (config.isL2WriteEnabled()) {
+                    l2Cache.clear();
+                }
+            } catch (RuntimeException failure) {
+                remoteFailure = failure;
             }
-            clearLocal();
+            try {
+                clearLocal();
+            } catch (RuntimeException failure) {
+                if (remoteFailure == null) {
+                    throw failure;
+                }
+                combine(remoteFailure, failure);
+            } finally {
+                broadcastClear();
+            }
+            if (remoteFailure != null) {
+                throw remoteFailure;
+            }
 
-            // 通知其他节点清空各自的 L1
-            CacheInvalidationBroadcaster broadcaster = this.invalidationBroadcaster;
-            if (broadcaster != null) {
-                broadcaster.publishClear();
-            }
-            
             // 重置统计信息
             l1HitCount = 0;
             l2HitCount = 0;
@@ -1045,7 +1107,22 @@ public class MultiLevelCacheManager implements CacheManager {
     private void broadcastEvict(String key) {
         CacheInvalidationBroadcaster broadcaster = this.invalidationBroadcaster;
         if (broadcaster != null) {
-            broadcaster.publishEvict(key);
+            try {
+                broadcaster.publishEvict(key);
+            } catch (RuntimeException e) {
+                log.warn("广播失效失败: key={}", key, e);
+            }
+        }
+    }
+
+    private void broadcastClear() {
+        CacheInvalidationBroadcaster broadcaster = this.invalidationBroadcaster;
+        if (broadcaster != null) {
+            try {
+                broadcaster.publishClear();
+            } catch (RuntimeException e) {
+                log.warn("广播清空失败", e);
+            }
         }
     }
     

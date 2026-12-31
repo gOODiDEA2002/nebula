@@ -1,5 +1,7 @@
 package io.nebula.messaging.redis.stream;
 
+import io.nebula.messaging.core.message.Message;
+import io.nebula.messaging.redis.support.RedisMessageSerializer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -102,10 +104,124 @@ class RedisStreamLifecycleTest extends RedisFixture {
         assertThat(seen).isEmpty();
         assertThat(pending()).isOne();
         var next = consumer();
+        next.getConfig().setMaxRetries(0);
         next.getConfig().setConsumeTimeout(Duration.ofMillis(20));
         var message = next.pullOne(topic, WAIT);
         assertThat(message.getPayload()).isEqualTo("returned");
+        assertThat(message.getRetryCount()).isZero();
         assertThat(next.ack(message)).isTrue();
+    }
+
+    @Test
+    void slowCallbacksDoNotExpireMessagesWaitingBehindThem() {
+        properties.getStream().setBatchSize(10);
+        var client = consumer();
+        client.getConfig().setMaxRetries(0);
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(600));
+        var seen = new ConcurrentLinkedQueue<String>();
+        client.subscribe(topic, handler(m -> {
+            seen.add(m.getPayload());
+            try {
+                Thread.sleep(270);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        }));
+        for (var value : List.of("a", "b", "c", "d")) {
+            producer.send(topic, value);
+        }
+        client.start();
+        await().atMost(WAIT).until(() -> client.getStats().getSuccessCount() == 4);
+        assertThat(seen).containsExactly("a", "b", "c", "d");
+        assertThat(pending()).isZero();
+        assertThat(redis.hasKey(new StreamKeys(key()).failures(group))).isFalse();
+    }
+
+    @Test
+    void pauseAfterClaimReturnsOnlyUndispatchedAttempts() throws Exception {
+        properties.getStream().setBatchSize(10);
+        var original = consumer();
+        for (var value : List.of("a", "b", "c", "d")) {
+            producer.send(topic, value);
+        }
+        var initial = original.pull(topic, 4, WAIT);
+        assertThat(initial).hasSize(4);
+        initial.forEach(m -> assertThat(original.nack(m, true)).isTrue());
+        var claimed = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var delayed = new RedisMessageSerializer() {
+            @Override
+            public <T> Message<T> deserialize(String json, Class<T> type) {
+                claimed.countDown();
+                try {
+                    resume.await(4, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return super.deserialize(json, type);
+            }
+        };
+        var client = new RedisStreamConsumer<String>(redis, properties, delayed, listener, executor);
+        consumers.add(client);
+        client.getConfig().setMaxRetries(1);
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(600));
+        var handled = new AtomicInteger();
+        client.subscribe(topic, handler(m -> handled.incrementAndGet()));
+        client.start();
+        try {
+            assertThat(claimed.await(4, TimeUnit.SECONDS)).isTrue();
+            var outstanding = redis.opsForStream().pending(key(), group);
+            assertThat(outstanding.getPendingMessagesPerConsumer().get(client.getConsumerName())).isOne();
+            client.pause();
+        } finally {
+            resume.countDown();
+        }
+        await().atMost(WAIT).until(() -> !redis.opsForStream().pending(key(), group)
+                .getPendingMessagesPerConsumer().containsKey(client.getConsumerName()));
+        assertThat(handled).hasValue(0);
+        assertThat(original.ack(initial.getFirst())).isFalse();
+        var peer = consumer();
+        peer.getConfig().setConsumeTimeout(Duration.ofMillis(600));
+        peer.getConfig().setMaxRetries(1);
+        var messages = peer.pull(topic, 4, WAIT);
+        assertThat(messages).extracting(Message::getPayload).containsExactly("a", "b", "c", "d");
+        messages.forEach(m -> {
+            assertThat(m.getRetryCount()).isOne();
+            assertThat(peer.ack(m)).isTrue();
+        });
+        assertThat(pending()).isZero();
+        assertThat(redis.hasKey(new StreamKeys(key()).failures(group))).isFalse();
+    }
+
+    @Test
+    void scriptPermissionFailureCannotLookLikeAnEmptyStream() {
+        var client = new RedisStreamConsumer<String>(redis, properties, serializer, listener, executor) {
+            @Override
+            List<ObjectRecord<String, String>> readRecords(String stream, int count, long block) {
+                throw new IllegalStateException("ERR ACL failure in script: permission denied");
+            }
+        };
+        consumers.add(client);
+        assertThatThrownBy(() -> client.pullOne(topic, WAIT))
+                .hasMessageContaining("消费组不可用").hasRootCauseMessage("ERR ACL failure in script: permission denied");
+    }
+
+    @Test
+    void boundaryLossDuringReadReturnsCurrentBatchAndReportsOnNextPull() {
+        var client = new RedisStreamConsumer<String>(redis, properties, serializer, listener, executor) {
+            @Override
+            List<ObjectRecord<String, String>> readRecords(String stream, int count, long block) {
+                var records = super.readRecords(stream, count, block);
+                redis.delete(new StreamKeys(stream).boundary(group));
+                return records;
+            }
+        };
+        consumers.add(client);
+        producer.send(topic, "partial");
+        assertThat(client.pull(topic, 2, WAIT)).extracting(Message::getPayload).containsExactly("partial");
+        assertThatThrownBy(() -> client.pullOne(topic, WAIT)).hasMessageContaining("上次拉取");
+        assertThatThrownBy(() -> client.pullOne(topic, WAIT)).hasStackTraceContaining("missing stream recovery boundary");
+        assertThat(pending()).isOne();
     }
 
     @Test

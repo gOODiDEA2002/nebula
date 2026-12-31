@@ -89,6 +89,11 @@ public class SpringAIVectorStoreService implements VectorStoreService {
     }
 
     @Override
+    public boolean upsert(Document document) {
+        return nativeStore instanceof NativeChromaVectorStore ? update(document) : add(document);
+    }
+
+    @Override
     public int addAll(List<Document> documents) {
         try {
             log.debug("批量添加文档到向量存储: {} 条", documents.size());

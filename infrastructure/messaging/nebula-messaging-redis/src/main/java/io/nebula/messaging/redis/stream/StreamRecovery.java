@@ -46,21 +46,35 @@ final class StreamRecovery {
     }
 
     record Delivery(String recordId, String body, int attempt) {}
-    record Page(String cursor, long nextCheckMillis, boolean delayed, List<Delivery> deliveries) {}
+    record Page(String cursor, long nextCheckMillis, boolean delayed, int scanned, List<Delivery> deliveries) {}
 
     Page recover(StreamKeys keys, String cursor, int count, ConsumerConfig config) {
-        List<?> page = execute(keys, "recover", cursor, count, config);
+        return recover(keys, cursor, count, config, "recover");
+    }
+
+    Page recoverOne(StreamKeys keys, String cursor, int count, ConsumerConfig config) {
+        return recover(keys, cursor, count, config, "recover-one");
+    }
+
+    boolean returnUnread(StreamKeys keys, Delivery delivery, ConsumerConfig config) {
+        var result = execute(keys, "unread", delivery.recordId(), delivery.attempt(), config);
+        return Long.valueOf(1).equals(result.getFirst());
+    }
+
+    private Page recover(StreamKeys keys, String cursor, int count, ConsumerConfig config, String action) {
+        List<?> page = execute(keys, action, cursor, count, config);
         List<Delivery> deliveries = new ArrayList<>();
         if (!"".equals(page.get(3))) {
             log.error("消息转入失败流失败，原记录仍待确认: stream={}, group={}, error={}",
                     keys.stream(), group, page.get(3));
         }
-        for (int i = 4; i < page.size(); i++) {
+        for (int i = 5; i < page.size(); i++) {
             List<?> tuple = (List<?>) page.get(i);
             deliveries.add(new Delivery((String) tuple.get(0), (String) tuple.get(1),
                     Math.toIntExact((Long) tuple.get(2))));
         }
-        return new Page((String) page.get(0), (Long) page.get(1), Long.valueOf(1).equals(page.get(2)), deliveries);
+        return new Page((String) page.get(0), (Long) page.get(1), Long.valueOf(1).equals(page.get(2)),
+                Math.toIntExact((Long) page.get(4)), deliveries);
     }
 
     <T> Message<T> decode(String stream, Delivery delivery, RedisMessageSerializer serializer, Class<T> payloadType) {
@@ -101,7 +115,7 @@ final class StreamRecovery {
     private List<?> execute(StreamKeys keys, String action, String id, int number, ConsumerConfig config) {
         List<String> scriptKeys = switch (action) {
             case "ack" -> List.of(keys.stream());
-            case "recover" -> List.of(keys.stream(), keys.boundary(group), keys.failures(group), keys.delayed());
+            case "recover", "recover-one" -> List.of(keys.stream(), keys.boundary(group), keys.failures(group), keys.delayed());
             default -> List.of(keys.stream(), keys.boundary(group), keys.failures(group));
         };
         return redis.execute(PENDING, scriptKeys,

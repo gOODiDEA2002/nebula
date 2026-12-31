@@ -33,6 +33,11 @@ public class DefaultCacheKeyGenerator implements CacheKeyGenerator {
     }
 
     @Override
+    public boolean includesHeader(String lowerCaseName) {
+        return Arrays.binarySearch(includeHeaders, lowerCaseName) >= 0;
+    }
+
+    @Override
     public String generateKey(HttpServletRequest request) {
         // 只使用容器与受信代理过滤器已经解析的来源，不直接读取转发头。
         String scheme = request.getScheme();

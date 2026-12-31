@@ -19,6 +19,12 @@ local function handle(entry)
     -- 先检查原文。直接 XCLAIM 已裁剪的 ID 可能使 Redis 清除该待确认项。
     local rows = redis.call('XRANGE', stream, recordId, recordId)
     if #rows == 0 then return fail(entry, '', '', 'trimmed') end
+    if action == 'unread' then
+        -- 从未进入回调，只归还本次领取。首次领取也可归零。
+        local ids = redis.call('XCLAIM', stream, group, '__nebula_retry__', 0, recordId,
+            'IDLE', timeout, 'RETRYCOUNT', entry[4] - 1, 'JUSTID')
+        return #ids
+    end
     local fields, body = rows[1][2], nil
     for i = 1, #fields, 2 do
         if fields[i] == 'payload' then body = fields[i+1] end
@@ -40,11 +46,11 @@ local function handle(entry)
     return 0
 end
 
-if action ~= 'recover' then
+if action ~= 'recover' and action ~= 'recover-one' then
     local row = redis.call('XPENDING', stream, group, id, id, 1)[1]
     if not row or row[2] ~= owner or row[4] ~= number then return {0} end
     if action == 'ack' then return {redis.call('XACK', stream, group, id)} end
-    if action ~= 'release' and action ~= 'reject' then return redis.error_reply('invalid disposition') end
+    if action ~= 'release' and action ~= 'reject' and action ~= 'unread' then return redis.error_reply('invalid disposition') end
     local result = handle(row)
     if type(result) == 'table' and result.err then return result end
     return {result}
@@ -57,8 +63,9 @@ end
 local cursor = id == '' and boundary or id
 local rows = redis.call('XPENDING', stream, group, '(' .. cursor, '+', number)
 -- 空闲流无需单独发起延迟投递请求。
-local page = {'', timeout, redis.call('EXISTS', KEYS[4]), ''}
-for _, entry in ipairs(rows) do
+local page = {'', timeout, redis.call('EXISTS', KEYS[4]), '', 0}
+for i, entry in ipairs(rows) do
+    page[5] = i
     if entry[3] >= timeout then
         local claimed = handle(entry)
         if type(claimed) == 'table' then
@@ -66,11 +73,12 @@ for _, entry in ipairs(rows) do
                 page[4] = entry[1] .. ': ' .. claimed.err
             else
                 page[#page + 1] = claimed
+                if action == 'recover-one' then break end
             end
         end
     else
         page[2] = math.min(page[2], timeout - entry[3])
     end
 end
-if #rows == number then page[1] = rows[#rows][1] end
+if page[5] < #rows or #rows == number then page[1] = rows[page[5]][1] end
 return page

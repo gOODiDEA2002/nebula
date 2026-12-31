@@ -32,7 +32,9 @@ final class StreamDelay {
     }
 
     static long promote(StringRedisTemplate redis, StreamKeys keys, int batchSize, long maxLen, String group) {
-        Long next = redis.execute(PROMOTE, List.of(keys.stream(), keys.delayed()),
+        List<String> targets = group.isEmpty() ? List.of(keys.stream(), keys.delayed())
+                : List.of(keys.stream(), keys.delayed(), keys.boundary(group));
+        Long next = redis.execute(PROMOTE, targets,
                 Integer.toString(batchSize), Long.toString(maxLen), group);
         return next == null || next < 0 ? Long.MAX_VALUE : next;
     }

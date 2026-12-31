@@ -5,7 +5,13 @@ local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
 if tonumber(first[2]) > now then return tonumber(first[2]) - now end
 -- 恢复检查后消费组仍可能丢失，搬运与最后一次检查必须原子执行。
-if ARGV[3] and ARGV[3] ~= '' then redis.call('XPENDING', KEYS[1], ARGV[3], '-', '+', 1) end
+if KEYS[3] then
+    local boundary = redis.call('GET', KEYS[3])
+    if not boundary or not string.match(boundary, '^%d+%-%d+$') then
+        return redis.error_reply('missing or invalid stream recovery boundary')
+    end
+    redis.call('XPENDING', KEYS[1], ARGV[3], boundary, '+', 1)
+end
 local limit, maxLen = tonumber(ARGV[1]), tonumber(ARGV[2])
 local kind = redis.call('TYPE', KEYS[1]).ok
 if kind ~= 'none' and kind ~= 'stream' then return redis.error_reply('invalid destination stream') end
