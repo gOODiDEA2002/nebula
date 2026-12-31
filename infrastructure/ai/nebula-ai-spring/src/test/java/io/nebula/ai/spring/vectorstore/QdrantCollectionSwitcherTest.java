@@ -115,6 +115,14 @@ class QdrantCollectionSwitcherTest {
     }
 
     @Test
+    void exclusiveCreationRejectsAnUnconfirmedResponse() {
+        when(client.createCollectionAsync(eq("vec-g1"), org.mockito.ArgumentMatchers.any(VectorParams.class)))
+                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().setResult(false).build()));
+        assertThatThrownBy(() -> switcher.createExclusive("vec-g1"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("vec-g1");
+    }
+
+    @Test
     void prepare_zeroDimension_isConfigError() {
         QdrantCollectionSwitcher zeroDim = new QdrantCollectionSwitcher(client, "vec", 0, "cosine", 5);
         assertThatThrownBy(() -> zeroDim.prepare("vec-g1"))

@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -72,9 +73,17 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     }
 
     @Override
-    public synchronized void subscribe(String topic, MessageHandler<T> handler) {
+    public void subscribe(String topic, MessageHandler<T> handler) {
+        register(topic, null, handler);
+    }
+
+    private synchronized void register(String topic, String tag, MessageHandler<T> handler) {
+        var existing = subscriptions.get(topic);
+        if (existing != null && !Objects.equals(existing.tag, tag)) {
+            throw new IllegalStateException("同一流不能同时使用不同标签条件，请先取消原订阅: " + topic);
+        }
         StreamKeys keys = new StreamKeys(buildStreamKey(topic));
-        var info = new StreamSubscriptionInfo(topic, keys, handler);
+        var info = new StreamSubscriptionInfo(topic, keys, tag, handler);
         recovery.initialize(keys);
         unsubscribe(topic);
         subscriptions.put(topic, info);
@@ -102,21 +111,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
 
     @Override
     public void subscribeWithTag(String topic, String tag, MessageHandler<T> handler) {
-        // Stream 不原生支持标签过滤，订阅后在消费时过滤
-        subscribe(topic, new MessageHandler<T>() {
-            @Override
-            public void handle(Message<T> message) {
-                String msgTag = message.getHeaders().get("tag");
-                if (tag.equals(msgTag) || "*".equals(tag)) {
-                    handler.handle(message);
-                }
-            }
-
-            @Override
-            public Class<T> getMessageType() {
-                return handler.getMessageType();
-            }
-        });
+        register(topic, Objects.requireNonNull(tag, "tag"), handler);
     }
 
     @Override
@@ -337,14 +332,16 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     private final class StreamSubscriptionInfo {
         private final String topic;
         private final StreamKeys keys;
+        private final String tag;
         private final MessageHandler<T> handler;
         private final Class<T> payloadType;
         private final AtomicBoolean polling = new AtomicBoolean();
         private volatile Subscription subscription;
         private String cursor = "";
 
-        StreamSubscriptionInfo(String topic, StreamKeys keys, MessageHandler<T> handler) {
+        StreamSubscriptionInfo(String topic, StreamKeys keys, String tag, MessageHandler<T> handler) {
             this.topic = topic;
+            this.tag = tag;
             this.keys = keys;
             this.handler = handler;
             this.payloadType = handler.getMessageType();
@@ -408,7 +405,20 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
             stats.incrementProcessing();
             long start = System.currentTimeMillis();
             try {
-                Message<T> message = recovery.decode(keys.stream(), delivery, serializer, payloadType);
+                Message<T> message;
+                if (tag == null) {
+                    message = recovery.decode(keys.stream(), delivery, serializer, payloadType);
+                } else {
+                    message = serializer.deserializeTagged(delivery.body(), payloadType, tag);
+                    if (message == null) {
+                        // 本组过滤的记录不交给业务，手动确认模式下也由框架结清。
+                        if (!ack(recovery.receipt(keys.stream(), delivery, new Message<>()))) {
+                            stats.recordFailure();
+                        }
+                        return;
+                    }
+                    recovery.receipt(keys.stream(), delivery, message);
+                }
                 handler.handle(message);
                 String disposition = message.getHeaders().get("_disposition");
                 if (disposition != null && !"ack".equals(disposition)) {

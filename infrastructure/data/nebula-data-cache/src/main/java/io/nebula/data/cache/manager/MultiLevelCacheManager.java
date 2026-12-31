@@ -10,8 +10,9 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -44,7 +45,16 @@ public class MultiLevelCacheManager implements CacheManager {
     private final CacheManager l2Cache;    // 远程缓存（L2）
     private final MultiLevelCacheConfig config;
     
-    private final ConcurrentHashMap<String, Load> inFlightLoads = new ConcurrentHashMap<>();
+    private final CacheWriteOrder<Load> writes = new CacheWriteOrder<>();
+    // 每个管理器独立跟踪当前线程的嵌套加载。null 表示仍在执行 supplier，
+    // 非空值只在通过可覆写的 set 入口提交加载结果时使用。
+    private final ThreadLocal<Map<String, Load>> loading = new ThreadLocal<>();
+
+    private static final class RecursiveLoadException extends IllegalStateException {
+        RecursiveLoadException(String key) {
+            super("同线程递归加载缓存键: " + key);
+        }
+    }
 
     private static final class Load {
         private final CompletableFuture<Object> result = new CompletableFuture<>();
@@ -118,8 +128,14 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public void set(String key, Object value, Duration duration) {
-        try {
-            long version = stripe(key).version;
+        long version = stripe(key).version;
+        var active = loading.get();
+        Load publication = active == null ? null : active.get(key);
+        try (var turn = writes.reserveSet(key, publication)) {
+            if (turn == null) {
+                return;
+            }
+            turn.await();
             long start = System.nanoTime();
             if (config.isL2WriteEnabled()) {
                 l2Cache.set(key, value, duration);
@@ -282,8 +298,12 @@ public class MultiLevelCacheManager implements CacheManager {
             return (T) cached;
         }
         
+        var active = loading.get();
+        if (active != null && active.containsKey(key)) {
+            throw new RecursiveLoadException(key);
+        }
         Load mine = new Load();
-        Load current = inFlightLoads.putIfAbsent(key, mine);
+        Load current = writes.joinLoad(key, mine);
         if (current == null) {
             return load(key, type, supplier, duration, mine, null);
         }
@@ -305,10 +325,24 @@ public class MultiLevelCacheManager implements CacheManager {
             Object cached = lookupRaw(key, type, firstFailure != null);
             T value;
             if (cached == null) {
-                callingSupplier = true;
-                value = supplier.get();
-                callingSupplier = false;
-                cacheLoadedValue(key, value, duration);
+                var active = loading.get();
+                if (active == null) {
+                    active = new HashMap<>();
+                    loading.set(active);
+                }
+                active.put(key, null);
+                try {
+                    callingSupplier = true;
+                    value = supplier.get();
+                    callingSupplier = false;
+                    active.put(key, load);
+                    cacheLoadedValue(key, value, duration);
+                } finally {
+                    active.remove(key);
+                    if (active.isEmpty()) {
+                        loading.remove();
+                    }
+                }
             } else {
                 value = cached == NULL_HIT ? null : (T) cached;
             }
@@ -326,7 +360,7 @@ public class MultiLevelCacheManager implements CacheManager {
             // 接手时由等待线程负责完成这一轮，旧调用不能移除下一轮的登记。
             load.handoff.complete(null);
             if (load.result.isDone()) {
-                inFlightLoads.remove(key, load);
+                writes.leaveLoad(key, load);
             }
         }
     }
@@ -338,7 +372,7 @@ public class MultiLevelCacheManager implements CacheManager {
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (!visited.add(cause) || cause instanceof CancellationException
-                    || cause instanceof InterruptedException || cause instanceof Error) {
+                    || cause instanceof RecursiveLoadException || cause instanceof InterruptedException || cause instanceof Error) {
                 return false;
             }
         }
@@ -383,7 +417,8 @@ public class MultiLevelCacheManager implements CacheManager {
         boolean l1Deleted = false;
         boolean l2Deleted = false;
         
-        try {
+        try (var turn = writes.reserveMutation(key)) {
+            turn.await();
             if (config.isL2WriteEnabled()) {
                 l2Deleted = l2Cache.delete(key);
             }
@@ -443,7 +478,8 @@ public class MultiLevelCacheManager implements CacheManager {
         boolean l1Result = false;
         boolean l2Result = false;
         
-        try {
+        try (var turn = writes.reserveMutation(key)) {
+            turn.await();
             long start = System.nanoTime();
             if (config.isL2WriteEnabled()) {
                 l2Result = l2Cache.expire(key, duration);
@@ -497,7 +533,8 @@ public class MultiLevelCacheManager implements CacheManager {
         boolean l1Result = false;
         boolean l2Result = false;
         
-        try {
+        try (var turn = writes.reserveMutation(key)) {
+            turn.await();
             if (config.isL1WriteEnabled()) {
                 l1Result = l1Cache.persist(key);
             }
@@ -536,12 +573,15 @@ public class MultiLevelCacheManager implements CacheManager {
     }
     
     private long changeCounter(String key, LongSupplier operation) {
-        try {
-            return operation.getAsLong();
-        } finally {
-            // 0 可能是计数结果，也可能表示远端操作结果不明。两种情况都不能保留旧副本。
-            evictLocal(key);
-            broadcastEvict(key);
+        try (var turn = writes.reserveMutation(key)) {
+            turn.await();
+            try {
+                return operation.getAsLong();
+            } finally {
+                // 0 可能是计数结果，也可能表示远端操作结果不明。两种情况都不能保留旧副本。
+                evictLocal(key);
+                broadcastEvict(key);
+            }
         }
     }
 
@@ -711,13 +751,12 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
-        long version = stripe(key).version;
-        CompletableFuture<Void> remote = config.isL2WriteEnabled()
-                ? l2Cache.setAsync(key, value) : CompletableFuture.completedFuture(null);
-        return remote.thenRun(() -> {
-            updateLocal(key, version, () -> l1Cache.set(key, value));
-            broadcastEvict(key);
-        });
+        return mutateAsync(key,
+                () -> config.isL2WriteEnabled() ? l2Cache.setAsync(key, value) : CompletableFuture.completedFuture(null),
+                (ignored, version) -> {
+                    updateLocal(key, version, () -> l1Cache.set(key, value));
+                    return null;
+                });
     }
 
     @Override
@@ -727,20 +766,66 @@ public class MultiLevelCacheManager implements CacheManager {
 
     @Override
     public CompletableFuture<Boolean> deleteAsync(String key) {
-        CompletableFuture<Boolean> remote = config.isL2WriteEnabled()
-                ? l2Cache.deleteAsync(key) : CompletableFuture.completedFuture(false);
-        return remote.thenApply(deleted -> {
-            boolean local = evictLocal(key);
-            broadcastEvict(key);
-            return local || deleted;
-        });
+        return mutateAsync(key,
+                () -> config.isL2WriteEnabled() ? l2Cache.deleteAsync(key) : CompletableFuture.completedFuture(false),
+                (deleted, version) -> evictLocal(key) || deleted);
+    }
+
+    private <T> CompletableFuture<T> mutateAsync(String key, Supplier<CompletableFuture<T>> remote,
+                                                 BiFunction<T, Long, T> local) {
+        var turn = writes.reserveMutation(key);
+        // 无前序操作时立即提交。排队时异步唤醒，避免已完成的二级 Future 递归释放整条队列。
+        CompletableFuture<T> internal = turn.previous.thenComposeAsync(ignored -> {
+            long version = stripe(key).version;
+            CompletableFuture<T> submitted;
+            try {
+                submitted = Objects.requireNonNull(remote.get());
+            } catch (Throwable error) {
+                submitted = CompletableFuture.failedFuture(error);
+            }
+            return submitted.handle((value, error) -> {
+                T result = null;
+                try {
+                    if (error == null) {
+                        result = local.apply(value, version);
+                    } else {
+                        evictLocal(key);
+                    }
+                } catch (Throwable failure) {
+                    error = combine(error, failure);
+                }
+                try {
+                    broadcastEvict(key);
+                } catch (Throwable failure) {
+                    error = combine(error, failure);
+                }
+                if (error != null) {
+                    throw new CompletionException(error);
+                }
+                return result;
+            });
+        }, turn.previous.isDone() ? Runnable::run : ForkJoinPool.commonPool())
+                .whenComplete((result, error) -> turn.close());
+        // 外部取消、超时或主动完成不能取消内部回调或提前放行下一次写入。
+        return internal.copy();
+    }
+
+    private static Throwable combine(Throwable primary, Throwable failure) {
+        if (primary == null) {
+            return failure;
+        }
+        if (primary != failure) {
+            primary.addSuppressed(failure);
+        }
+        return primary;
     }
 
     // ========== 管理操作 ==========
     
     @Override
     public void clear() {
-        try {
+        try (var turn = writes.reserveClear()) {
+            turn.await();
             if (config.isL2WriteEnabled()) {
                 l2Cache.clear();
             }
@@ -878,7 +963,10 @@ public class MultiLevelCacheManager implements CacheManager {
      * 清除L1缓存
      */
     public void clearL1() {
-        clearLocal();
+        try (var turn = writes.reserveClear()) {
+            turn.await();
+            clearLocal();
+        }
     }
     
     /**
@@ -886,8 +974,11 @@ public class MultiLevelCacheManager implements CacheManager {
      */
     public void clearL2() {
         if (config.isL2WriteEnabled()) {
-            l2Cache.clear();
-            log.info("L2 cache cleared");
+            try (var turn = writes.reserveClear()) {
+                turn.await();
+                l2Cache.clear();
+                log.info("L2 cache cleared");
+            }
         }
     }
     
@@ -905,6 +996,7 @@ public class MultiLevelCacheManager implements CacheManager {
      * 处理其他节点的失效广播: 仅驱逐本地 L1, 不回发广播（否则消息风暴）
      */
     public void onRemoteEvict(String key) {
+        writes.invalidate(key);
         evictLocal(key);
     }
     
@@ -912,6 +1004,7 @@ public class MultiLevelCacheManager implements CacheManager {
      * 处理其他节点的清空广播: 仅清空本地 L1, 不回发广播
      */
     public void onRemoteClear() {
+        writes.invalidateAll();
         clearLocal();
     }
     

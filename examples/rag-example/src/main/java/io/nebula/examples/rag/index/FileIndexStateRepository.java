@@ -58,6 +58,16 @@ public class FileIndexStateRepository implements IndexStateRepository {
     }
 
     @Override
+    public void removePartition(String partition) {
+        synchronized (writeLock) {
+            var all = readAll();
+            if (all.remove(partition) != null) {
+                writeAll(all);
+            }
+        }
+    }
+
+    @Override
     public void remove(String sourceName, String docId) {
         synchronized (writeLock) {
             Map<String, Map<String, DocIndexState>> all = readAll();

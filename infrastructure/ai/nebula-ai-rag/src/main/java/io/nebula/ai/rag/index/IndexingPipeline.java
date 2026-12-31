@@ -84,9 +84,10 @@ public class IndexingPipeline {
      * 跑一次增量索引
      */
     public IndexRunReport run(DocumentSource source) {
+        var snapshot = IndexPlanner.readSnapshot(source);
         IndexGenerationState state = GenerationRouting.load(stateRepository, source.name());
         if (state.getActiveGeneration() == 0 && state.getBuildingGeneration() == 0) {
-            return runPartition(source, source.name(), sinks, stateFormat);
+            return runPartition(source, snapshot, source.name(), sinks, stateFormat);
         }
         List<ReindexTarget> bound = targets.isEmpty()
                 ? GenerationRouting.infer(sinks, state.getBinding()) : targets;
@@ -99,14 +100,14 @@ public class IndexingPipeline {
         }
         List<IndexSink> active = state.getActiveGeneration() == 0 ? sinks
                 : GenerationRouting.bind(bound, verified, false);
-        return runPartition(source, GenerationRouting.partition(source.name(), state.getActiveGeneration()), active, stateFormat);
+        return runPartition(source, snapshot, GenerationRouting.partition(source.name(), state.getActiveGeneration()),
+                active, stateFormat);
     }
 
     // 重建显式固定在建代，不再解析活动代，避免在续跑中覆盖线上内容。
-    IndexRunReport runPartition(DocumentSource source, String partition, List<IndexSink> bound,
-                                IndexStateFormat format) {
+    IndexRunReport runPartition(DocumentSource source, List<SourceDocument> snapshot, String partition,
+                                List<IndexSink> bound, IndexStateFormat format) {
         IndexRunReport report = new IndexRunReport(source.name());
-        List<SourceDocument> snapshot = source.snapshot();
         // hash 优先取源提供的；缺失时现算
         for (SourceDocument doc : snapshot) {
             if (doc.getContentHash() == null || doc.getContentHash().isBlank()) {

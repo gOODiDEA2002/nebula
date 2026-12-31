@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -83,6 +84,41 @@ class MultiLevelRedisIntegrationTest {
         assertThat(first.getExpire("item")).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(2));
         assertThat(cache.get("missing", String.class)).isEmpty();
         assertThat(first.exists("missing")).isFalse();
+    }
+
+    @Test
+    void cancelledWaitStillInvalidatesBothNodes() throws Exception {
+        var peer = new MultiLevelCacheManager(second, remote, config);
+        var gate = new CompletableFuture<Void>();
+        var backend = new LocalCacheManager() {
+            @Override public CompletableFuture<Boolean> deleteAsync(String key) {
+                return gate.thenCompose(ignored -> remote.deleteAsync(key));
+            }
+        };
+        var writer = new MultiLevelCacheManager(first, backend, config);
+        var redis = new StringRedisTemplate(factory);
+        writer.setInvalidationBroadcaster(new RedisCacheInvalidationBroadcaster(redis, prefix,
+                writer::onRemoteEvict, writer::onRemoteClear));
+        var listeners = new RedisMessageListenerContainer();
+        listeners.setConnectionFactory(factory);
+        listeners.addMessageListener(new RedisCacheInvalidationBroadcaster(redis, prefix,
+                peer::onRemoteEvict, peer::onRemoteClear), new ChannelTopic(prefix));
+        listeners.afterPropertiesSet();
+        try {
+            listeners.start();
+            remote.set("cancel", "old");
+            assertThat(cache.get("cancel", String.class)).contains("old");
+            assertThat(peer.get("cancel", String.class)).contains("old");
+            var waiting = writer.deleteAsync("cancel");
+            assertThat(waiting.cancel(false)).isTrue();
+            gate.complete(null);
+            await().atMost(Duration.ofSeconds(3)).until(() ->
+                    !first.exists("cancel") && !second.exists("cancel") && !remote.exists("cancel"));
+            assertThat(waiting).isCancelled();
+        } finally {
+            listeners.destroy();
+            backend.destroy();
+        }
     }
 
     @Test

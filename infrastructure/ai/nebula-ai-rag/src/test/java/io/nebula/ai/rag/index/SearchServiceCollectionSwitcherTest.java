@@ -42,7 +42,7 @@ class SearchServiceCollectionSwitcherTest {
         when(searchService.indexExists(anyString()))
                 .thenAnswer(i -> indices.contains(i.<String>getArgument(0)));
         when(searchService.createIndex(anyString(), any())).thenAnswer(i -> {
-            indices.add(i.getArgument(0));
+            if (!indices.add(i.getArgument(0))) return IndexResult.error(i.getArgument(0), "duplicate");
             return IndexResult.success(i.getArgument(0));
         });
         when(searchService.deleteIndex(anyString())).thenAnswer(i -> {
@@ -79,6 +79,14 @@ class SearchServiceCollectionSwitcherTest {
     @Test
     void physicalName_defaultsToLogicalWithGeneration() {
         assertThat(switcher.physicalName("chunks", 3)).isEqualTo("chunks-g3");
+    }
+
+    @Test
+    void exclusiveCreationDoesNotAdoptAnExistingIndex() {
+        switcher.createExclusive("chunks-g1");
+        assertThatThrownBy(() -> switcher.createExclusive("chunks-g1"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("duplicate");
+        assertThat(indices).containsExactly("chunks-g1");
     }
 
     @Test

@@ -1,7 +1,7 @@
 package io.nebula.ai.rag.index;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +23,25 @@ import java.util.Set;
  */
 public class IndexPlanner {
 
+    static List<SourceDocument> readSnapshot(DocumentSource source) {
+        List<SourceDocument> documents = List.copyOf(source.snapshot());
+        uniqueIds(source.name(), documents);
+        return documents;
+    }
+
+    private static Set<String> uniqueIds(String source, List<SourceDocument> documents) {
+        Map<String, Integer> firstPosition = new HashMap<>();
+        int position = 0;
+        for (SourceDocument doc : documents) {
+            Integer first = firstPosition.putIfAbsent(doc.getId(), ++position);
+            if (first != null) {
+                throw new IllegalArgumentException("数据源 " + source + " 文档 ID 重复: " + doc.getId()
+                        + "，位置 " + first + " 和 " + position);
+            }
+        }
+        return firstPosition.keySet();
+    }
+
     /**
      * 计算差分计划
      *
@@ -36,9 +55,8 @@ public class IndexPlanner {
         List<SourceDocument> toUpdate = new ArrayList<>();
         List<DocIndexState> toDelete = new ArrayList<>();
 
-        Set<String> snapshotIds = new HashSet<>();
+        Set<String> snapshotIds = uniqueIds("快照", snapshot);
         for (SourceDocument doc : snapshot) {
-            snapshotIds.add(doc.getId());
             DocIndexState state = states.get(doc.getId());
             if (state == null) {
                 toAdd.add(doc);

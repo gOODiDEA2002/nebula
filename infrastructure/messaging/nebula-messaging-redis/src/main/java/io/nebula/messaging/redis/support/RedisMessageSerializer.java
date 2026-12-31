@@ -3,6 +3,7 @@ package io.nebula.messaging.redis.support;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 import io.nebula.messaging.core.exception.MessageSerializationException;
@@ -79,6 +80,31 @@ public class RedisMessageSerializer {
         } catch (JacksonException e) {
             throw new MessageSerializationException("消息反序列化失败: payloadType=" + payloadType.getName(), e);
         }
+    }
+
+    /**
+     * 仅标签订阅使用。先读取消息信封，匹配后才转换业务载荷。
+     * 返回 null 表示本订阅明确过滤，信封或业务载荷损坏则抛出异常。
+     */
+    public <T> Message<T> deserializeTagged(String json, Class<T> payloadType, String tag) {
+        Message<JsonNode> envelope = deserialize(json, JsonNode.class);
+        if (envelope == null || envelope.getTopic() == null || envelope.getTopic().isBlank()) {
+            throw new IllegalArgumentException("标签订阅消息缺少主题");
+        }
+        String actual = envelope.getTag();
+        if (actual == null || actual.isBlank()) {
+            actual = envelope.getHeaders().get("tag");
+        }
+        if (!"*".equals(tag) && !tag.equals(actual)) {
+            return null;
+        }
+
+        // 此信封仅在本方法中持有，替换唯一的泛型字段后再交给订阅者。
+        @SuppressWarnings("unchecked")
+        Message<T> message = (Message<T>) (Message<?>) envelope;
+        var type = objectMapper.getTypeFactory().constructType(payloadType == null ? Object.class : payloadType);
+        message.setPayload(objectMapper.convertValue(envelope.getPayload(), type));
+        return message;
     }
 
     /**

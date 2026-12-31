@@ -22,7 +22,7 @@ final class GenerationRouting {
         if (partition.isEmpty()) {
             return state;
         }
-        if (encoded == null || !source.equals(encoded.getDocId())) {
+        if (partition.size() != 1 || encoded == null || !source.equals(encoded.getDocId())) {
             throw new IllegalStateException("代际记录与数据源不匹配: " + source);
         }
         long active = encoded.getGeneration();
@@ -35,10 +35,16 @@ final class GenerationRouting {
             throw new IllegalStateException("在建代际无效: " + source, e);
         }
         if (active < 0 || building < 0 || (building != 0 && building <= active)
-                || encoded.getSchemaVersion() < 1 || encoded.getSchemaVersion() > 2
-                || (encoded.getSchemaVersion() == 2 && (encoded.getBinding() == null
+                || encoded.getSchemaVersion() < 1 || encoded.getSchemaVersion() > 3
+                || (encoded.getSchemaVersion() >= 2 && (encoded.getBinding() == null
                 || encoded.getBinding().targets().isEmpty() || (building == 0 && encoded.getBinding().switching())))) {
             throw new IllegalStateException("代际记录不完整或版本无效: " + source);
+        }
+        var binding = encoded.getBinding();
+        if (binding != null && ((!binding.created().isEmpty() && (encoded.getSchemaVersion() < 3 || building == 0))
+                || (encoded.getSchemaVersion() == 3 && binding.switching()
+                && !binding.created().keySet().equals(binding.targets().keySet())))) {
+            throw new IllegalStateException("创建记录与代际状态不一致: " + source);
         }
         state.setActiveGeneration(active);
         state.setBuildingGeneration(building);
@@ -52,7 +58,7 @@ final class GenerationRouting {
         encoded.setGeneration(state.getActiveGeneration());
         encoded.setContentHash(Long.toString(state.getBuildingGeneration()));
         encoded.setBinding(state.getBinding());
-        encoded.setSchemaVersion(state.getBinding() == null ? 1 : 2);
+        encoded.setSchemaVersion(state.getBinding() == null ? 1 : Math.max(2, state.getSchemaVersion()));
         repo.save(state.getSourceName() + ReindexPipeline.GENERATION_PARTITION_SUFFIX, encoded);
     }
 
@@ -117,7 +123,7 @@ final class GenerationRouting {
         if (!mismatches.isEmpty()) {
             throw new IllegalStateException(String.join(" | ", mismatches));
         }
-        return new IndexGenerationBinding(false, verified);
+        return new IndexGenerationBinding(false, verified, recorded == null ? Map.of() : recorded.created());
     }
 
     static List<IndexSink> bind(List<ReindexTarget> targets, IndexGenerationBinding binding, boolean building) {

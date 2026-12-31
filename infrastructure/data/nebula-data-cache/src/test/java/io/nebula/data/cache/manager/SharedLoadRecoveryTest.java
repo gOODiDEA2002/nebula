@@ -237,4 +237,68 @@ class SharedLoadRecoveryTest {
             return fail();
         }, IllegalStateException.class);
     }
+
+    @Test
+    void recursiveAndWrappedFailuresNeverTriggerRecovery() throws Exception {
+        shouldNotRecover(cache, () -> {
+            try {
+                return cache.getOrSet("key", String.class, () -> "unexpected");
+            } catch (IllegalStateException e) {
+                throw new IllegalArgumentException(e);
+            }
+        }, IllegalArgumentException.class);
+        assertThat(cache.getOrSet("key", String.class, () -> "new")).isEqualTo("new");
+    }
+
+    @Test
+    void indirectRecursionFailsButOtherKeysAndManagersAreIndependent() throws Exception {
+        var cycle = start(cache, () -> cache.getOrSet("b", String.class,
+                () -> cache.getOrSet("key", String.class, () -> "unexpected")));
+        assertThatThrownBy(() -> cycle.get(3, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
+        var other = new MultiLevelCacheManager(local, remote);
+        assertThat(cache.getOrSet("key", String.class, () -> cache.getOrSet("b", String.class,
+                () -> other.getOrSet("key", String.class, () -> "ok")))).isEqualTo("ok");
+    }
+
+    @Test
+    void recursiveRecoveryReleasesAllWaiters() throws Exception {
+        var leader = first(cache, SharedLoadRecoveryTest::fail);
+        var waiting = followers(() -> cache.getOrSet("key", String.class, () -> "unexpected"));
+        release.countDown();
+        assertThatThrownBy(leader::get).hasCauseInstanceOf(IllegalStateException.class);
+        for (var result : waiting) {
+            assertThatThrownBy(() -> result.get(3, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
+        }
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void lateRecoveryCannotOverwriteAnExplicitUpdate() throws Exception {
+        var leader = first(cache, SharedLoadRecoveryTest::fail);
+        CountDownLatch began = new CountDownLatch(1);
+        var waiting = followers(() -> {
+            began.countDown();
+            await(retry);
+            return "old";
+        });
+        release.countDown();
+        assertThatThrownBy(leader::get).hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(began.await(3, TimeUnit.SECONDS)).isTrue();
+        cache.set("key", "new");
+        retry.countDown();
+        for (var result : waiting) assertThat(result.get()).isEqualTo("old");
+        assertThat(local.get("key", String.class)).contains("new");
+        assertThat(remote.get("key", String.class)).contains("new");
+    }
+
+    @Test
+    void invalidatedLoadDoesNotCaptureNewReadersOrPublishNull() throws Exception {
+        var first = first(cache, () -> null);
+        cache.delete("key");
+        assertThat(start(cache, () -> "new").get(3, TimeUnit.SECONDS)).isEqualTo("new");
+        release.countDown();
+        assertThat(first.get()).isNull();
+        assertThat(local.get("key", String.class)).contains("new");
+        assertThat(remote.get("key", String.class)).contains("new");
+    }
 }

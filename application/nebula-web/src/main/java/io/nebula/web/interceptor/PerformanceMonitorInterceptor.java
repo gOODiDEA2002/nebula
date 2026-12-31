@@ -118,10 +118,10 @@ public class PerformanceMonitorInterceptor implements AsyncHandlerInterceptor {
                         return true;
                     }
                 } else if (ignorePath.endsWith("/*")) {
-                    String prefix = ignorePath.substring(0, ignorePath.length() - 2);
+                    String prefix = ignorePath.substring(0, ignorePath.length() - 1);
                     if (requestUri.startsWith(prefix)) {
                         String remaining = requestUri.substring(prefix.length());
-                        if (!remaining.contains("/")) {
+                        if (!remaining.isEmpty() && !remaining.contains("/")) {
                             return true;
                         }
                     }

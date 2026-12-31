@@ -13,6 +13,7 @@ import io.nebula.messaging.redis.producer.RedisMessageProducer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
@@ -75,22 +76,176 @@ class RedisPayloadTest extends RedisFixture {
             client.start();
             var sent = sender.send(topic, order, Map.of("biz", "甲", "payloadType", "java.lang.String"));
             sender.send(topic, "queue", order);
-            sender.send(topic, "tag", order, Map.of("tag", "tag"));
+            sender.send(topic, order, Map.of("tag", "tag"));
             sender.send(topic, "pattern-one", order);
             sender.send(topic, "not an order");
-            await().atMost(timeout).until(() -> client.getStats().getConsumedCount() >= 5);
-            assertThat(seen).hasSize(4).allSatisfy(m -> assertThat((Object) m.getPayload()).isEqualTo(order));
+            await().atMost(timeout).until(() -> client.getStats().getConsumedCount() >= 6);
+            assertThat(seen).hasSize(5).allSatisfy(m -> assertThat((Object) m.getPayload()).isEqualTo(order));
             assertThat(seen).anySatisfy(m -> {
                 assertThat(m.getId()).isEqualTo(sent.getMessageId());
                 assertThat(m.getHeaders()).containsEntry("biz", "甲");
             });
             assertThat(seen).anySatisfy(m -> assertThat(m.getHeaders()).containsEntry("tag", "tag"));
             assertThat(client.getStats().getFailedCount()).isOne();
-            assertThat(client.getStats().getSuccessCount()).isEqualTo(4);
+            assertThat(client.getStats().getSuccessCount()).isEqualTo(5);
         } finally {
             client.stop();
             listeners.destroy();
         }
+    }
+
+    @Test
+    void taggedChannelsUseEnvelopeNotQueueAndUnsubscribeIndependently() throws Exception {
+        var listeners = new RedisMessageListenerContainer();
+        listeners.setConnectionFactory(factory);
+        listeners.afterPropertiesSet();
+        var client = new RedisMessageConsumer<String>(listeners, properties, serializer);
+        var sender = new RedisMessageProducer<String>(redis, properties, serializer);
+        var received = new ConcurrentLinkedQueue<String>();
+        try {
+            client.subscribeWithTag(topic, "ok", handler(m -> received.add("replaced")));
+            client.subscribeWithTag(topic, "ok", handler(m -> received.add("ok/" + m.getPayload())));
+            client.subscribeWithTag(topic, "o*", handler(m -> received.add("literal/" + m.getPayload())));
+            client.subscribeWithTag(topic, "*", handler(m -> received.add("all/" + m.getPayload())));
+            client.subscribe(topic, "ok", handler(m -> received.add("queue/" + m.getPayload())));
+            client.start();
+            sender.send(Message.of(topic, null, "ok", "field"));
+            sender.send(Message.of(topic, "ok", "other", "queued"));
+            sender.send(Message.of(topic, null, "o*", "literal"));
+            sender.send(topic, "plain");
+            sender.send(Message.<String>builder().topic(topic).payload("legacy").tag(" ")
+                    .headers(Map.of("tag", "ok")).build());
+            sender.send(Message.<String>builder().topic(topic).payload("conflict").tag("other")
+                    .headers(Map.of("tag", "ok")).build());
+            await().atMost(timeout).untilAsserted(() -> assertThat(received).containsExactlyInAnyOrder(
+                    "ok/field", "ok/legacy", "literal/literal", "all/field", "all/literal",
+                    "all/plain", "all/legacy", "all/conflict", "queue/queued"));
+            received.clear();
+            client.unsubscribe(topic, "ok");
+            sender.send(Message.of(topic, "ok", "ok", "cancelled"));
+            sender.send(Message.of(topic, null, "ok", "still-tagged"));
+            await().atMost(timeout).untilAsserted(() ->
+                    assertThat(received).containsExactlyInAnyOrder("ok/still-tagged", "all/still-tagged"));
+            client.subscribe(topic, "ok", handler(m -> received.add("queue/" + m.getPayload())));
+            client.unsubscribe(topic);
+            sender.send(Message.of(topic, null, "ok", "removed"));
+            sender.send(Message.of(topic, "ok", "ok", "still-queued"));
+            await().during(Duration.ofMillis(150)).atMost(timeout).untilAsserted(() ->
+                    assertThat(received).containsExactlyInAnyOrder("ok/still-tagged", "all/still-tagged",
+                            "queue/still-queued"));
+        } finally {
+            client.stop();
+            listeners.destroy();
+        }
+    }
+
+    @Test
+    void groupsFilterBeforePayloadConversionAndOnlyMatchedMessagesNeedManualAck() {
+        RedisStreamConsumer<Order> orders = typedConsumer();
+        orders.getConfig().setAutoAck(false);
+        orders.subscribeWithTag(topic, "ok", orders(seen::add));
+        assertThatThrownBy(() -> orders.subscribeWithTag(topic, "other", orders(seen::add)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> orders.subscribe(topic, orders(seen::add)))
+                .isInstanceOf(IllegalStateException.class);
+        properties.getStream().setConsumerGroup("peer");
+        var strings = consumer();
+        var received = new ConcurrentLinkedQueue<String>();
+        strings.subscribeWithTag(topic, "other", handler(m -> received.add(m.getPayload())));
+        orders.start();
+        strings.start();
+        producer.send(Message.<String>builder().topic(topic).tag("other")
+                .headers(Map.of("tag", "ok", "_disposition", "ack")).payload("different type").build());
+        var actual = Message.of(topic, null, "ok", order);
+        new RedisStreamProducer<Order>(redis, properties, serializer).send(actual);
+        await().atMost(timeout).untilAsserted(() -> {
+            assertThat(seen).hasSize(1);
+            assertThat(received).containsExactly("different type");
+            assertThat(redis.opsForStream().pending(key(), orders.getConsumerGroup()).getTotalPendingMessages()).isOne();
+            assertThat(pending()).isZero();
+            assertThat(orders.getStats().getSuccessCount()).isOne();
+            assertThat(strings.getStats().getSuccessCount()).isOne();
+        });
+        var message = seen.remove();
+        assertThat(message.getPayload()).isEqualTo(order);
+        assertThat(message.getId()).isEqualTo(actual.getId());
+        assertThat(message.getTag()).isEqualTo("ok");
+        assertThat(orders.ack(message)).isTrue();
+        assertThat(redis.opsForStream().pending(key(), orders.getConsumerGroup()).getTotalPendingMessages()).isZero();
+        assertThat(orders.getStats().getFailedCount()).isZero();
+        assertThat(strings.getStats().getFailedCount()).isZero();
+        orders.unsubscribe(topic);
+        orders.subscribeWithTag(topic, "*", orders(seen::add));
+    }
+
+    @Test
+    void failedFilterAckIsRecoveredWithoutReportingBusinessSuccess() {
+        var attempts = new ConcurrentLinkedQueue<Integer>();
+        var client = new RedisStreamConsumer<String>(redis, properties, serializer, listener, executor) {
+            @Override
+            public boolean ack(Message<String> message) {
+                attempts.add(message.getRetryCount());
+                return message.getRetryCount() > 0 && super.ack(message);
+            }
+        };
+        consumers.add(client);
+        client.getConfig().setAutoAck(false);
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(200));
+        var calls = new ConcurrentLinkedQueue<String>();
+        client.subscribeWithTag(topic, "ok", handler(m -> calls.add(m.getPayload())));
+        client.start();
+        producer.send(topic, "no tag");
+        await().atMost(timeout).untilAsserted(() -> {
+            assertThat(attempts).containsExactly(0, 1);
+            assertThat(pending()).isZero();
+        });
+        assertThat(calls).isEmpty();
+        assertThat(client.getStats().getSuccessCount()).isZero();
+        assertThat(client.getStats().getFailedCount()).isOne();
+    }
+
+    @Test
+    void malformedEnvelopeDoesNotCountAsAnExcludedTag() {
+        RedisStreamConsumer<Order> client = typedConsumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(150));
+        client.getConfig().setMaxRetries(0);
+        client.subscribeWithTag(topic, "ok", orders(seen::add));
+        client.start();
+        redis.opsForStream().add(StreamRecords.newRecord().in(key()).ofObject("{}"));
+        String failed = new StreamKeys(key()).failures(client.getConsumerGroup());
+        await().atMost(timeout).untilAsserted(() -> {
+            assertThat(redis.opsForStream().range(failed, Range.unbounded())).singleElement().satisfies(entry ->
+                    assertThat(entry.getValue()).containsEntry("payload", "{}"));
+            assertThat(pending()).isZero();
+        });
+        assertThat(seen).isEmpty();
+        assertThat(client.getStats().getSuccessCount()).isZero();
+    }
+
+    @Test
+    void taggedStreamRetriesOnlyFailedMatchingRecords() {
+        RedisStreamConsumer<Order> client = typedConsumer();
+        client.getConfig().setConsumeTimeout(Duration.ofMillis(150));
+        client.getConfig().setMaxRetries(1);
+        client.subscribeWithTag(topic, "ok", orders(msg -> {
+            seen.add(msg);
+            if (msg.getRetryCount() == 0) {
+                throw new IllegalStateException("首次处理失败");
+            }
+        }));
+        client.start();
+        var invalid = Message.of(topic, null, "ok", "invalid order");
+        producer.send(invalid);
+        new RedisStreamProducer<Order>(redis, properties, serializer).send(Message.of(topic, null, "ok", order));
+        String failed = new StreamKeys(key()).failures(client.getConsumerGroup());
+        await().atMost(timeout).untilAsserted(() -> {
+            assertThat(client.getStats().getSuccessCount()).isOne();
+            assertThat(pending()).isZero();
+            assertThat(redis.opsForStream().range(failed, Range.unbounded())).singleElement().satisfies(entry ->
+                    assertThat(entry.getValue()).containsEntry("messageId", invalid.getId())
+                            .containsEntry("deliveries", "2"));
+        });
+        assertThat(seen).extracting(m -> m.getRetryCount()).containsExactly(0, 1);
     }
 
     @Test

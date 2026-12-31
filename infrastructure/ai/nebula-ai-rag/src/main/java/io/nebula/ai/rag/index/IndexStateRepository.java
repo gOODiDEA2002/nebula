@@ -27,4 +27,11 @@ public interface IndexStateRepository {
      * 删除单个文档状态
      */
     void remove(String sourceName, String docId);
+
+    /** 仅删除指定状态分区。允许在中断后继续清理。 */
+    default void removePartition(String partition) {
+        for (String id : java.util.List.copyOf(load(partition).keySet())) {
+            remove(partition, id);
+        }
+    }
 }

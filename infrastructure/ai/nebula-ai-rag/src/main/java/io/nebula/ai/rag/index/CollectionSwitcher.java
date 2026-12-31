@@ -32,6 +32,11 @@ public interface CollectionSwitcher {
      */
     void prepare(String physicalName);
 
+    /** 仅在本次调用明确创建了全新目标时返回。重名或无法确认时必须抛出异常。 */
+    default void createExclusive(String physicalName) {
+        throw new UnsupportedOperationException("后端 " + name() + " 不支持独占创建: " + physicalName);
+    }
+
     /**
      * 物理目标是否存在
      */

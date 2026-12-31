@@ -56,7 +56,10 @@ final class StreamRecovery {
     }
 
     <T> Message<T> decode(String stream, Delivery delivery, RedisMessageSerializer serializer, Class<T> payloadType) {
-        Message<T> message = serializer.deserialize(delivery.body(), payloadType);
+        return receipt(stream, delivery, serializer.deserialize(delivery.body(), payloadType));
+    }
+
+    <T> Message<T> receipt(String stream, Delivery delivery, Message<T> message) {
         Map<String, String> headers = message.getHeaders();
         headers.put("_recordId", delivery.recordId());
         headers.put("_streamKey", stream);

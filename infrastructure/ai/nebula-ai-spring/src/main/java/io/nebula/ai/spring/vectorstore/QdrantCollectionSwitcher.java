@@ -68,21 +68,30 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
 
     @Override
     public void prepare(String physicalName) {
+        validateTarget(physicalName);
+        if (!exists(physicalName)) {
+            createExclusive(physicalName);
+        }
+    }
+
+    private void validateTarget(String physicalName) {
         requireNotAlias(physicalName);
         if (vectorDimension <= 0) {
             throw new IllegalStateException(
                     "nebula.ai.rag.indexing.reindex.vector-dimension 必须显式配 >0 才能建向量集合 "
                             + physicalName + "; 不从旧集合推断维度(换模型换维度是重灌的典型动因)");
         }
-        boolean exists = await(client.collectionExistsAsync(physicalName), physicalName);
-        if (!exists) {
-            VectorParams params = VectorParams.newBuilder()
-                    .setSize(vectorDimension)
-                    .setDistance(distance)
-                    .build();
-            if (!await(client.createCollectionAsync(physicalName, params), physicalName).getResult()) {
-                throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
-            }
+    }
+
+    @Override
+    public void createExclusive(String physicalName) {
+        validateTarget(physicalName);
+        VectorParams params = VectorParams.newBuilder()
+                .setSize(vectorDimension)
+                .setDistance(distance)
+                .build();
+        if (!await(client.createCollectionAsync(physicalName, params), physicalName).getResult()) {
+            throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
         }
     }
 

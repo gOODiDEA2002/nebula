@@ -56,9 +56,15 @@ public class SearchServiceCollectionSwitcher implements CollectionSwitcher {
     public void prepare(String physicalName) {
         requirePhysicalNotAlias(physicalName);
         if (!CheckedIndexLookup.exists(searchService, physicalName)) {
-            requireSuccess(searchService.createIndex(physicalName,
-                    RagSearchDocument.defaultMapping(analyzer, searchAnalyzer)), physicalName);
+            createExclusive(physicalName);
         }
+    }
+
+    @Override
+    public void createExclusive(String physicalName) {
+        requirePhysicalNotAlias(physicalName);
+        requireSuccess(searchService.createIndex(physicalName,
+                RagSearchDocument.defaultMapping(analyzer, searchAnalyzer)), physicalName);
     }
 
     @Override

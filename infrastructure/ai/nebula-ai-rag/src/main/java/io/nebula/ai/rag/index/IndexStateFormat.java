@@ -8,9 +8,35 @@ import java.util.UUID;
 final class IndexStateFormat {
     private final IndexStateRepository repository;
     private boolean verified;
+    private boolean generationVerified;
 
     IndexStateFormat(IndexStateRepository repository) {
         this.repository = repository;
+    }
+
+    synchronized void verifyGeneration() {
+        if (generationVerified || repository.getClass() == InMemoryIndexStateRepository.class) return;
+        verify();
+
+        String key = "nebula-check-" + UUID.randomUUID();
+        DocIndexState probe = new DocIndexState(key);
+        probe.setSchemaVersion(3);
+        probe.setContentHash("2");
+        probe.setGeneration(1);
+        probe.setBinding(new IndexGenerationBinding(true, Map.of("sink",
+                new IndexGenerationBinding.Destination("alias", "g1", "g2")), Map.of("sink", "g2")));
+        try {
+            repository.save(key, probe.copy());
+            var read = repository.load(key).get(key);
+            if (read == null || read.getSchemaVersion() != 3 || read.getGeneration() != 1
+                    || !probe.getContentHash().equals(read.getContentHash())
+                    || !probe.getBinding().equals(read.getBinding())) {
+                throw new IllegalStateException("IndexStateRepository 未完整保存第 3 版代际记录，已停止重建");
+            }
+        } finally {
+            repository.remove(key, key);
+        }
+        generationVerified = true;
     }
 
     synchronized void verify() {

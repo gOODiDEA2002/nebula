@@ -147,9 +147,225 @@ class ActiveGenerationTest {
         assertThat(b.data(1)).isEmpty();
     }
 
+    @Test
+    void duplicateIdsAbortBothPathsBeforeMutatingAnyBackend() {
+        assertThat(rebuild().isSuccessful()).isTrue();
+        var first = new SourceDocument("d", "changed", "markdown");
+        var other = new SourceDocument("other", "new", "markdown");
+        repo.save("src@g1", new DocIndexState("absent"));
+        for (var last : List.of(first, new SourceDocument("d", "different", "markdown"))) {
+            var docs = List.of(first, other, last);
+            var bad = new DocumentSource() {
+                public String name() { return "src"; }
+                public List<SourceDocument> snapshot() { return docs; }
+            };
+            var pipeline = new IndexingPipeline(List.of(new MarkdownStructureParser()), null, List.of(a, b), repo,
+                    new IndexPlanner());
+            assertThatThrownBy(() -> pipeline.run(bad)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("src").hasMessageContaining("d").hasMessageContaining("1")
+                    .hasMessageContaining("3");
+            assertThatThrownBy(() -> new IndexPlanner().plan(docs, Map.of(), java.util.Set.of()))
+                    .isInstanceOf(IllegalArgumentException.class);
+            var failed = new ReindexPipeline(bad, List.of(a.target(), b.target()), repo, new IndexPlanner(),
+                    List.of(new MarkdownStructureParser()), null, 2).reindex();
+            assertThat(failed.isSuccessful()).isFalse();
+            for (Store store : List.of(a, b)) {
+                assertThat(store.stores).hasSize(1);
+                assertThat(store.data(1)).containsOnlyKeys("d#0").containsEntry("d#0", "first");
+            }
+            assertThat(repo.load("src@g1")).containsOnlyKeys("d", "absent");
+            assertThat(repo.load("src#generation").get("src").getContentHash()).isEqualTo("0");
+        }
+        source.text = "corrected";
+        assertThat(increment().getUpdated()).isOne();
+        source.text = null;
+        assertThat(increment().getDeleted()).isOne();
+        assertThat(a.data(1)).isEmpty();
+        assertThat(b.data(1)).isEmpty();
+    }
+
+    @Test
+    void emptySnapshotCannotAdoptAnExistingTargetOrOrphanProgress() {
+        source.text = null;
+        b.prepare("b-g1");
+        b.data(1).put("stale", "old");
+        assertThat(rebuild().getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
+        assertThat(b.data(1)).containsEntry("stale", "old");
+        assertThat(a.stores).isEmpty();
+        assertThat(repo.load("src#generation")).isEmpty();
+        b.stores.clear();
+        repo.save("src@g1", new DocIndexState("orphan"));
+        assertThat(rebuild().isSuccessful()).isFalse();
+        assertThat(repo.load("src@g1")).containsKey("orphan");
+        assertThat(repo.load("src#generation")).isEmpty();
+        assertThat(a.stores).isEmpty();
+    }
+
+    @Test
+    void onlyVerifiedCreationCanBeResumedAfterRestart() {
+        b.failCreation = true;
+        assertThat(rebuild().isSuccessful()).isFalse();
+        assertThat(a.data(1)).isEmpty();
+        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isEqualTo(3);
+        b.failCreation = false;
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(a.data(1)).containsEntry("d#0", "first");
+        a.loseReply = true;
+        assertThat(rebuild().isSuccessful()).isFalse();
+        a.loseReply = false;
+        assertThat(rebuild().getManualInterventionHint()).contains("a-g2");
+        assertThat(a.current).isEqualTo("a-g1");
+        assertThat(b.data(2)).isNull();
+    }
+
+    @Test
+    void missingConfirmedTargetCannotBeRecreatedEvenBeforeIngest() {
+        b.failCreation = true;
+        assertThat(rebuild().isSuccessful()).isFalse();
+        b.failCreation = false;
+        a.stores.clear();
+        assertThat(rebuild().isSuccessful()).isFalse();
+        assertThat(a.stores).isEmpty();
+        assertThat(b.stores).isEmpty();
+    }
+
+    @Test
+    void legacyIntentCannotBeUsedAsProofOfOwnership() {
+        var old = new DocIndexState("src");
+        old.setContentHash("1");
+        repo.save("src#generation", old);
+        a.prepare("a-g1");
+        assertThat(rebuild().isSuccessful()).isFalse();
+        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isOne();
+        assertThat(a.data(1)).isEmpty();
+    }
+
+    @Test
+    void versionTwoBindingAloneDoesNotEstablishOwnership() {
+        var old = new DocIndexState("src");
+        old.setSchemaVersion(2);
+        old.setContentHash("1");
+        old.setBinding(new IndexGenerationBinding(false, Map.of(
+                "a", new IndexGenerationBinding.Destination("a", null, "a-g1"),
+                "b", new IndexGenerationBinding.Destination("b", null, "b-g1"))));
+        repo.save("src#generation", old);
+        b.prepare("b-g1");
+        assertThat(rebuild().getManualInterventionHint()).contains("b-g1");
+        assertThat(a.stores).isEmpty();
+        b.stores.clear();
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isEqualTo(3);
+    }
+
+    @Test
+    void cleanupRetriesOnlyAfterAllPhysicalTargetsAreGone() {
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(rebuild().isSuccessful()).isTrue();
+        repo.save("src", new DocIndexState("original"));
+        repo.save("src2@g1", new DocIndexState("other"));
+        b.failDrop = true;
+        var partial = rebuild();
+        assertThat(partial.isSuccessful()).isTrue();
+        assertThat(partial.getManualInterventionHint()).contains("b-g1");
+        assertThat(a.data(1)).isNull();
+        assertThat(b.data(1)).isNotEmpty();
+        assertThat(repo.load("src@g1")).containsKey("d");
+        b.failDrop = false;
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(repo.load("src@g1")).isEmpty();
+        assertThat(repo.load("src@g2")).isEmpty();
+        for (int gen = 3; gen <= 5; gen++) assertThat(repo.load("src@g" + gen)).containsKey("d");
+        assertThat(repo.load("src")).containsKey("original");
+        assertThat(repo.load("src2@g1")).containsKey("other");
+    }
+
+    @Test
+    void generationProbeRejectsLossOfOwnershipDataBeforeAnyCreation() {
+        repo.stripCreated = true;
+        assertThat(rebuild().getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
+        assertThat(a.stores).isEmpty();
+        assertThat(b.stores).isEmpty();
+        assertThat(repo.load("src#generation")).isEmpty();
+    }
+
+    @Test
+    void interruptedConfirmationLeavesAnUnownedTargetUntilManuallyResolved() {
+        repo.dropConfirmed = true;
+        assertThat(rebuild().getManualInterventionHint()).contains("a-g1");
+        assertThat(a.data(1)).isEmpty();
+        assertThat(b.data(1)).isNull();
+        repo.dropConfirmed = false;
+        assertThat(rebuild().getManualInterventionHint()).contains("a-g1");
+        assertThat(a.current).isNull();
+    }
+
+    @Test
+    void creationRaceCannotAdoptAnIndexCreatedByAnotherWriter() {
+        b.createConflict = true;
+        assertThat(rebuild().getFailureStage()).isEqualTo(ReindexReport.STAGE_PREPARE);
+        assertThat(b.data(1)).containsEntry("other", "external");
+        assertThat(rebuild().getManualInterventionHint()).contains("b-g1");
+        assertThat(a.current).isNull();
+        assertThat(b.current).isNull();
+    }
+
+    @Test
+    void stateCleanupFailureDoesNotUndoSwitchAndCanBeRetried() {
+        assertThat(rebuild(1).isSuccessful()).isTrue();
+        assertThat(rebuild(1).isSuccessful()).isTrue();
+        repo.failCleanup = true;
+        var report = rebuild(1);
+        assertThat(report.isSuccessful()).isTrue();
+        assertThat(report.getManualInterventionHint()).contains("src@g1");
+        assertThat(a.current).isEqualTo("a-g3");
+        assertThat(a.data(1)).isNull();
+        assertThat(b.data(1)).isNull();
+        assertThat(repo.load("src@g1")).isNotEmpty();
+        repo.failCleanup = false;
+        assertThat(rebuild(1).isSuccessful()).isTrue();
+        assertThat(repo.load("src@g1")).isEmpty();
+        assertThat(repo.load("src@g2")).isEmpty();
+        assertThat(repo.load("src@g3")).isNotEmpty();
+        assertThat(repo.load("src@g4")).isNotEmpty();
+    }
+
+    @Test
+    void reservedPartitionUsedByAnotherSourceStopsCleanup() {
+        assertThat(rebuild(0).isSuccessful()).isTrue();
+        repo.save("src@g1#generation", new DocIndexState("src@g1"));
+        var report = rebuild(0);
+        assertThat(report.isSuccessful()).isTrue();
+        assertThat(report.getManualInterventionHint()).contains("src@g1");
+        assertThat(a.data(1)).isNotEmpty();
+        assertThat(repo.load("src@g1")).isNotEmpty();
+        repo.remove("src@g1#generation", "src@g1");
+        assertThat(rebuild(0).isSuccessful()).isTrue();
+        assertThat(repo.load("src@g1")).isEmpty();
+        assertThat(repo.load("src@g2")).isEmpty();
+    }
+
+    @Test
+    void eachRunReadsTheSourceOnlyOnceAndDoesNotRepeatSuccessfulWrites() {
+        b.failIngest = true;
+        assertThat(rebuild().getFailureStage()).isEqualTo(ReindexReport.STAGE_INDEX);
+        assertThat(source.reads).isOne();
+        assertThat(a.writes).isOne();
+        b.failIngest = false;
+        assertThat(rebuild().isSuccessful()).isTrue();
+        assertThat(a.writes).isOne();
+        assertThat(source.reads).isEqualTo(2);
+        assertThat(increment().getFailed()).isZero();
+        assertThat(source.reads).isEqualTo(3);
+    }
+
     private ReindexReport rebuild() {
+        return rebuild(2);
+    }
+
+    private ReindexReport rebuild(int keep) {
         return new ReindexPipeline(source, List.of(a.target(), b.target()), repo, new IndexPlanner(),
-                List.of(new MarkdownStructureParser()), null, 2).reindex();
+                List.of(new MarkdownStructureParser()), null, keep).reindex();
     }
 
     private IndexRunReport increment() {
@@ -158,9 +374,11 @@ class ActiveGenerationTest {
     }
 
     static final class Source implements DocumentSource {
+        int reads;
         String text = "first";
         public String name() { return "src"; }
         public List<SourceDocument> snapshot() {
+            reads++;
             return text == null ? List.of() : List.of(new SourceDocument("d", text, "markdown"));
         }
     }
@@ -169,8 +387,21 @@ class ActiveGenerationTest {
         boolean dropSwitching;
         boolean failActivation;
         boolean loseAcknowledgement;
+        boolean stripCreated;
+        boolean dropConfirmed;
+        boolean failCleanup;
+
+        @Override
+        public void removePartition(String partition) {
+            if (failCleanup) throw new IllegalStateException("状态文件替换失败");
+            super.removePartition(partition);
+        }
 
         public void save(String partition, DocIndexState s) {
+            if (stripCreated && s.getSchemaVersion() == 3) {
+                s.setBinding(new IndexGenerationBinding(s.getBinding().switching(), s.getBinding().targets()));
+            }
+            if (dropConfirmed && partition.equals("src#generation") && !s.getBinding().created().isEmpty()) return;
             if (dropSwitching && partition.equals("src#generation") && s.getBinding().switching()) return;
             boolean activating = partition.equals("src#generation") && "0".equals(s.getContentHash());
             if (activating && failActivation) throw new IllegalStateException("save failed");
@@ -186,13 +417,33 @@ class ActiveGenerationTest {
         boolean throwAfterSwitch;
         boolean ignoreSwitch;
         boolean rejectRollback;
+        int writes;
+        boolean failCreation;
+        boolean failIngest;
+        boolean createConflict;
+        boolean loseReply;
+        boolean failDrop;
+
         Store(String name) { this.name = name; }
         public String name() { return name; }
         ReindexTarget target() { return new ReindexTarget(this, this, name); }
         Map<String, String> data(int generation) { return stores.get(name + "-g" + generation); }
         public void prepare(String physical) { stores.computeIfAbsent(physical, key -> new LinkedHashMap<>()); }
+        public void createExclusive(String physical) {
+            if (createConflict) {
+                prepare(physical);
+                stores.get(physical).put("other", "external");
+            }
+            if (failCreation || stores.putIfAbsent(physical, new LinkedHashMap<>()) != null) {
+                throw new IllegalStateException("重名或创建失败");
+            }
+            if (loseReply) throw new IllegalStateException("创建回执丢失");
+        }
         public boolean exists(String physical) { return stores.containsKey(physical); }
-        public void drop(String physical) { stores.remove(physical); }
+        public void drop(String physical) {
+            if (failDrop) throw new IllegalStateException("删除失败");
+            stores.remove(physical);
+        }
         public String resolveCurrent(String logical) { return current; }
         public void switchTo(String logical, String physical) {
             if (rejectRollback && physical.endsWith("-g1")) throw new IllegalStateException("rollback refused");
@@ -210,6 +461,8 @@ class ActiveGenerationTest {
             return new IndexSink() {
                 public String name() { return name; }
                 public void upsert(String id, List<DocumentChunk> chunks) {
+                    writes++;
+                    if (failIngest) throw new IllegalStateException("写入失败");
                     chunks.forEach(chunk -> stores.get(physical).put(chunk.getId(), chunk.getContent()));
                 }
                 public void delete(String id, List<String> ids) {

@@ -232,6 +232,11 @@ class ReindexPipelineTest {
         }
 
         @Override
+        public void createExclusive(String physicalName) {
+            if (!existing.add(physicalName)) throw new IllegalStateException("重名");
+        }
+
+        @Override
         public boolean exists(String physicalName) {
             return existing.contains(physicalName);
         }

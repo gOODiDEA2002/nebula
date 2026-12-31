@@ -29,6 +29,8 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
     private static final Logger logger = LoggerFactory.getLogger(ResponseCacheInterceptor.class);
     // 默认缓存键仅区分这三种请求头，其余 Vary 维度无法保证正确回放。
     private static final Set<String> VARY_HEADERS = Set.of("accept", "accept-language", "accept-encoding");
+    private static final Set<String> CONDITIONAL_HEADERS = Set.of(
+            "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range");
     private static final String CACHE_KEY_ATTRIBUTE = ResponseCacheInterceptor.class.getName() + ".key";
 
     private final ResponseCache responseCache;
@@ -135,6 +137,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 && request.getDispatcherType() == DispatcherType.REQUEST && !request.isAsyncStarted()
                 && "GET".equalsIgnoreCase(request.getMethod())
                 && request.getHeader("Range") == null
+                && CONDITIONAL_HEADERS.stream().noneMatch(name -> request.getHeader(name) != null)
                 && request.getHeader("Authorization") == null && request.getHeader("Cookie") == null
                 && !forbidsCaching(Collections.list(request.getHeaders("Cache-Control")));
     }

@@ -41,6 +41,11 @@ public class InMemoryIndexStateRepository implements IndexStateRepository {
     }
 
     @Override
+    public void removePartition(String partition) {
+        store.remove(partition);
+    }
+
+    @Override
     public void remove(String sourceName, String docId) {
         Map<String, DocIndexState> states = store.get(sourceName);
         if (states != null) {
