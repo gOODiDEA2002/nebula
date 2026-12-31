@@ -17,7 +17,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.concurrent.Executor;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 异步RPC自动配置
@@ -46,7 +46,16 @@ public class AsyncRpcAutoConfiguration {
         executor.setMaxPoolSize(config.getMaxPoolSize());
         executor.setQueueCapacity(config.getQueueCapacity());
         executor.setThreadNamePrefix(config.getThreadNamePrefix());
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        // 已接收的任务必须有机会写回终态，关闭时最多等待 30 秒再继续销毁其他组件。
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
+        executor.setRejectedExecutionHandler((task, pool) -> {
+            // 与 CallerRunsPolicy 保持相同的饱和行为，关闭时明确通知提交方。
+            if (pool.isShutdown()) {
+                throw new RejectedExecutionException("异步 RPC 执行器已关闭");
+            }
+            task.run();
+        });
         executor.initialize();
 
         log.info("[AsyncRpc] 配置异步执行器: corePoolSize={}, maxPoolSize={}, queueCapacity={}",

@@ -1,0 +1,138 @@
+package io.nebula.ai.spring.vectorstore;
+
+import io.nebula.ai.core.embedding.EmbeddingService;
+import io.nebula.ai.core.exception.VectorStoreException;
+import io.nebula.ai.core.model.Document;
+import io.nebula.ai.spring.config.VectorStoreProperties;
+import io.qdrant.client.QdrantClient;
+import io.qdrant.client.QdrantGrpcClient;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.ai.chroma.vectorstore.ChromaApi;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.InitializingBean;
+
+import java.time.Duration;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** 仅连接显式指定的测试实例。每个用例独占随机集合并在结束后释放。 */
+class NativeVectorStoreIntegrationTest {
+
+    private final String collection = "nebula-" + UUID.randomUUID();
+    private final EmbeddingModel model = mock(EmbeddingModel.class);
+    private final AtomicBoolean rejectEmbedding = new AtomicBoolean();
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
+    void chroma() throws Exception {
+        ChromaApi api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
+        var store = new NativeChromaVectorStore(api, model, collection, true);
+        store.afterPropertiesSet();
+        try {
+            exercise(store, () -> clearInvocations(api),
+                    () -> verify(api, times(8)).getEmbeddings(anyString(), anyString(), anyString(), any()));
+        } finally {
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
+    void qdrant() throws Exception {
+        int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
+        try (QdrantClient client = spy(new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false)
+                .withTimeout(Duration.ofSeconds(30)).build()))) {
+            when(model.dimensions()).thenReturn(4);
+            var store = QdrantVectorStoreFactory.create(client, model, collection, true,
+                    true, "integration.nebula", "source_id");
+            ((InitializingBean) store).afterPropertiesSet();
+            try {
+                checkScalarEquality(store);
+                exercise(store, () -> clearInvocations(client),
+                        () -> verify(client, times(8)).retrieveAsync(eq(collection), anyList(), isNull()));
+            } finally {
+                client.deleteCollectionAsync(collection).get();
+            }
+        }
+    }
+
+    private void checkScalarEquality(VectorStore store) {
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{0, 1, 0, 0}));
+        var service = new SpringAIVectorStoreService(store, mock(EmbeddingService.class), new VectorStoreProperties());
+        service.update(Document.simple("scalar", "标量").withMetadata(Map.of("tag", "x")));
+        service.update(Document.simple("single", "单元素").withMetadata(Map.of("tag", List.of("x"))));
+        service.update(Document.simple("multi", "多元素").withMetadata(Map.of("tag", List.of("x", "y"))));
+        service.update(Document.simple("number", "数字").withMetadata(Map.of("value", 11)));
+        service.update(Document.simple("string", "字符串").withMetadata(Map.of("value", "11")));
+
+        clearInvocations(model);
+        assertThat(service.deleteByFilter(Map.of("tag", "x"))).isOne();
+        assertThat(service.deleteByFilter(Map.of("value", 11L))).isOne();
+        assertThat(service.getAll(List.of("scalar", "single", "multi", "number", "string")))
+                .extracting(Document::getId).containsExactly("single", "multi", "string");
+        verifyNoInteractions(model);
+    }
+
+    private void exercise(VectorStore store, Runnable beforeRead, Runnable checkReads) {
+        when(model.embed(anyList(), any(), any())).thenAnswer(invocation -> {
+            if (rejectEmbedding.get()) {
+                throw new IllegalStateException("模拟嵌入失败");
+            }
+            List<?> docs = invocation.getArgument(0);
+            return Collections.nCopies(docs.size(), new float[]{0, 1, 0, 0});
+        });
+        VectorStoreProperties properties = new VectorStoreProperties();
+        properties.setBatchSize(256);
+        properties.setBatchDelayMs(0);
+        properties.setRetryEnabled(false);
+        var service = new SpringAIVectorStoreService(store, mock(EmbeddingService.class), properties);
+        assertThat(service.getCollectionName()).isEqualTo(collection);
+
+        assertThat(service.update(Document.simple("control", "旧值"))).isTrue();
+        assertThat(service.update(Document.simple("control", "新值"))).isTrue();
+        rejectEmbedding.set(true);
+        assertThatThrownBy(() -> service.update(Document.simple("control", "错误值")))
+                .isInstanceOf(VectorStoreException.class);
+        assertThat(service.get("control").getContent()).isEqualTo("新值");
+        rejectEmbedding.set(false);
+
+        Map<String, Object> filter = Map.of("category", "O'Brien", "revision", 7, "active", true);
+        var records = IntStream.range(0, 10_001)
+                .mapToObj(i -> Document.simple("row-" + i, "内容" + i).withMetadata(filter)).toList();
+        assertThat(service.addAll(records)).isEqualTo(records.size());
+        service.add(Document.simple("text", "字符串").withMetadata(
+                Map.of("category", "O'Brien", "revision", "7", "active", true)));
+        service.add(Document.simple("inactive", "未启用").withMetadata(
+                Map.of("category", "O'Brien", "revision", 7, "active", false)));
+
+        clearInvocations(model);
+        beforeRead.run();
+        var ids = records.subList(0, 1000).stream().map(Document::getId).toList();
+        long start = System.nanoTime();
+        var docs = service.getAll(ids);
+        long elapsed = System.nanoTime() - start;
+        assertThat(docs).extracting(Document::getId).containsExactlyElementsOf(ids);
+        checkReads.run();
+        System.out.printf("vector-read backend=%s ids=%d requests=8 elapsedMs=%.3f%n",
+                store.getClass().getSimpleName(), docs.size(), elapsed / 1_000_000.0);
+
+        assertThat(service.getAll(List.of("row-10000", "missing", "row-0", "row-10000")))
+                .extracting(Document::getContent).containsExactly("内容10000", "内容0", "内容10000");
+        assertThat(service.deleteByFilter(filter)).isEqualTo(10_001);
+        assertThat(service.deleteByFilter(filter)).isZero();
+        assertThat(service.exists("row-10000")).isFalse();
+        assertThat(service.getAll(List.of("control", "text", "inactive")))
+                .extracting(Document::getId).containsExactly("control", "text", "inactive");
+        verifyNoInteractions(model);
+    }
+}

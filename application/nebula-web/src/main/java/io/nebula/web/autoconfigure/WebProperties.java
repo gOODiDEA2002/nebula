@@ -750,6 +750,17 @@ public class WebProperties {
          * 慢查询阈值（毫秒）
          */
         private long slowRequestThreshold = 1000;
+
+        /** 包含 UNKNOWN、OTHER 两个预留键。 */
+        private int maxPathCount = io.nebula.web.performance.PerformanceMetrics.DEFAULT_MAX_PATH_COUNT;
+
+        public int getMaxPathCount() {
+            return maxPathCount;
+        }
+
+        public void setMaxPathCount(int maxPathCount) {
+            this.maxPathCount = maxPathCount;
+        }
         
         /**
          * 是否记录详细指标

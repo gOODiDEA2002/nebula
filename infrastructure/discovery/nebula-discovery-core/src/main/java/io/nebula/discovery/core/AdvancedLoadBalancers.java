@@ -3,7 +3,6 @@ package io.nebula.discovery.core;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -14,55 +13,57 @@ import java.util.concurrent.atomic.AtomicLong;
  * 加权轮询负载均衡器
  */
 class WeightedRoundRobinLoadBalancer implements LoadBalancer {
-    private final Map<String, AtomicInteger> currentWeights = new ConcurrentHashMap<>();
-    
+    private record ServiceKey(String service, String group) {}
+    private record InstanceKey(String cluster, String id, String ip, int port) {}
+    private record Round(Map<InstanceKey, Long> weights, int selected) {}
+
+    private final Map<ServiceKey, Round> rounds = new ConcurrentHashMap<>();
+
     @Override
     public ServiceInstance choose(List<ServiceInstance> instances) {
         if (instances == null || instances.isEmpty()) {
             return null;
         }
-        
-        // 过滤出可用实例
-        List<ServiceInstance> availableInstances = instances.stream()
-                .filter(ServiceInstance::isAvailable)
-                .toList();
-        
-        if (availableInstances.isEmpty()) {
-            return null;
+        var service = instances.getFirst();
+        var key = new ServiceKey(service.getServiceName(), service.getGroupName());
+        if (instances.size() == 1) {
+            rounds.remove(key);
+            return service.isAvailable() ? service : null;
         }
-        
-        if (availableInstances.size() == 1) {
-            return availableInstances.get(0);
-        }
-        
-        // 加权轮询算法
-        ServiceInstance selectedInstance = null;
-        int totalWeight = 0;
-        
-        for (ServiceInstance instance : availableInstances) {
-            String key = instance.getUri();
-            int weight = (int) Math.max(1, instance.getWeight());
-            
-            // 获取当前权重
-            AtomicInteger currentWeight = currentWeights.computeIfAbsent(key, k -> new AtomicInteger(0));
-            
-            // 增加当前权重
-            currentWeight.addAndGet(weight);
-            totalWeight += weight;
-            
-            // 选择当前权重最大的实例
-            if (selectedInstance == null || 
-                currentWeight.get() > currentWeights.get(selectedInstance.getUri()).get()) {
-                selectedInstance = instance;
+        // 同一服务的加权、选中和扣减必须一起完成。只保留本轮可用实例的进度。
+        Round result = rounds.compute(key, (ignored, last) -> nextRound(instances, last));
+        return result == null ? null : instances.get(result.selected());
+    }
+
+    private Round nextRound(List<ServiceInstance> instances, Round last) {
+        Map<InstanceKey, Long> weights = HashMap.newHashMap(instances.size());
+        InstanceKey winner = null;
+        long highest = Long.MIN_VALUE;
+        long total = 0;
+        int selected = -1;
+        int index = -1;
+        for (ServiceInstance instance : instances) {
+            index++;
+            if (!instance.isAvailable()) {
+                continue;
+            }
+            var key = new InstanceKey(instance.getClusterName(), instance.getInstanceId(),
+                    instance.getIp(), instance.getPort());
+            int weight = Math.max(1, (int) instance.getWeight());
+            long current = weight + (last == null ? 0L : last.weights().getOrDefault(key, 0L));
+            weights.put(key, current);
+            total += weight;
+            if (current > highest) {
+                winner = key;
+                highest = current;
+                selected = index;
             }
         }
-        
-        // 减少选中实例的当前权重
-        if (selectedInstance != null) {
-            currentWeights.get(selectedInstance.getUri()).addAndGet(-totalWeight);
+        if (winner == null) {
+            return null;
         }
-        
-        return selectedInstance;
+        weights.put(winner, weights.size() == 1 ? 0L : highest - total);
+        return new Round(weights, selected);
     }
 }
 

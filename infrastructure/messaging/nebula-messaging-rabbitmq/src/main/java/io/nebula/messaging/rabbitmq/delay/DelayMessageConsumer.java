@@ -148,6 +148,8 @@ public class DelayMessageConsumer {
     private void retryMessage(Channel channel, Delivery delivery, int retryCount) throws IOException {
         Map<String, Object> headers = new HashMap<>(delivery.getProperties().getHeaders());
         headers.put("x-delay-current-retry", retryCount);
+        String originalQueue = originalQueue(headers);
+        headers.put("x-delay-original-queue", originalQueue);
         
         // 获取重试间隔（使用配置的默认值）
         long retryInterval = headers.containsKey("x-delay-retry-interval") 
@@ -163,7 +165,6 @@ public class DelayMessageConsumer {
         
         // 重新发送到延时队列
         String originalTopic = getStringFromHeader(headers, "x-delay-original-topic");
-        String originalQueue = getStringFromHeader(headers, "x-delay-original-queue");
         
         log.info("Retrying delay message: messageId={}, retry={}/{}, delay={}ms",
                 delivery.getProperties().getMessageId(), retryCount, 
@@ -227,7 +228,7 @@ public class DelayMessageConsumer {
         
         if (headers != null) {
             context.setOriginalTopic(getStringFromHeader(headers, "x-delay-original-topic"));
-            context.setOriginalQueue(getStringFromHeader(headers, "x-delay-original-queue"));
+            context.setOriginalQueue(originalQueue(headers));
             context.setDelayMillis(headers.containsKey("x-delay-millis") 
                     ? ((Number) headers.get("x-delay-millis")).longValue() : 0);
             context.setExpectedTime(headers.containsKey("x-delay-expected-time") 
@@ -260,6 +261,12 @@ public class DelayMessageConsumer {
         return connection != null && connection.isOpen();
     }
     
+    // 旧版三参数发送没有队列头，到期路由键使用原主题名。
+    private String originalQueue(Map<String, Object> headers) {
+        String queue = getStringFromHeader(headers, "x-delay-original-queue");
+        return queue == null || queue.isBlank() ? getStringFromHeader(headers, "x-delay-original-topic") : queue;
+    }
+
     /**
      * 从 header 中安全地获取字符串值
      * RabbitMQ headers 中的字符串可能是 LongString 类型

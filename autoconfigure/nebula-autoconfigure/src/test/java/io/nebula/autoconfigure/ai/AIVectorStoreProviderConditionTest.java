@@ -1,5 +1,6 @@
 package io.nebula.autoconfigure.ai;
 
+import io.nebula.ai.core.vectorstore.VectorStoreService;
 import io.nebula.ai.spring.vectorstore.QdrantIdMappingVectorStore;
 import io.qdrant.client.QdrantClient;
 
@@ -18,7 +19,11 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.List;
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -68,6 +73,24 @@ class AIVectorStoreProviderConditionTest {
     }
 
     @Test
+    void configuredChromaCollectionServesExactReads() {
+        ChromaApi api = mock(ChromaApi.class);
+        when(api.getCollection("SpringAiTenant", "SpringAiDatabase", "custom-books"))
+                .thenReturn(new ChromaApi.Collection("target", "custom-books", Map.of()));
+        when(api.getEmbeddings(anyString(), anyString(),
+                eq("target"), any()))
+                .thenReturn(new ChromaApi.GetEmbeddingResponse(
+                        List.of("book"), null, List.of("正文"), List.of(Map.of("nebula_id", "book"))));
+        runner.withBean("nebulaChromaApi", ChromaApi.class, () -> api)
+                .withPropertyValues("nebula.ai.vector-store.chroma.collection-name=custom-books")
+                .run(ctx -> {
+                    var service = ctx.getBean(VectorStoreService.class);
+                    assertThat(service.getCollectionName()).isEqualTo("custom-books");
+                    assertThat(service.get("book").getContent()).isEqualTo("正文");
+                });
+    }
+
+    @Test
     void qdrantProvider_registersQdrantAndSkipsChroma() {
         runner.withPropertyValues(
                         "nebula.ai.vector-store.default-provider=qdrant",
@@ -80,6 +103,7 @@ class AIVectorStoreProviderConditionTest {
                     // 未开映射时对外就是裸的 QdrantVectorStore，不该被无谓地包一层
                     assertThat(ctx.getBean("nebulaQdrantVectorStore"))
                             .isInstanceOf(QdrantVectorStore.class);
+                    assertThat(ctx.getBean(VectorStoreService.class).getCollectionName()).isEqualTo("nebula-test");
                     assertThat(registered(ctx, "nebulaChromaApi")).isFalse();
                     assertThat(registered(ctx, "nebulaChromaVectorStore")).isFalse();
                     // VectorStore 只剩一个候选，注入不会因启动顺序变结果
@@ -98,6 +122,7 @@ class AIVectorStoreProviderConditionTest {
                     QdrantIdMappingVectorStore store = ctx.getBean(
                             "nebulaQdrantVectorStore", QdrantIdMappingVectorStore.class);
                     assertThat(store.getDelegate()).isInstanceOf(QdrantVectorStore.class);
+                    assertThat(ctx.getBean(VectorStoreService.class).getCollectionName()).isEqualTo("nebula-collection");
                     assertThat(store.getOriginalDocIdField()).isEqualTo("orig_doc_id");
                 });
     }

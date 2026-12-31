@@ -1,71 +1,122 @@
 package io.nebula.websocket.spring.cluster;
 
-import tools.jackson.databind.ObjectMapper;
+import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.redis.RedisMessageManager;
 import io.nebula.websocket.core.cluster.ClusterMessageBroker;
 import io.nebula.websocket.core.message.WebSocketMessage;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-
+import io.nebula.websocket.core.session.SessionRegistry;
+import io.nebula.websocket.spring.SpringWebSocketMessageService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * Redis 集群消息代理
- * <p>
- * 基于 Redis Pub/Sub 实现的集群消息同步。
- * 用于在多实例部署时同步 WebSocket 消息。
- * </p>
+ * 基于 Redis Pub/Sub 的 WebSocket 集群消息代理。
  */
 @Slf4j
-@RequiredArgsConstructor
 public class RedisClusterMessageBroker implements ClusterMessageBroker {
+    private static final String USER = "user:";
+    private static final String BROADCAST = "broadcast";
+    private static final String TOPIC = "topic:";
+    private static final String NODE_HEADER = "nebula-websocket-origin";
 
     private final RedisMessageManager redisMessageManager;
     private final String channelPrefix;
+    private final String nodeId = UUID.randomUUID().toString();
+    private final SpringWebSocketMessageService localDelivery;
+    private final List<Runnable> clusterListeners = new ArrayList<>();
+    private final Map<String, List<Runnable>> subscriptions = new HashMap<>();
+    private volatile boolean running;
 
-    private final Map<String, Boolean> subscriptions = new ConcurrentHashMap<>();
-    private volatile boolean running = false;
+    /** 保留仅使用显式频道订阅的构造入口。 */
+    public RedisClusterMessageBroker(RedisMessageManager redisMessageManager, String channelPrefix) {
+        this(redisMessageManager, channelPrefix, null);
+    }
 
-    /**
-     * 用户消息频道
-     */
-    private static final String USER_CHANNEL = "user";
-
-    /**
-     * 广播消息频道
-     */
-    private static final String BROADCAST_CHANNEL = "broadcast";
-
-    /**
-     * 主题消息频道前缀
-     */
-    private static final String TOPIC_CHANNEL_PREFIX = "topic:";
+    public RedisClusterMessageBroker(RedisMessageManager redisMessageManager, String channelPrefix,
+                                     SessionRegistry sessionRegistry) {
+        this.redisMessageManager = redisMessageManager;
+        this.channelPrefix = channelPrefix;
+        // 远端消息只投递本机会话，不再发布回 Redis。
+        this.localDelivery = sessionRegistry == null ? null : new SpringWebSocketMessageService(sessionRegistry, null);
+    }
 
     @PostConstruct
     @Override
-    public void start() {
+    public synchronized void start() {
         if (running) {
             return;
+        }
+        if (localDelivery != null) {
+            try {
+                listen(USER + "*", true);
+                listen(BROADCAST, false);
+                listen(TOPIC + "*", true);
+            } catch (RuntimeException failure) {
+                cancel(clusterListeners);
+                throw failure;
+            }
         }
         running = true;
         log.info("Redis 集群消息代理已启动, channelPrefix={}", channelPrefix);
     }
 
-    @PreDestroy
-    @Override
-    public void stop() {
-        if (!running) {
+    private void listen(String channel, boolean pattern) {
+        clusterListeners.add(redisMessageManager.getPubsubConsumer()
+                .listen(channelPrefix + channel, pattern, WebSocketMessage.class, this::receive));
+    }
+
+    @SuppressWarnings("rawtypes")
+    private void receive(Message<WebSocketMessage> envelope) {
+        if (!running || nodeId.equals(envelope.getHeaders().get(NODE_HEADER))) {
             return;
         }
+        // WebSocket 的完整目标位于 topic，队列后缀不能拆成另一个用户或主题。
+        if (envelope.getQueue() != null && !envelope.getQueue().isBlank()) {
+            throw new IllegalArgumentException("WebSocket 集群消息不能带队列后缀");
+        }
+        String channel = envelope.getTopic();
+        WebSocketMessage<?> message = envelope.getPayload();
+        if (message == null || channel == null || !channel.startsWith(channelPrefix)) {
+            throw new IllegalArgumentException("无效的 WebSocket 集群消息");
+        }
+        String target = channel.substring(channelPrefix.length());
+        if (target.equals(BROADCAST)) {
+            localDelivery.broadcast(message);
+        } else if (target.startsWith(USER) && target.length() > USER.length()) {
+            localDelivery.sendToUser(target.substring(USER.length()), message);
+        } else if (target.startsWith(TOPIC) && target.length() > TOPIC.length()) {
+            localDelivery.sendToTopic(target.substring(TOPIC.length()), message);
+        } else {
+            throw new IllegalArgumentException("无效的 WebSocket 集群频道: " + channel);
+        }
+    }
+
+    @PreDestroy
+    @Override
+    public synchronized void stop() {
         running = false;
-        // 取消所有订阅
-        subscriptions.keySet().forEach(this::unsubscribe);
+        cancel(clusterListeners);
+        subscriptions.values().forEach(this::cancel);
         subscriptions.clear();
-        log.info("Redis 集群消息代理已停止");
+    }
+
+    private void cancel(List<Runnable> listeners) {
+        for (Runnable cancel : listeners) {
+            try {
+                cancel.run();
+            } catch (RuntimeException e) {
+                log.warn("移除 Redis 集群监听器失败", e);
+            }
+        }
+        listeners.clear();
     }
 
     @Override
@@ -74,91 +125,55 @@ public class RedisClusterMessageBroker implements ClusterMessageBroker {
             log.warn("集群消息代理未运行，消息未发送");
             return;
         }
-        String fullChannel = buildChannel(channel);
-        redisMessageManager.publish(fullChannel, message);
-        log.debug("发布集群消息: channel={}", fullChannel);
+        String name = channelPrefix + channel;
+        var result = redisMessageManager.publish(name, message, Map.of(NODE_HEADER, nodeId));
+        if (!result.isSuccess()) {
+            log.error("发布集群消息失败: channel={}, error={}", name, result.getErrorMessage());
+        }
     }
-
-    /** 用于把反序列化得到的 LinkedHashMap payload 重新映射为 WebSocketMessage */
-    private static final ObjectMapper MAPPER = tools.jackson.databind.json.JsonMapper.builder().build();
 
     @Override
     @SuppressWarnings("unchecked")
-    public <T> void subscribe(String channel, Consumer<WebSocketMessage<T>> handler) {
+    public synchronized <T> void subscribe(String channel, Consumer<WebSocketMessage<T>> handler) {
         if (!running) {
             log.warn("集群消息代理未运行，订阅未生效");
             return;
         }
-        String fullChannel = buildChannel(channel);
-        redisMessageManager.subscribe(fullChannel, msg -> {
-            // Why: 跨网络反序列化丢失泛型 → Message.payload 是 LinkedHashMap，
-            // 直接 instanceof WebSocketMessage 永远 false。这里显式 convertValue 还原。
-            Object payload = msg.getPayload();
-            if (payload == null) {
-                return;
-            }
-            WebSocketMessage<T> wsMessage;
-            if (payload instanceof WebSocketMessage) {
-                wsMessage = (WebSocketMessage<T>) payload;
-            } else {
-                try {
-                    wsMessage = MAPPER.convertValue(payload, WebSocketMessage.class);
-                } catch (Exception e) {
-                    log.warn("Pub/Sub payload 还原 WebSocketMessage 失败: {} -> {}",
-                            payload.getClass(), e.getMessage());
-                    return;
-                }
-            }
-            handler.accept(wsMessage);
-        });
-        subscriptions.put(channel, true);
-        log.info("订阅集群频道: {}", fullChannel);
+        Runnable cancel = redisMessageManager.getPubsubConsumer()
+                .listen(channelPrefix + channel, false, WebSocketMessage.class, envelope -> {
+                    if (running && envelope.getPayload() != null) {
+                        handler.accept((WebSocketMessage<T>) envelope.getPayload());
+                    }
+                });
+        subscriptions.computeIfAbsent(channel, key -> new ArrayList<>()).add(cancel);
     }
 
     @Override
-    public void unsubscribe(String channel) {
-        String fullChannel = buildChannel(channel);
-        redisMessageManager.unsubscribe(fullChannel);
-        subscriptions.remove(channel);
-        log.info("取消订阅集群频道: {}", fullChannel);
+    public synchronized void unsubscribe(String channel) {
+        var listeners = subscriptions.remove(channel);
+        if (listeners != null) {
+            cancel(listeners);
+        }
     }
 
     @Override
     public <T> void publishToUser(String userId, WebSocketMessage<T> message) {
-        if (!running) {
-            return;
-        }
-        String channel = USER_CHANNEL + ":" + userId;
-        publish(channel, message);
+        publish(USER + userId, message);
     }
 
     @Override
     public <T> void publishBroadcast(WebSocketMessage<T> message) {
-        if (!running) {
-            return;
-        }
-        publish(BROADCAST_CHANNEL, message);
+        publish(BROADCAST, message);
     }
 
     @Override
     public <T> void publishToTopic(String topic, WebSocketMessage<T> message) {
-        if (!running) {
-            return;
-        }
-        String channel = TOPIC_CHANNEL_PREFIX + topic;
-        publish(channel, message);
+        publish(TOPIC + topic, message);
     }
 
     @Override
     public boolean isAvailable() {
-        return running && redisMessageManager.isPubSubAvailable();
-    }
-
-    /**
-     * 构建完整频道名称
-     */
-    private String buildChannel(String channel) {
-        return channelPrefix + channel;
+        return running && (localDelivery == null || redisMessageManager.getPubsubConsumer().isListening())
+                && redisMessageManager.isPubSubAvailable();
     }
 }
-

@@ -115,12 +115,16 @@ public class QdrantIdMappingVectorStore implements VectorStore, InitializingBean
         return originalDocIdField;
     }
 
+    String toPointId(String docId) {
+        return pointIdMapper.toPointId(docId);
+    }
+
     private Document toPointDocument(Document document) {
         Map<String, Object> metadata = document.getMetadata() != null
                 ? new HashMap<>(document.getMetadata()) : new HashMap<>();
         metadata.put(originalDocIdField, document.getId());
         return document.mutate()
-                .id(pointIdMapper.toPointId(document.getId()))
+                .id(toPointId(document.getId()))
                 .metadata(metadata)
                 .build();
     }

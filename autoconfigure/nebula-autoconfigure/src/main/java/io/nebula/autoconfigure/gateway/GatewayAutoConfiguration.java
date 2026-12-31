@@ -10,14 +10,17 @@ import io.nebula.gateway.controller.GatewayHealthController;
 import io.nebula.gateway.filter.LoggingGlobalFilter;
 import io.nebula.gateway.util.ReactiveClientIpResolver;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.util.ClassUtils;
 
 /**
  * 网关自动配置
@@ -47,6 +50,25 @@ public class GatewayAutoConfiguration {
                                              ReactiveClientIpResolver clientIpResolver) {
         log.info("初始化 Nebula Gateway 日志过滤器");
         return new LoggingGlobalFilter(gatewayProperties, clientIpResolver);
+    }
+
+    @Bean
+    SmartInitializingSingleton gatewayLoadBalancerCheck(GatewayRoutesAutoConfiguration routes,
+                                                        ApplicationContext context) {
+        return () -> {
+            var services = routes.getDiscoveryServiceIds();
+            if (services.isEmpty()) {
+                return;
+            }
+            // 使用类名检查可选依赖，静态路由不依赖 LoadBalancer。
+            String factory = "org.springframework.cloud.loadbalancer.support.LoadBalancerClientFactory";
+            ClassLoader loader = context.getClassLoader();
+            if (!ClassUtils.isPresent(factory, loader)
+                    || context.getBeanNamesForType(ClassUtils.resolveClassName(factory, loader)).length == 0) {
+                throw new IllegalStateException("动态路由 " + services
+                        + " 缺少 Spring Cloud LoadBalancer，请引入并启用 spring-cloud-starter-loadbalancer");
+            }
+        };
     }
 
     @Bean

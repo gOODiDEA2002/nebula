@@ -2,7 +2,8 @@ package io.nebula.rpc.async.execution;
 
 import tools.jackson.databind.ObjectMapper;
 import io.nebula.rpc.async.storage.AsyncExecutionStorage;
-import lombok.RequiredArgsConstructor;
+import io.nebula.rpc.async.storage.ConditionalAsyncExecutionStorage;
+import io.nebula.rpc.async.storage.ConditionalAsyncExecutionStorage.Snapshot;
 import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.Method;
@@ -10,8 +11,11 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 异步RPC执行管理器
@@ -22,12 +26,39 @@ import java.util.concurrent.Executor;
  * @since 2.1.0
  */
 @Slf4j
-@RequiredArgsConstructor
 public class AsyncRpcExecutionManager {
     
     private final AsyncExecutionStorage storage;
     private final Executor rpcExecutor;
     private final ObjectMapper objectMapper;
+    private final ConcurrentHashMap<String, Submission> active;
+    private static final int[] RETRY_DELAYS_MS = {100, 500};
+
+    // 旧存储不支持条件写入，同一存储的管理器共享在途任务。弱键避免阻止应用上下文释放。
+    private static final Map<AsyncExecutionStorage, ConcurrentHashMap<String, Submission>> LEGACY_TASKS =
+            new WeakHashMap<>();
+
+    public AsyncRpcExecutionManager(AsyncExecutionStorage storage, Executor rpcExecutor, ObjectMapper objectMapper) {
+        this.storage = storage;
+        this.rpcExecutor = rpcExecutor;
+        this.objectMapper = objectMapper;
+        if (storage instanceof ConditionalAsyncExecutionStorage) {
+            active = new ConcurrentHashMap<>();
+        } else {
+            synchronized (LEGACY_TASKS) {
+                active = LEGACY_TASKS.computeIfAbsent(storage, key -> new ConcurrentHashMap<>());
+            }
+        }
+    }
+
+    // 提交方只能拿到副本。启动与取消共用监视器，业务执行不持锁。
+    private static final class Submission {
+        private Snapshot current;
+
+        Submission(Snapshot initial) {
+            this.current = initial;
+        }
+    }
     
     /**
      * 提交异步执行
@@ -45,84 +76,161 @@ public class AsyncRpcExecutionManager {
             Object[] args,
             Callable<T> callable) {
         
-        // 1. 创建执行记录
-        AsyncRpcExecution execution = createExecution(interfaceClass, method, args);
-        storage.save(execution);
-        
-        log.info("[AsyncRpc] 提交异步执行: executionId={}, interface={}, method={}", 
-                execution.getExecutionId(), interfaceClass.getSimpleName(), method.getName());
-        
-        // 2. 异步执行
-        rpcExecutor.execute(() -> executeAsync(execution.getExecutionId(), callable));
-        
-        return execution;
-    }
-    
-    /**
-     * 异步执行逻辑
-     */
-    private <T> void executeAsync(String executionId, Callable<T> callable) {
+        AsyncRpcExecution pending = createExecution(interfaceClass, method, args);
+        String id = pending.getExecutionId();
+        Snapshot initial;
+        if (storage instanceof ConditionalAsyncExecutionStorage conditional) {
+            initial = conditional.create(pending);
+            if (initial == null) {
+                throw new IllegalStateException("异步执行首次保存未确认: " + id);
+            }
+        } else {
+            storage.save(pending);
+            initial = new Snapshot(pending, null);
+        }
+        Submission task = new Submission(initial);
+        active.put(id, task);
         try {
-            AsyncRpcExecution execution = storage.findById(executionId);
-            if (execution != null && execution.getStatus() == ExecutionStatus.CANCELLED) {
-                log.info("[AsyncRpc] 跳过已取消执行: executionId={}", executionId);
-                return;
-            }
-
-            log.info("[AsyncRpc] 开始执行: executionId={}", executionId);
-            
-            // 更新为运行中
-            storage.updateStatus(executionId, ExecutionStatus.RUNNING);
-            
-            // 执行RPC调用
-            T result = callable.call();
-            
-            // 保存结果并更新状态（合并操作避免覆盖问题）
-            updateResultAndStatus(executionId, result, ExecutionStatus.SUCCESS);
-            
-            log.info("[AsyncRpc] 执行成功: executionId={}", executionId);
-            
-        } catch (Exception e) {
-            log.error("[AsyncRpc] 执行失败: executionId={}", executionId, e);
-            updateErrorAndStatus(executionId, e, ExecutionStatus.FAILED);
-        }
-    }
-    
-    /**
-     * 更新结果并设置状态（合并为单次操作）
-     */
-    private void updateResultAndStatus(String executionId, Object result, ExecutionStatus status) {
-        AsyncRpcExecution execution = storage.findById(executionId);
-        if (execution != null) {
+            rpcExecutor.execute(() -> {
+                try {
+                    executeAsync(task, callable);
+                } finally {
+                    active.remove(id, task);
+                }
+            });
+        } catch (RejectedExecutionException e) {
             try {
-                execution.setResult(objectMapper.writeValueAsString(result));
-                execution.setStatus(status);
-                execution.setFinishTime(java.time.LocalDateTime.now());
-                storage.save(execution);
-            } catch (Exception e) {
-                log.error("[AsyncRpc] 更新结果和状态失败: executionId={}", executionId, e);
-                throw new RuntimeException("更新结果失败", e);
+                synchronized (task) {
+                    if (task.current == initial) {
+                        task.current = write(initial, failure(pending, e, "submission"));
+                    }
+                }
+            } finally {
+                active.remove(id, task);
+            }
+            throw e;
+        } catch (RuntimeException e) {
+            active.remove(id, task);
+            log.error("[AsyncRpc] 提交结果未知: executionId={}", id, e);
+            throw e;
+        }
+        return pending.toBuilder().metadata(new HashMap<>(pending.getMetadata())).build();
+    }
+
+    private <T> void executeAsync(Submission task, Callable<T> callable) {
+        Snapshot running = start(task);
+        if (running == null) {
+            return;
+        }
+        AsyncRpcExecution execution = running.execution();
+        T result;
+        try {
+            result = callable.call();
+        } catch (Exception e) {
+            log.error("[AsyncRpc] 业务执行失败: executionId={}", execution.getExecutionId(), e);
+            write(running, failure(execution, e, "business"));
+            return;
+        }
+        AsyncRpcExecution terminal;
+        try {
+            terminal = execution.toBuilder().result(objectMapper.writeValueAsString(result))
+                    .finishTime(LocalDateTime.now()).status(ExecutionStatus.SUCCESS).build();
+        } catch (Exception e) {
+            terminal = failure(execution, e, "result-encoding");
+            terminal.getMetadata().put("businessCompleted", "true");
+        }
+        if (write(running, terminal) != null) {
+            log.info("[AsyncRpc] 已保存终态: executionId={}, status={}", execution.getExecutionId(), terminal.getStatus());
+        }
+    }
+
+    private Snapshot start(Submission task) {
+        synchronized (task) {
+            Snapshot pending = task.current;
+            if (pending == null || pending.execution().getStatus() != ExecutionStatus.PENDING) {
+                return null;
+            }
+            String id = pending.execution().getExecutionId();
+            if (!(storage instanceof ConditionalAsyncExecutionStorage)) {
+                try {
+                    AsyncRpcExecution found = storage.findById(id);
+                    if (found != null && found.getStatus() != ExecutionStatus.PENDING) {
+                        return null;
+                    }
+                } catch (RuntimeException e) {
+                    log.error("[AsyncRpc] 不能确认启动状态: executionId={}", id, e);
+                    return null;
+                }
+            }
+            AsyncRpcExecution running = pending.execution().toBuilder()
+                    .status(ExecutionStatus.RUNNING).startTime(LocalDateTime.now()).build();
+            task.current = write(pending, running);
+            return task.current;
+        }
+    }
+
+    private AsyncRpcExecution failure(AsyncRpcExecution execution, Exception e, String stage) {
+        var metadata = new HashMap<>(execution.getMetadata());
+        metadata.put("failureStage", stage);
+        return execution.toBuilder().status(ExecutionStatus.FAILED).finishTime(LocalDateTime.now())
+                .errorMessage(e.getMessage()).errorStack(getStackTrace(e)).metadata(metadata).build();
+    }
+
+    private Snapshot read(String id) {
+        if (storage instanceof ConditionalAsyncExecutionStorage conditional) {
+            return conditional.findSnapshot(id);
+        }
+        AsyncRpcExecution found = storage.findById(id);
+        return found == null ? null : new Snapshot(found, null);
+    }
+
+    /** 只补写原快照。写入响应丢失时先核对内容，绝不退回到业务执行。 */
+    private Snapshot write(Snapshot expected, AsyncRpcExecution update) {
+        String id = update.getExecutionId();
+        RuntimeException failure = null;
+        for (int attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+            try {
+                if (storage instanceof ConditionalAsyncExecutionStorage conditional) {
+                    Snapshot saved = conditional.replace(expected, update);
+                    if (saved != null) {
+                        return saved;
+                    }
+                } else {
+                    storage.save(update);
+                    return new Snapshot(update, null);
+                }
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+            try {
+                Snapshot actual = read(id);
+                if (actual != null && actual.execution().equals(update)) {
+                    return actual;
+                }
+                if (actual != null && !actual.equals(expected)) {
+                    log.warn("[AsyncRpc] 放弃覆盖已变化的记录: executionId={}, actual={}, target={}",
+                            id, actual.execution().getStatus(), update.getStatus());
+                    return null;
+                }
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+            if (attempt < RETRY_DELAYS_MS.length) {
+                try {
+                    Thread.sleep(RETRY_DELAYS_MS[attempt]);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
         }
+        String stage = update.getMetadata() == null ? "state-write"
+                : update.getMetadata().getOrDefault("failureStage", "state-write");
+        log.error("[AsyncRpc] 无法确认状态写入: executionId={}, target={}, stage={}",
+                id, update.getStatus(), stage, failure);
+        return null;
     }
-    
-    /**
-     * 更新错误并设置状态（合并为单次操作）
-     */
-    private void updateErrorAndStatus(String executionId, Throwable error, ExecutionStatus status) {
-        AsyncRpcExecution execution = storage.findById(executionId);
-        if (execution != null) {
-            execution.setErrorMessage(error.getMessage());
-            execution.setErrorStack(getStackTrace(error));
-            execution.setStatus(status);
-            execution.setFinishTime(java.time.LocalDateTime.now());
-            storage.save(execution);
-        }
-    }
-    
-    /**
-     * 获取异常堆栈
-     */
+
     private String getStackTrace(Throwable error) {
         java.io.StringWriter sw = new java.io.StringWriter();
         error.printStackTrace(new java.io.PrintWriter(sw));
@@ -146,18 +254,29 @@ public class AsyncRpcExecutionManager {
      * @return 是否成功取消
      */
     public boolean cancel(String executionId) {
-        AsyncRpcExecution execution = storage.findById(executionId);
-        if (execution != null && execution.getStatus() == ExecutionStatus.PENDING) {
-            storage.updateStatus(executionId, ExecutionStatus.CANCELLED);
-            log.info("[AsyncRpc] 取消执行: executionId={}", executionId);
+        Submission task = active.get(executionId);
+        if (task == null) {
+            return cancelPending(read(executionId)) != null;
+        }
+        synchronized (task) {
+            Snapshot cancelled = cancelPending(task.current);
+            if (cancelled == null) {
+                return false;
+            }
+            task.current = cancelled;
             return true;
         }
-        return false;
     }
-    
-    /**
-     * 创建执行记录
-     */
+
+    private Snapshot cancelPending(Snapshot current) {
+        if (current == null || current.execution().getStatus() != ExecutionStatus.PENDING) {
+            return null;
+        }
+        AsyncRpcExecution cancelled = current.execution().toBuilder()
+                .status(ExecutionStatus.CANCELLED).finishTime(LocalDateTime.now()).build();
+        return write(current, cancelled);
+    }
+
     private AsyncRpcExecution createExecution(Class<?> interfaceClass, Method method, Object[] args) {
         String executionId = UUID.randomUUID().toString().replace("-", "");
         

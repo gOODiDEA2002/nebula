@@ -2,6 +2,7 @@ package io.nebula.discovery.core;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * 负载均衡器工厂
@@ -9,15 +10,17 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class LoadBalancerFactory {
     
+    private static final Map<LoadBalanceStrategy, Supplier<LoadBalancer>> BUILT_INS = Map.of(
+            LoadBalanceStrategy.ROUND_ROBIN, RoundRobinLoadBalancer::new,
+            LoadBalanceStrategy.RANDOM, RandomLoadBalancer::new,
+            LoadBalanceStrategy.WEIGHTED_RANDOM, WeightedRandomLoadBalancer::new,
+            LoadBalanceStrategy.WEIGHTED_ROUND_ROBIN, WeightedRoundRobinLoadBalancer::new);
     private static final Map<LoadBalanceStrategy, LoadBalancer> LOAD_BALANCERS = new ConcurrentHashMap<>();
-    
+
     static {
-        // 初始化内置负载均衡器
-        LOAD_BALANCERS.put(LoadBalanceStrategy.ROUND_ROBIN, new RoundRobinLoadBalancer());
-        LOAD_BALANCERS.put(LoadBalanceStrategy.RANDOM, new RandomLoadBalancer());
-        LOAD_BALANCERS.put(LoadBalanceStrategy.WEIGHTED_RANDOM, new WeightedRandomLoadBalancer());
+        BUILT_INS.forEach((strategy, factory) -> LOAD_BALANCERS.put(strategy, factory.get()));
     }
-    
+
     /**
      * 获取负载均衡器
      * 
@@ -58,11 +61,11 @@ public class LoadBalancerFactory {
      * @return 负载均衡器实例
      */
     public static LoadBalancer createLoadBalancer(LoadBalanceStrategy strategy) {
+        Supplier<LoadBalancer> factory = BUILT_INS.get(strategy);
+        if (factory != null) {
+            return factory.get();
+        }
         return switch (strategy) {
-            case ROUND_ROBIN -> new RoundRobinLoadBalancer();
-            case RANDOM -> new RandomLoadBalancer();
-            case WEIGHTED_RANDOM -> new WeightedRandomLoadBalancer();
-            case WEIGHTED_ROUND_ROBIN -> new WeightedRoundRobinLoadBalancer();
             case LEAST_ACTIVE -> new LeastActiveLoadBalancer();
             case CONSISTENT_HASH -> new ConsistentHashLoadBalancer();
             case FASTEST_RESPONSE -> new FastestResponseLoadBalancer();

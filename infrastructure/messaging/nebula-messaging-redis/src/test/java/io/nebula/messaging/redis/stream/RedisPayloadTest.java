@@ -7,16 +7,20 @@ import io.nebula.messaging.core.manager.MessageManager;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.redis.annotation.RedisMessageHandler;
 import io.nebula.messaging.redis.annotation.RedisMessageHandlerProcessor;
+import io.nebula.messaging.redis.config.RedisMessagingAutoConfiguration;
 import io.nebula.messaging.redis.consumer.RedisMessageConsumer;
 import io.nebula.messaging.redis.producer.RedisMessageProducer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.data.domain.Range;
+import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.*;
@@ -36,6 +40,24 @@ class RedisPayloadTest extends RedisFixture {
             public void handle(Message<Order> message) { callback.accept(message); }
             public Class<Order> getMessageType() { return Order.class; }
         };
+    }
+
+    @Test
+    void destroyingBuiltInContainerReleasesItsListenerThreads() throws Exception {
+        var listeners = new RedisMessagingAutoConfiguration(properties).redisMessageListenerContainer(factory);
+        var delivery = new CompletableFuture<Thread>();
+        Thread worker;
+        listeners.afterPropertiesSet();
+        try {
+            listeners.addMessageListener((message, pattern) -> delivery.complete(Thread.currentThread()),
+                    new ChannelTopic(topic));
+            listeners.start();
+            redis.convertAndSend(topic, "test");
+            worker = delivery.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } finally {
+            listeners.destroy();
+        }
+        assertThat(worker.join(timeout)).as("Redis 消息监听线程应随容器一起退出").isTrue();
     }
 
     @Test

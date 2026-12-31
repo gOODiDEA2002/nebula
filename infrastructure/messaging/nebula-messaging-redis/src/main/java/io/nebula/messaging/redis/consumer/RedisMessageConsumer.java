@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * Redis Pub/Sub 消息消费者
@@ -205,11 +207,52 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
         return subscriptions;
     }
 
+    /** 消费者在运行且监听容器已完成订阅。 */
+    public boolean isListening() {
+        return isRunning() && !isPaused() && listenerContainer.isListening();
+    }
+
     /**
-     * 创建消息监听器
+     * 独立订阅并返回只移除当前监听器的取消操作，不覆盖按频道管理的业务订阅。
      */
+    public <P> Runnable listen(String topic, boolean pattern, Class<P> payloadType, Consumer<Message<P>> handler) {
+        String channel = buildChannel(topic);
+        Topic target = pattern ? new PatternTopic(channel) : new ChannelTopic(channel);
+        AtomicBoolean active = new AtomicBoolean(true);
+        MessageListener listener = createMessageListener(topic, payloadType, (rawMessage, envelope) -> {
+            if (!active.get()) {
+                return;
+            }
+            // 模式订阅用实际频道寻址，拒绝正文与投递频道不符的消息。
+            String name = RedisMessageAddress.name(envelope.getTopic(), envelope.getQueue());
+            if (name == null || !buildChannel(name).equals(new String(rawMessage.getChannel(), StandardCharsets.UTF_8))) {
+                throw new IllegalArgumentException("消息主题与 Redis 频道不匹配");
+            }
+            handler.accept(envelope);
+        });
+        Runnable cancel = () -> {
+            active.set(false);
+            listenerContainer.removeMessageListener(listener, target);
+        };
+        try {
+            listenerContainer.addMessageListener(listener, target);
+            return cancel;
+        } catch (RuntimeException failure) {
+            try {
+                cancel.run();
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
     private MessageListener createMessageListener(String topic, MessageHandler<T> handler) {
-        Class<T> payloadType = handler.getMessageType();
+        return createMessageListener(topic, handler.getMessageType(), (raw, message) -> handler.handle(message));
+    }
+
+    private <P> MessageListener createMessageListener(String topic, Class<P> payloadType,
+            BiConsumer<org.springframework.data.redis.connection.Message, Message<P>> handler) {
         return (message, pattern) -> {
             if (paused.get()) {
                 log.debug("消费者已暂停，忽略消息");
@@ -221,10 +264,10 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
 
             try {
                 String json = new String(message.getBody(), StandardCharsets.UTF_8);
-                Message<T> msg = serializer.deserialize(json, payloadType);
+                Message<P> msg = serializer.deserialize(json, payloadType);
 
                 log.debug("收到消息: topic={}, messageId={}", topic, msg.getId());
-                handler.handle(msg);
+                handler.accept(message, msg);
 
                 long elapsed = System.currentTimeMillis() - startTime;
                 stats.recordSuccess(elapsed);

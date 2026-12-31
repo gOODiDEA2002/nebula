@@ -42,10 +42,7 @@ public final class QdrantVectorStoreFactory {
                                      String collectionName, boolean initializeSchema,
                                      boolean idMappingEnabled, String namespaceName,
                                      String originalDocIdField) {
-        VectorStore raw = QdrantVectorStore.builder(client, embeddingModel)
-                .collectionName(collectionName)
-                .initializeSchema(initializeSchema)
-                .build();
+        VectorStore raw = new NativeQdrantVectorStore(client, embeddingModel, collectionName, initializeSchema);
         return decorateWithIdMapping(raw, idMappingEnabled, namespaceName, originalDocIdField);
     }
 

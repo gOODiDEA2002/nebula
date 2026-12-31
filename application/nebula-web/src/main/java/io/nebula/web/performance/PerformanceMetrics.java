@@ -10,6 +10,24 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author nebula
  */
 public class PerformanceMetrics {
+    public static final int DEFAULT_MAX_PATH_COUNT = 1024;
+    static final String UNKNOWN = "UNKNOWN";
+    private static final String OTHER = "OTHER";
+
+    private final int templateLimit;
+    private int templateCount;
+    private long generation;
+
+    public PerformanceMetrics() {
+        this(DEFAULT_MAX_PATH_COUNT);
+    }
+
+    public PerformanceMetrics(int maxPathCount) {
+        if (maxPathCount < 2) {
+            throw new IllegalArgumentException("nebula.web.performance.max-path-count 至少为 2");
+        }
+        this.templateLimit = maxPathCount - 2;
+    }
     
     /**
      * 请求总数
@@ -107,7 +125,43 @@ public class PerformanceMetrics {
     }
     
     public synchronized void incrementPathCount(String path) {
+        if (path == null || path.isBlank()) {
+            path = UNKNOWN;
+        }
+        if (!UNKNOWN.equals(path) && !OTHER.equals(path) && !pathCounts.containsKey(path)) {
+            if (templateCount >= templateLimit) {
+                path = OTHER;
+            } else {
+                templateCount++;
+            }
+        }
         pathCounts.merge(path, 1L, Long::sum);
+    }
+
+    synchronized long beginRequest(String path) {
+        totalRequests++;
+        activeRequests++;
+        incrementPathCount(path);
+        return generation;
+    }
+
+    synchronized void finishRequest(Object requestGeneration, int status, long elapsed, boolean slow) {
+        // reset 前已开始的请求不再计入新一轮指标。
+        if (requestGeneration instanceof Long value && value != generation) {
+            return;
+        }
+        decrementActiveRequests();
+        addResponseTime(elapsed);
+        incrementStatusCount(status);
+        if (status >= 200 && status < 400) {
+            successfulRequests++;
+        } else {
+            failedRequests++;
+        }
+        if (slow) {
+            slowRequestCount++;
+        }
+        updateLastUpdateTime();
     }
     
     public synchronized void updateLastUpdateTime() {
@@ -128,6 +182,8 @@ public class PerformanceMetrics {
         activeRequests = 0;
         statusCounts.clear();
         pathCounts.clear();
+        templateCount = 0;
+        generation++;
         lastUpdateTime = LocalDateTime.now();
     }
     

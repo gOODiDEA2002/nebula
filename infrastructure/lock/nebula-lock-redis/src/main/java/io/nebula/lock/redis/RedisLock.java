@@ -32,16 +32,23 @@ public class RedisLock implements Lock {
         this.config = config != null ? config : LockConfig.defaultConfig();
     }
     
+    private long leaseMillis() {
+        if (config.isEnableWatchdog()) {
+            return -1L;
+        }
+        Duration lease = config.getLeaseTime();
+        long millis = lease == null ? 0 : lease.toMillis();
+        if (millis < 1) {
+            throw new IllegalArgumentException("关闭自动续期时，固定租期至少为 1 毫秒");
+        }
+        return millis;
+    }
+
     @Override
     public void lock() throws LockException {
+        long lease = leaseMillis();
         try {
-            if (config.isEnableWatchdog()) {
-                // 不传 leaseTime（传 -1），让 Redisson 启动看门狗自动续期
-                rLock.lock(-1, TimeUnit.MILLISECONDS);
-            } else {
-                // 指定 leaseTime，锁到期自动释放，不启用看门狗
-                rLock.lock(config.getLeaseTime().toMillis(), TimeUnit.MILLISECONDS);
-            }
+            rLock.lock(lease, TimeUnit.MILLISECONDS);
             log.debug("成功获取锁: key={}, watchdog={}, thread={}", key, config.isEnableWatchdog(), Thread.currentThread().getName());
         } catch (Exception e) {
             log.error("获取锁失败: key={}, thread={}", key, Thread.currentThread().getName(), e);
@@ -51,8 +58,8 @@ public class RedisLock implements Lock {
     
     @Override
     public void lockInterruptibly() throws LockException, InterruptedException {
+        long leaseTimeMs = leaseMillis();
         try {
-            long leaseTimeMs = config.isEnableWatchdog() ? -1 : config.getLeaseTime().toMillis();
             rLock.lockInterruptibly(leaseTimeMs, TimeUnit.MILLISECONDS);
             log.debug("成功获取锁(可中断): key={}, thread={}", key, Thread.currentThread().getName());
         } catch (InterruptedException e) {
@@ -67,28 +74,18 @@ public class RedisLock implements Lock {
     @Override
     public boolean tryLock() {
         try {
-            boolean acquired = rLock.tryLock();
-            if (acquired) {
-                log.debug("成功尝试获取锁: key={}, thread={}", key, Thread.currentThread().getName());
-            } else {
-                log.debug("尝试获取锁失败(锁已被占用): key={}, thread={}", key, Thread.currentThread().getName());
-            }
-            return acquired;
-        } catch (Exception e) {
-            log.error("尝试获取锁异常: key={}, thread={}", key, Thread.currentThread().getName(), e);
+            return tryLock(0, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             return false;
         }
     }
-    
+
     @Override
     public boolean tryLock(long timeout, TimeUnit unit) throws InterruptedException {
+        long leaseTimeMs = leaseMillis();
         try {
-            // 调用方显式传入的 timeout 优先；leaseTime 始终使用 config
-            long leaseTimeMs = config.isEnableWatchdog() ? -1 : config.getLeaseTime().toMillis();
-
-            // Redisson 用同一个 unit 解释 waitTime 与 leaseTime；leaseTimeMs 已是毫秒，
-            // 必须把 waitTime 也转成毫秒并统一用 MILLISECONDS，否则 leaseTime 会被按调用方 unit 放大
-            // (如 unit=SECONDS 时 60000ms 会被当成 60000 秒 ≈ 16.7 小时，锁几乎永不过期)。
+            // Redisson 用同一个单位解释等待时间和租期。
             boolean acquired = rLock.tryLock(unit.toMillis(timeout), leaseTimeMs, TimeUnit.MILLISECONDS);
             
             if (acquired) {

@@ -13,7 +13,6 @@ import io.nebula.websocket.spring.cluster.RedisClusterMessageBroker;
 import io.nebula.websocket.spring.handler.SpringWebSocketHandler;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -176,16 +175,23 @@ public class WebSocketAutoConfiguration implements WebSocketConfigurer {
     @ConditionalOnClass(name = "io.nebula.messaging.redis.RedisMessageManager")
     public static class RedisClusterAutoConfiguration {
 
-        @Bean
+        /** 保留旧版手动构造入口，由调用方自行订阅频道。 */
+        public ClusterMessageBroker redisClusterMessageBroker(Object redisMessageManager,
+                                                              WebSocketProperties properties) {
+            return new RedisClusterMessageBroker(
+                    (io.nebula.messaging.redis.RedisMessageManager) redisMessageManager,
+                    properties.getCluster().getChannelPrefix());
+        }
+
+        @Bean(name = "redisClusterMessageBroker")
         @ConditionalOnMissingBean
-        @ConditionalOnBean(name = "redisMessageManager")
-        public ClusterMessageBroker redisClusterMessageBroker(
-                Object redisMessageManager,
+        ClusterMessageBroker clusterBrokerWithSessions(
+                io.nebula.messaging.redis.RedisMessageManager redisMessageManager,
+                SessionRegistry sessionRegistry,
                 WebSocketProperties properties) {
             log.info("初始化 Redis 集群消息代理");
             return new RedisClusterMessageBroker(
-                    (io.nebula.messaging.redis.RedisMessageManager) redisMessageManager,
-                    properties.getCluster().getChannelPrefix()
+                    redisMessageManager, properties.getCluster().getChannelPrefix(), sessionRegistry
             );
         }
     }

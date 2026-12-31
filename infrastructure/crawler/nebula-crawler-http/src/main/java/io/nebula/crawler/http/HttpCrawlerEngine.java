@@ -7,6 +7,7 @@ import io.nebula.crawler.core.ratelimit.CrawlerRateLimiter;
 import io.nebula.crawler.http.config.HttpCrawlerProperties;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
+import okio.Okio;
 import org.springframework.core.env.Environment;
 
 import javax.net.ssl.SSLContext;
@@ -14,6 +15,10 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.Locale;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -85,6 +90,7 @@ public class HttpCrawlerEngine implements CrawlerEngine {
                 .readTimeout(properties.getReadTimeout(), TimeUnit.MILLISECONDS)
                 .writeTimeout(properties.getWriteTimeout(), TimeUnit.MILLISECONDS)
                 .connectionPool(connectionPool)
+                .addNetworkInterceptor(HttpCrawlerEngine::checkEmptyEncodedBody)
                 .followRedirects(properties.isFollowRedirects())
                 .followSslRedirects(properties.isFollowRedirects())
                 .retryOnConnectionFailure(true);
@@ -100,6 +106,23 @@ public class HttpCrawlerEngine implements CrawlerEngine {
         }
 
         return builder.build();
+    }
+
+    // 未声明长度的空响应要在 OkHttp 透明解压前识别。只探测第一个字节，截断的流仍按解码失败处理。
+    private static Response checkEmptyEncodedBody(Interceptor.Chain chain) throws IOException {
+        Response response = chain.proceed(chain.request());
+        ResponseBody body = response.body();
+        if (body == null || body.contentLength() >= 0 || response.header("Content-Encoding") == null) {
+            return response;
+        }
+        try {
+            return body.source().exhausted()
+                    ? response.newBuilder().removeHeader("Content-Encoding").build()
+                    : response;
+        } catch (IOException e) {
+            response.close();
+            throw e;
+        }
     }
 
     /**
@@ -272,7 +295,7 @@ public class HttpCrawlerEngine implements CrawlerEngine {
         builder.header("User-Agent", properties.getRandomUserAgent());
         builder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         builder.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-        builder.header("Accept-Encoding", "gzip, deflate");
+        // 不指定 Accept-Encoding 时，OkHttp 负责协商和透明解压 gzip。
         builder.header("Connection", "keep-alive");
 
         if (request.getHeaders() != null) {
@@ -364,20 +387,57 @@ public class HttpCrawlerEngine implements CrawlerEngine {
     private CrawlerResponse buildCrawlerResponse(CrawlerRequest request, Response response,
             long responseTime, Proxy proxy) throws IOException {
         ResponseBody body = response.body();
-        String content = body != null ? body.string() : null;
+        Headers headers = response.headers();
+        String content = null;
+        if (body != null) {
+            Response wire = response.networkResponse();
+            if (body.contentLength() == 0 || "HEAD".equals(response.request().method())
+                    || response.code() == 204 || response.code() == 304
+                    || (wire != null && "0".equals(wire.header("Content-Length")))) {
+                content = "";
+            } else {
+                // OkHttp 可能只移除最后一层 gzip，仍需检查原始响应是否声明了多层编码。
+                List<String> encodings = (wire == null ? response : wire).headers("Content-Encoding");
+                if (encodings.size() > 1 || (!encodings.isEmpty() && encodings.getFirst().contains(","))) {
+                    throw new IOException("不支持多层 Content-Encoding: " + encodings);
+                }
+                String encoding = response.header("Content-Encoding", "identity");
+                if ("identity".equalsIgnoreCase(encoding)) {
+                    content = body.string();
+                } else {
+                    content = readEncodedBody(body, encoding);
+                    headers = headers.newBuilder().removeAll("Content-Encoding").removeAll("Content-Length").build();
+                }
+            }
+        }
 
         return CrawlerResponse.builder()
                 .requestId(request.getRequestId())
                 .url(request.getUrl())
                 .finalUrl(response.request().url().toString())
                 .statusCode(response.code())
-                .headers(response.headers().toMultimap())
+                .headers(headers.toMultimap())
                 .content(content)
                 .contentType(response.header("Content-Type"))
                 .responseTime(responseTime)
                 .success(response.isSuccessful())
                 .usedProxy(proxy)
                 .build();
+    }
+
+    private String readEncodedBody(ResponseBody body, String encoding) throws IOException {
+        if (body.source().exhausted()) {
+            return "";
+        }
+        InputStream decoded = switch (encoding.trim().toLowerCase(Locale.ROOT)) {
+            case "gzip" -> new GZIPInputStream(body.byteStream());
+            case "deflate" -> new InflaterInputStream(body.byteStream());
+            default -> throw new IOException("不支持的 Content-Encoding: " + encoding);
+        };
+        // 继续使用 ResponseBody 的 BOM 和 Content-Type 字符集识别。
+        try (ResponseBody unpacked = ResponseBody.create(Okio.buffer(Okio.source(decoded)), body.contentType(), -1L)) {
+            return unpacked.string();
+        }
     }
 
     @Override

@@ -1,20 +1,19 @@
 package io.nebula.rpc.async.storage.nacos;
 
 import com.alibaba.nacos.api.config.ConfigService;
-import tools.jackson.databind.ObjectMapper;
+import com.alibaba.nacos.api.exception.NacosException;
 import io.nebula.rpc.async.execution.AsyncRpcExecution;
 import io.nebula.rpc.async.execution.ExecutionStatus;
-import io.nebula.rpc.async.storage.AsyncExecutionStorage;
+import io.nebula.rpc.async.storage.ConditionalAsyncExecutionStorage;
+import org.springframework.util.DigestUtils;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.function.Consumer;
 
 /**
  * Nacos存储实现（默认）
@@ -24,9 +23,8 @@ import java.time.LocalDateTime;
  * @author Nebula Framework
  * @since 2.1.0
  */
-@Slf4j
 @RequiredArgsConstructor
-public class NacosAsyncExecutionStorage implements AsyncExecutionStorage {
+public class NacosAsyncExecutionStorage implements ConditionalAsyncExecutionStorage {
     
     private final ConfigService nacosConfigService;
     private final ObjectMapper objectMapper;
@@ -36,91 +34,108 @@ public class NacosAsyncExecutionStorage implements AsyncExecutionStorage {
     
     @Override
     public void save(AsyncRpcExecution execution) {
+        create(execution);
+    }
+
+    @Override
+    public Snapshot create(AsyncRpcExecution execution) {
+        String content = objectMapper.writeValueAsString(execution);
         try {
-            String group = getGroup();
-            String dataId = getDataId(execution.getExecutionId());
-            String content = objectMapper.writeValueAsString(execution);
-            
-            boolean success = nacosConfigService.publishConfig(dataId, group, content);
-            
-            if (!success) {
-                throw new RuntimeException("保存到Nacos失败");
+            if (!nacosConfigService.publishConfig(getDataId(execution.getExecutionId()), getGroup(), content)) {
+                throw new IllegalStateException("Nacos 未确认写入");
             }
-            
-            log.debug("[AsyncRpc] 保存执行记录到Nacos: executionId={}, group={}, dataId={}", 
-                    execution.getExecutionId(), group, dataId);
-        } catch (Exception e) {
-            log.error("[AsyncRpc] 保存执行记录失败: executionId={}", execution.getExecutionId(), e);
-            throw new RuntimeException("保存异步执行记录失败", e);
+            return snapshot(execution, content);
+        } catch (NacosException e) {
+            throw new IllegalStateException("保存异步执行记录失败", e);
         }
     }
-    
+
     @Override
     public AsyncRpcExecution findById(String executionId) {
+        Snapshot current = findSnapshot(executionId);
+        return current == null ? null : current.execution();
+    }
+
+    @Override
+    public Snapshot findSnapshot(String executionId) {
         try {
-            String group = getGroup();
-            String dataId = getDataId(executionId);
-            
-            String content = nacosConfigService.getConfig(dataId, group, TIMEOUT_MS);
-            
-            if (content == null) {
-                log.debug("[AsyncRpc] 执行记录不存在: executionId={}", executionId);
-                return null;
-            }
-            
-            return objectMapper.readValue(content, AsyncRpcExecution.class);
-        } catch (Exception e) {
-            log.error("[AsyncRpc] 查询执行记录失败: executionId={}", executionId, e);
-            throw new RuntimeException("查询执行记录失败", e);
+            String content = nacosConfigService.getConfig(getDataId(executionId), getGroup(), TIMEOUT_MS);
+            return content == null ? null : snapshot(objectMapper.readValue(content, AsyncRpcExecution.class), content);
+        } catch (NacosException e) {
+            throw new IllegalStateException("查询异步执行记录失败", e);
         }
     }
-    
+
+    @Override
+    public Snapshot replace(Snapshot expected, AsyncRpcExecution update) {
+        if (!update.getExecutionId().equals(expected.execution().getExecutionId())) {
+            throw new IllegalArgumentException("异步执行 ID 不一致");
+        }
+        String content = objectMapper.writeValueAsString(update);
+        try {
+            boolean saved = nacosConfigService.publishConfigCas(
+                    getDataId(update.getExecutionId()), getGroup(), content, expected.version());
+            return saved ? snapshot(update, content) : null;
+        } catch (NacosException e) {
+            throw new IllegalStateException("更新异步执行记录失败", e);
+        }
+    }
+
+    private Snapshot snapshot(AsyncRpcExecution execution, String content) {
+        return new Snapshot(execution, DigestUtils.md5DigestAsHex(content.getBytes(StandardCharsets.UTF_8)));
+    }
+
     @Override
     public void updateStatus(String executionId, ExecutionStatus status) {
-        AsyncRpcExecution execution = findById(executionId);
-        if (execution != null) {
-            execution.setStatus(status);
-            
-            // 根据状态设置时间
+        update(executionId, execution -> {
+            if (status == ExecutionStatus.PENDING ||
+                    (execution.getStatus() == ExecutionStatus.RUNNING && status == ExecutionStatus.CANCELLED)) {
+                throw new IllegalStateException("不允许的状态变更: " + execution.getStatus() + " -> " + status);
+            }
             if (status == ExecutionStatus.RUNNING) {
-                execution.setStartTime(LocalDateTime.now());
-            } else if (status == ExecutionStatus.SUCCESS || 
-                       status == ExecutionStatus.FAILED || 
-                       status == ExecutionStatus.CANCELLED ||
-                       status == ExecutionStatus.TIMEOUT) {
+                if (execution.getStartTime() == null) {
+                    execution.setStartTime(LocalDateTime.now());
+                }
+            } else {
                 execution.setFinishTime(LocalDateTime.now());
             }
-            
-            save(execution);
-        }
+            execution.setStatus(status);
+        });
     }
-    
+
     @Override
     public void updateResult(String executionId, Object result) {
-        AsyncRpcExecution execution = findById(executionId);
-        if (execution != null) {
-            try {
-                execution.setResult(objectMapper.writeValueAsString(result));
-                execution.setFinishTime(LocalDateTime.now());
-                save(execution);
-            } catch (Exception e) {
-                log.error("[AsyncRpc] 更新结果失败: executionId={}", executionId, e);
-                throw new RuntimeException("更新结果失败", e);
-            }
-        }
+        update(executionId, execution -> {
+            execution.setResult(objectMapper.writeValueAsString(result));
+            execution.setFinishTime(LocalDateTime.now());
+        });
     }
-    
+
     @Override
     public void updateError(String executionId, Throwable error) {
-        AsyncRpcExecution execution = findById(executionId);
-        if (execution != null) {
+        update(executionId, execution -> {
             execution.setErrorMessage(error.getMessage());
             execution.setErrorStack(getStackTrace(error));
             execution.setFinishTime(LocalDateTime.now());
-            save(execution);
+        });
+    }
+
+    private void update(String executionId, Consumer<AsyncRpcExecution> change) {
+        Snapshot current = findSnapshot(executionId);
+        if (current == null) {
+            return;
+        }
+        ExecutionStatus status = current.execution().getStatus();
+        if (status != ExecutionStatus.PENDING && status != ExecutionStatus.RUNNING) {
+            throw new IllegalStateException("异步执行已结束: " + executionId);
+        }
+        AsyncRpcExecution next = current.execution().toBuilder().build();
+        change.accept(next);
+        if (replace(current, next) == null) {
+            throw new IllegalStateException("异步执行记录已变化: " + executionId);
         }
     }
-    
+
     private String getGroup() {
         return "ASYNC_RPC_" + appName;
     }
