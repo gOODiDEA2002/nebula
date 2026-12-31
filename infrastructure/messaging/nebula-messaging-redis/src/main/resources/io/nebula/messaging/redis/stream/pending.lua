@@ -1,4 +1,4 @@
--- KEYS: 业务流、启用边界、失败流、延迟集合。ARGV: 动作、组、持有者、超时毫秒、重试上限、记录 ID 或游标、轮次或扫描量、领取上限。
+-- KEYS: 业务流、启用边界、失败流、延迟集合。ARGV: 动作、组、持有者、超时毫秒、重试上限、记录 ID 或游标、轮次或扫描量、领取上限、扫描终点（含）。
 local stream, group, owner = KEYS[1], ARGV[2], ARGV[3]
 local action, timeout, retries = ARGV[1], tonumber(ARGV[4]), tonumber(ARGV[5])
 local id, number = ARGV[6], tonumber(ARGV[7])
@@ -61,7 +61,8 @@ if not boundary or not string.match(boundary, '^%d+%-%d+$') then
     return redis.error_reply('missing or invalid stream recovery boundary')
 end
 local cursor = id == '' and boundary or id
-local rows = redis.call('XPENDING', stream, group, '(' .. cursor, '+', number)
+local upper = ARGV[9] or '+'
+local rows = redis.call('XPENDING', stream, group, '(' .. cursor, upper, number)
 -- 空闲流无需单独发起延迟投递请求。
 local page = {'', timeout, redis.call('EXISTS', KEYS[4]), '', 0}
 for i, entry in ipairs(rows) do
@@ -80,5 +81,8 @@ for i, entry in ipairs(rows) do
         page[2] = math.min(page[2], timeout - entry[3])
     end
 end
-if page[5] < #rows or #rows == number then page[1] = rows[page[5]][1] end
+if page[5] < #rows or #rows == number then
+    local last = rows[page[5]][1]
+    if last ~= upper then page[1] = last end
+end
 return page

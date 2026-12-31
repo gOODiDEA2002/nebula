@@ -6,6 +6,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.Consumer;
+import org.springframework.data.redis.connection.stream.ObjectRecord;
 import org.springframework.data.redis.connection.stream.ReadOffset;
 import org.springframework.data.redis.connection.stream.StreamOffset;
 import org.springframework.data.redis.connection.stream.StreamReadOptions;
@@ -417,6 +418,59 @@ class RedisStreamRecoveryTest extends RedisFixture {
         properties.setChannelPrefix("{租户}:");
         assertThat(producer.send(topic + "}", "ok").isSuccess()).isTrue();
         assertThat(reader.ack(reader.pullOne(topic + "}", wait))).isTrue();
+    }
+
+    @Test
+    void timedPullChecksRequeuedCursorBeforeBlocking() {
+        properties.getStream().setPollTimeout(1000);
+        var blocks = new AtomicInteger();
+        var reader = new RedisStreamConsumer<String>(redis, properties, serializer, listener, executor) {
+            @Override List<ObjectRecord<String, String>> readRecords(String key, int count, long blockMillis) {
+                if (blockMillis > 0) blocks.incrementAndGet();
+                return super.readRecords(key, count, blockMillis);
+            }
+        };
+        consumers.add(reader);
+        reader.getConfig().setConsumeTimeout(Duration.ofSeconds(30));
+        producer.send(topic, "first");
+        producer.send(topic, "busy");
+        var rows = reader.pull(topic, 2, wait);
+        var previous = rows.getFirst();
+        blocks.set(0);
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            assertThat(reader.nack(previous, true)).isTrue();
+            var retry = reader.pullOne(topic, Duration.ofMillis(200));
+            assertThat(blocks).hasValue(0);
+            assertThat(retry).isNotNull();
+            assertThat(retry.getPayload()).isEqualTo("first");
+            assertThat(retry.getRetryCount()).isEqualTo(attempt);
+            assertThat(reader.ack(previous)).isFalse();
+            previous = retry;
+        }
+        assertThat(reader.ack(previous)).isTrue();
+        assertThat(reader.ack(rows.getLast())).isTrue();
+        assertThat(reader.pullOne(topic, Duration.ofMillis(100))).isNull();
+        assertThat(blocks).hasValue(1);
+    }
+
+    @Test
+    void timedPullWrapsAcrossPagesAfterPeerRemovesCursor() {
+        properties.getStream().setBatchSize(2);
+        properties.getStream().setPollTimeout(1000);
+        var peer = consumer();
+        var reader = consumer();
+        reader.getConfig().setConsumeTimeout(Duration.ofSeconds(30));
+        for (int i = 0; i < 8; i++) producer.send(topic, "m" + i);
+        var rows = peer.pull(topic, 8, wait);
+        assertThat(rows).hasSize(8);
+        for (int i = 0; i < 3; i++) assertThat(reader.pullOne(topic, Duration.ZERO)).isNull();
+        assertThat(peer.ack(rows.get(5))).isTrue();
+        assertThat(peer.nack(rows.get(3), true)).isTrue();
+        assertThat(peer.nack(rows.get(4), true)).isTrue();
+        var retries = reader.pull(topic, 2, Duration.ofMillis(200));
+        assertThat(retries).extracting(Message::getPayload).containsExactly("m3");
+        assertThat(reader.ack(retries.getFirst())).isTrue();
+        assertThat(reader.pullOne(topic, Duration.ZERO).getPayload()).isEqualTo("m4");
     }
 
     @Test

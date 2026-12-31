@@ -702,6 +702,65 @@ class MultiLevelRedisIntegrationTest {
         assertThat(remote.exists("auto")).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void conditionalExtensionProtectsPeerWritesAndOwnsConversion(boolean multi) {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var fills = new AtomicInteger();
+        var extension = new DefaultCacheManager(template) {
+            @Override public void set(String key, Object value, Duration ttl) {
+                super.set(key, "explicit-" + value, ttl);
+            }
+
+            @Override public boolean fillIfAbsent(String key, Object value, Duration ttl) {
+                fills.incrementAndGet();
+                if (key.equals("deny")) return false;
+                boolean stored = super.fillIfAbsent(key, "loaded-" + value, Duration.ofSeconds(5));
+                if (key.equals("unknown")) throw new IllegalStateException("写入响应丢失");
+                return stored;
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        config.setNullCachingEnabled(true);
+        CacheManager manager = multi ? new MultiLevelCacheManager(first, extension, config) : extension;
+        var peerFactory = connection();
+        try {
+            var peer = backend(peerFactory, new RedisTemplate<>());
+            for (String key : List.of("hash", "scalar")) {
+                assertThat(manager.getOrSet(key, String.class, () -> {
+                    if (key.equals("hash")) peer.hSet(key, "field", "new");
+                    else peer.set(key, "new");
+                    peer.expire(key, Duration.ofSeconds(45));
+                    return "old";
+                })).isEqualTo("old");
+                assertThat(first.exists(key)).isFalse();
+                assertThat(peer.getExpire(key)).isBetween(Duration.ofSeconds(30), Duration.ofSeconds(45));
+            }
+            assertThat(peer.hGet("hash", "field", String.class)).contains("new");
+            assertThat(manager.get("scalar", String.class)).contains("new");
+            for (String key : List.of("ok", "deny", "unknown")) {
+                assertThat(manager.getOrSet(key, String.class, () -> "value")).isEqualTo("value");
+                assertThat(first.exists(key)).isFalse();
+                if (key.equals("deny")) {
+                    assertThat(peer.exists(key)).isFalse();
+                } else {
+                    assertThat(peer.get(key, String.class)).contains("loaded-value");
+                    assertThat(peer.getExpire(key)).isPositive().isLessThanOrEqualTo(Duration.ofSeconds(5));
+                }
+            }
+            assertThat(manager.getOrSet("empty", String.class, () -> null)).isNull();
+            assertThat(peer.exists("empty")).isFalse();
+            manager.set("scalar", "replace", Duration.ofMinutes(1));
+            assertThat(peer.get("scalar", String.class)).contains("explicit-replace");
+            assertThat(fills).hasValue(5);
+        } finally {
+            peerFactory.destroy();
+            // 本用例也使用普通连接直连单节点 Cluster，逐键清理跨槽数据。
+            List.of("hash", "scalar", "ok", "deny", "unknown", "empty").forEach(remote::delete);
+        }
+    }
+
     @Test
     void plainOnlyExtensionRetainsOwnTtlAndRejectsExplicitExpiry() {
         var template = new RedisTemplate<String, Object>();

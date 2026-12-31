@@ -49,12 +49,8 @@ final class StreamRecovery {
     record Delivery(String recordId, String body, int attempt) {}
     record Page(String cursor, long nextCheckMillis, boolean delayed, int scanned, List<Delivery> deliveries) {}
 
-    Page recover(StreamKeys keys, String cursor, int scanSize, int limit, ConsumerConfig config) {
-        return recover(keys, cursor, scanSize, limit, config, "recover");
-    }
-
     Page recoverOne(StreamKeys keys, String cursor, int count, ConsumerConfig config) {
-        return recover(keys, cursor, count, 1, config, "recover-one");
+        return recover(keys, cursor, "+", count, 1, config);
     }
 
     boolean returnUnread(StreamKeys keys, Delivery delivery, ConsumerConfig config) {
@@ -62,8 +58,9 @@ final class StreamRecovery {
         return Long.valueOf(1).equals(result.getFirst());
     }
 
-    private Page recover(StreamKeys keys, String cursor, int count, int limit, ConsumerConfig config, String action) {
-        List<?> page = execute(keys, action, cursor, count, config, limit);
+    Page recover(StreamKeys keys, String cursor, String upper, int count, int limit, ConsumerConfig config) {
+        String action = limit == 1 ? "recover-one" : "recover";
+        List<?> page = execute(keys, action, cursor, count, config, limit, upper);
         List<Delivery> deliveries = new ArrayList<>();
         if (!"".equals(page.get(3))) {
             log.error("消息转入失败流失败，原记录仍待确认: stream={}, group={}, error={}",
@@ -114,10 +111,11 @@ final class StreamRecovery {
     }
 
     private List<?> execute(StreamKeys keys, String action, String id, int number, ConsumerConfig config) {
-        return execute(keys, action, id, number, config, 0);
+        return execute(keys, action, id, number, config, 0, "+");
     }
 
-    private List<?> execute(StreamKeys keys, String action, String id, int number, ConsumerConfig config, int limit) {
+    private List<?> execute(StreamKeys keys, String action, String id, int number, ConsumerConfig config,
+                            int limit, String upper) {
         List<String> scriptKeys = switch (action) {
             case "ack" -> List.of(keys.stream());
             case "recover", "recover-one" -> List.of(keys.stream(), keys.boundary(group), keys.failures(group), keys.delayed());
@@ -125,6 +123,6 @@ final class StreamRecovery {
         };
         return redis.execute(PENDING, scriptKeys,
                 action, group, owner, Long.toString(Math.max(1, config.getConsumeTimeout().toMillis())),
-                Integer.toString(Math.max(0, config.getMaxRetries())), id, Integer.toString(number), Integer.toString(limit));
+                Integer.toString(Math.max(0, config.getMaxRetries())), id, Integer.toString(number), Integer.toString(limit), upper);
     }
 }

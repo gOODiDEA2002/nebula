@@ -57,9 +57,48 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     private final Set<String> deferredFailures = ConcurrentHashMap.newKeySet();
     // 每个消费者固定一个组。只在同一流的单页非阻塞扫描期间串行，不在锁内等待新消息。
     private static final class Scan {
-        String boundary;
+        final String boundary;
         String cursor = "";
+        long revision;
+
+        Scan(String boundary) {
+            this.boundary = boundary;
+        }
     }
+
+    // 一轮从共享位置出发，先扫到尾，再从启用边界扫至出发点（含）。并发拉取各自保留范围。
+    private final class ScanRound {
+        private String start;
+        private String cursor;
+        private String upper = "+";
+        private long revision;
+
+        StreamRecovery.Page next(Scan scan, StreamKeys keys, int maxCount) {
+            int size = batchSize();
+            synchronized (scan) {
+                if (start == null) {
+                    start = cursor = scan.cursor;
+                    revision = scan.revision;
+                }
+                var page = recovery.recover(keys, cursor, upper, size, Math.min(maxCount, size), config);
+                cursor = page.cursor();
+                // 其他调用已推进时，本轮仍可完成，但不能回写过期的位置。
+                if (scan.revision == revision) {
+                    scan.cursor = cursor;
+                    revision = ++scan.revision;
+                }
+                return page;
+            }
+        }
+
+        boolean advance() {
+            if (!cursor.isEmpty()) return true;
+            if (start.isEmpty() || !upper.equals("+")) return false;
+            upper = start;
+            return true;
+        }
+    }
+
     private final java.util.LinkedHashMap<String, Scan> scans = new java.util.LinkedHashMap<>(16, .75f, true);
     private final AtomicBoolean preferNew = new AtomicBoolean();
     private ScheduledExecutorService scheduler;
@@ -212,22 +251,14 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
             }
             Scan scan;
             synchronized (scans) {
-                scan = scans.computeIfAbsent(keys.stream(), ignored -> new Scan());
+                scan = scans.compute(keys.stream(), (key, existing) ->
+                        existing != null && boundary.equals(existing.boundary) ? existing : new Scan(boundary));
                 if (scans.size() > 1024) scans.pollFirstEntry();
             }
+            ScanRound round = new ScanRound();
+            long wakeAt = deadline;
             do {
-                StreamRecovery.Page page;
-                int scanSize = batchSize();
-                int limit = Math.min(maxCount, scanSize);
-                synchronized (scan) {
-                    if (!boundary.equals(scan.boundary)) {
-                        scan.boundary = boundary;
-                        scan.cursor = "";
-                    }
-                    page = limit == 1 ? recovery.recoverOne(keys, scan.cursor, scanSize, config)
-                            : recovery.recover(keys, scan.cursor, scanSize, limit, config);
-                    scan.cursor = page.cursor();
-                }
+                var page = round.next(scan, keys, maxCount);
                 for (Delivery delivery : page.deliveries()) {
                     decode(keys.stream(), delivery, messages);
                 }
@@ -236,14 +267,20 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
                 }
                 // 搬运前若消费组丢失，已认领的记录仍应交给调用方。
                 long dueIn = page.delayed() ? promote(keys) : Long.MAX_VALUE;
-                long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                long block = Math.min(Math.min(remaining, dueIn), Math.min(pollMillis(), page.nextCheckMillis()));
+                long now = System.nanoTime();
+                // 前页未到期的消息可能比尾页更早可领。各页共用入口的截止时间。
+                long nextCheck = TimeUnit.MILLISECONDS.toNanos(Math.min(dueIn, page.nextCheckMillis()));
+                if (nextCheck < wakeAt - now) wakeAt = now + nextCheck;
+                boolean more = round.advance();
                 if (messages.size() < maxCount) {
+                    long block = Math.min(pollMillis(), TimeUnit.NANOSECONDS.toMillis(wakeAt - now));
                     readNew(keys.stream(), messages, maxCount - messages.size(),
-                            messages.isEmpty() && page.cursor().isEmpty() ? block : 0);
+                            messages.isEmpty() && !more ? block : 0);
                 }
-                if (!messages.isEmpty() || remaining <= 0) {
-                    break;
+                if (!messages.isEmpty() || now >= deadline) break;
+                if (!more) {
+                    round = new ScanRound();
+                    wakeAt = deadline;
                 }
             } while (!paused.get() && System.nanoTime() < deadline && !Thread.currentThread().isInterrupted());
         } catch (RuntimeException e) {

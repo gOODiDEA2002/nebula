@@ -140,22 +140,37 @@ final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeV
         return keys.stream().map(UUID::fromString).map(PointIdFactory::id).toList();
     }
 
+    private static Points.WithPayloadSelector identitySelector(String field) {
+        if ("nebula_id".equals(field)) {
+            return WithPayloadSelectorFactory.include(List.of(field));
+        }
+        // include 解析 JSON 路径，写入时使用的却是完整顶层键。引用语法不支持转义。
+        if (field.indexOf('"') >= 0 || field.indexOf('\\') >= 0) {
+            return WithPayloadSelectorFactory.exclude(List.of(DEFAULT_CONTENT_FIELD_NAME));
+        }
+        String literal = field.matches("[a-zA-Z0-9_-]+") ? field : '"' + field + '"';
+        return WithPayloadSelectorFactory.include(List.of("nebula_id", literal));
+    }
+
     private String preflight(Map<String, String> requested, QdrantIdMappingVectorStore mapping) {
-        var fields = mapping == null || "nebula_id".equals(mapping.getOriginalDocIdField())
-                ? List.of("nebula_id") : List.of("nebula_id", mapping.getOriginalDocIdField());
+        String field = mapping == null ? "nebula_id" : mapping.getOriginalDocIdField();
+        var selector = identitySelector(field);
         String target = resolveTarget();
         var keys = List.copyOf(requested.keySet());
         for (int i = 0; i < keys.size(); i += PAGE_SIZE) {
             var batch = keys.subList(i, Math.min(keys.size(), i + PAGE_SIZE));
             var pending = new HashSet<>(batch);
             var rows = await(client.retrieveAsync(target, pointIds(batch),
-                    WithPayloadSelectorFactory.include(fields), WithVectorsSelectorFactory.enable(false), null));
+                    selector, WithVectorsSelectorFactory.enable(false), null));
             for (var row : rows) {
                 String key = nativeId(row.getId().getUuid());
                 if (!pending.remove(key)) {
                     throw new VectorStoreException("向量库返回了未请求或重复的主键: " + key);
                 }
-                var metadata = unpack(row.getPayloadMap());
+                var payload = row.getPayloadMap();
+                var metadata = new HashMap<String, Object>();
+                if (payload.containsKey(field)) metadata.put(field, unpack(payload.get(field)));
+                if (payload.containsKey("nebula_id")) metadata.put("nebula_id", unpack(payload.get("nebula_id")));
                 if (mapping == null) {
                     verifiedId(key, metadata);
                 } else if (!requested.get(key).equals(mapping.verifiedId(key, metadata))) {

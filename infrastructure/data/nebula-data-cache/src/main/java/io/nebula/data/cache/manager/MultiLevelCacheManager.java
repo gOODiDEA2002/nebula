@@ -205,21 +205,20 @@ public class MultiLevelCacheManager implements CacheManager {
                             invalidateCopies(key);
                             return;
                         }
-                        if (!methods.confirmedWrite()) {
-                            // 旧扩展可能转换、拒绝或吞掉写入，不能直接发布调用方原值。
-                            redis.set(key, value, duration);
-                            invalidateCopies(key);
-                            return;
-                        }
-                        if (publication != null && (methods.nativeFill() || methods.plainOnly())) {
+                        if (publication != null && methods.conditionalFill()) {
                             if (!redis.fillIfAbsent(key, value, duration)) {
                                 evictCopy(key);
                                 return;
                             }
-                            if (methods.plainOnly()) {
+                            // 扩展可能转换内容或缩短期限，不能把回源原值直接发布到一级。
+                            if (!methods.nativeFill()) {
                                 invalidateCopies(key);
                                 return;
                             }
+                        } else if (!methods.confirmedWrite()) {
+                            redis.set(key, value, duration);
+                            invalidateCopies(key);
+                            return;
                         } else {
                             redis.setConfirmed(key, value, duration);
                         }
@@ -624,12 +623,13 @@ public class MultiLevelCacheManager implements CacheManager {
             // 过滤后返回空值不证明键不存在，不能用普通写入覆盖被过滤的数据。
             return;
         }
-        if (config.isL2WriteEnabled() && methods != null && methods.plainOnly()) {
-            // 无期限扩展的转换规则不能由内置条件写入代替。
-            if (methods.conditionalFill() && value != null && !isNullMarker(value)) {
-                store(key, value, duration);
+        if (config.isL2WriteEnabled() && methods != null) {
+            // 扩展只接收业务值，不能把内部空值标记交给自定义转换。
+            if (methods.conditionalFill() && !methods.nativeFill()) {
+                if (value != null && !isNullMarker(value)) store(key, value, duration);
+                return;
             }
-            return;
+            if (methods.plainOnly()) return;
         }
         if (value != null) {
             if (!isNullMarker(value)) {

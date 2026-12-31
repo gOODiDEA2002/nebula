@@ -55,7 +55,7 @@ public final class RedisCacheMethods {
         confirmedDelete = delete.isAssignableFrom(strictDelete);
         customDelete = delete != BASE || strictDelete != BASE;
         confirmedWrite = timed.isAssignableFrom(confirmed);
-        nativeFill = confirmed == BASE;
+        nativeFill = confirmed == BASE && fill == BASE;
         conditionalFill = plain.isAssignableFrom(fill) && timed.isAssignableFrom(fill)
                 && confirmed.isAssignableFrom(fill);
         plainOverride = !plain.isAssignableFrom(confirmed);

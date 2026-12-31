@@ -464,6 +464,52 @@ class NativeVectorStoreIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"orig_doc_id", "source.id", "source[0]", "source\"id", "source\\id", "来源 ID"})
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
+    void preflightUsesLiteralTopLevelIdentity(String field) throws Exception {
+        int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
+        try (var client = new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false).build())) {
+            var store = QdrantVectorStoreFactory.create(client, model, collection, false,
+                    true, "integration.nebula", field);
+            var service = service(store);
+            service.createCollection(4);
+            try {
+                String id = "文档";
+                var point = PointIdFactory.id(UUID.fromString(((QdrantIdMappingVectorStore) store).toPointId(id)));
+                var original = Points.PointStruct.newBuilder().setId(point)
+                        .setVectors(VectorsFactory.vectors(new float[]{1, 0, 0, 0}))
+                        .putPayload(NativeQdrantVectorStore.DEFAULT_CONTENT_FIELD_NAME, ValueFactory.value("原文"))
+                        .putPayload("source", field.contains("[") ? ValueFactory.value(List.of(ValueFactory.value("other")))
+                                : ValueFactory.value(Map.of("id", ValueFactory.value("other"))))
+                        .putPayload("nebula_id", ValueFactory.value(id))
+                        .putPayload(field, ValueFactory.value(id)).build();
+                client.upsertAsync(collection, List.of(original)).get();
+                assertThat(service.get(id).getContent()).isEqualTo("原文");
+                when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+                assertThat(service.update(Document.simple(id, "改写"))).isTrue();
+                assertThat(service.get(id).getContent()).isEqualTo("改写");
+                service.add(Document.simple(id, "再次写入"));
+                assertThat(service.delete(id)).isTrue();
+                service.add(Document.simple(id, "新增"));
+                service.deleteAll(List.of(id));
+                assertThat(client.retrieveAsync(collection, point, true, true, null).get()).isEmpty();
+
+                // 嵌套路径与请求一致，也不能替代缺失的顶层字段。
+                var missing = original.toBuilder().removePayload(field)
+                        .putPayload("source", field.contains("[") ? ValueFactory.value(List.of(ValueFactory.value(id)))
+                                : ValueFactory.value(Map.of("id", ValueFactory.value(id)))).build();
+                client.upsertAsync(collection, List.of(missing)).get();
+                var before = client.retrieveAsync(collection, point, true, true, null).get();
+                assertThatThrownBy(() -> service.delete(id)).isInstanceOf(VectorStoreException.class);
+                assertThatThrownBy(() -> service.update(Document.simple(id, "覆盖"))).isInstanceOf(VectorStoreException.class);
+                assertThat(client.retrieveAsync(collection, point, true, true, null).get()).isEqualTo(before);
+            } finally {
+                client.deleteCollectionAsync(collection).get();
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
     void conflictingPointInLastPagePreventsAllWritesAndDeletes(boolean mapped) throws Exception {
