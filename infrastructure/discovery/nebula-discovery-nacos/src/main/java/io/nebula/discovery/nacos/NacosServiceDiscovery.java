@@ -135,10 +135,10 @@ public class NacosServiceDiscovery implements ServiceDiscovery, InitializingBean
     public List<ServiceInstance> getInstances(String serviceName, boolean healthyOnly)
             throws ServiceDiscoveryException {
         try {
-            List<Instance> instances = namingService.selectInstances(serviceName, nacosProperties.getGroupName(),
-                    healthyOnly);
+            String groupName = nacosProperties.getGroupName();
+            List<Instance> instances = namingService.selectInstances(serviceName, groupName, healthyOnly);
             List<ServiceInstance> result = instances.stream()
-                    .map(this::convertToServiceInstance)
+                    .map(instance -> convertToServiceInstance(instance, serviceName, groupName))
                     .collect(Collectors.toList());
 
             // 更新缓存
@@ -155,7 +155,7 @@ public class NacosServiceDiscovery implements ServiceDiscovery, InitializingBean
         try {
             List<Instance> instances = namingService.selectInstances(serviceName, groupName, healthyOnly);
             return instances.stream()
-                    .map(this::convertToServiceInstance)
+                    .map(instance -> convertToServiceInstance(instance, serviceName, groupName))
                     .collect(Collectors.toList());
         } catch (NacosException e) {
             throw new ServiceDiscoveryException("获取服务实例失败: " + e.getMessage(), e);
@@ -166,10 +166,10 @@ public class NacosServiceDiscovery implements ServiceDiscovery, InitializingBean
     public List<ServiceInstance> getInstances(String serviceName, List<String> clusters)
             throws ServiceDiscoveryException {
         try {
-            List<Instance> instances = namingService.selectInstances(serviceName, nacosProperties.getGroupName(),
-                    clusters, true);
+            String groupName = nacosProperties.getGroupName();
+            List<Instance> instances = namingService.selectInstances(serviceName, groupName, clusters, true);
             return instances.stream()
-                    .map(this::convertToServiceInstance)
+                    .map(instance -> convertToServiceInstance(instance, serviceName, groupName))
                     .collect(Collectors.toList());
         } catch (NacosException e) {
             throw new ServiceDiscoveryException("获取指定集群的服务实例失败: " + e.getMessage(), e);
@@ -206,7 +206,7 @@ public class NacosServiceDiscovery implements ServiceDiscovery, InitializingBean
                 if (event instanceof NamingEvent) {
                     NamingEvent namingEvent = (NamingEvent) event;
                     List<ServiceInstance> instances = namingEvent.getInstances().stream()
-                            .map(NacosServiceDiscovery.this::convertToServiceInstance)
+                            .map(instance -> convertToServiceInstance(instance, serviceName, groupName))
                             .collect(Collectors.toList());
 
                     // 更新缓存
@@ -337,9 +337,11 @@ public class NacosServiceDiscovery implements ServiceDiscovery, InitializingBean
         log.warn("等待 Nacos 客户端连接超时 ({}秒), 服务注册可能会失败", maxRetries);
     }
 
-    private ServiceInstance convertToServiceInstance(Instance instance) {
+    private ServiceInstance convertToServiceInstance(Instance instance, String serviceName, String groupName) {
+        String reported = instance.getServiceName();
         return ServiceInstance.builder()
-                .serviceName(instance.getServiceName())
+                .serviceName(reported == null || reported.isBlank() ? serviceName : reported)
+                .groupName(groupName)
                 .instanceId(instance.getInstanceId())
                 .ip(instance.getIp())
                 .port(instance.getPort())

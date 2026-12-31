@@ -1,10 +1,13 @@
 package io.nebula.task.execution;
 
+import io.nebula.task.autoconfigure.TaskProperties;
 import io.nebula.task.core.TaskLogger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.helpers.FormattingTuple;
 import org.slf4j.helpers.MessageFormatter;
+
+import java.util.ArrayDeque;
 
 /**
  * 默认任务日志实现
@@ -16,16 +19,21 @@ public class DefaultTaskLogger implements TaskLogger {
     
     private final int logId;
     private final long logDateTime;
-    private final StringBuilder logBuffer;
-    private int logLines;
-    
+    private final int maxChars;
+    private final ArrayDeque<String> lines = new ArrayDeque<>();
+    private int chars;
+    private boolean truncated;
+
     public DefaultTaskLogger(int logId, long logDateTime) {
+        this(logId, logDateTime, TaskProperties.Log.DEFAULT_MAX_CHARS);
+    }
+
+    DefaultTaskLogger(int logId, long logDateTime, int maxChars) {
         this.logId = logId;
         this.logDateTime = logDateTime;
-        this.logBuffer = new StringBuilder(1024);
-        this.logLines = 0;
+        this.maxChars = maxChars;
     }
-    
+
     @Override
     public void info(String message, Object... args) {
         FormattingTuple tuple = MessageFormatter.format(message, args);
@@ -79,15 +87,20 @@ public class DefaultTaskLogger implements TaskLogger {
     }
     
     @Override
-    public String getLogContent() {
-        return logBuffer.toString();
+    public synchronized String getLogContent() {
+        StringBuilder text = new StringBuilder(chars + (truncated ? 1 : 0));
+        if (truncated) {
+            text.append('…');
+        }
+        lines.forEach(text::append);
+        return text.toString();
     }
-    
+
     @Override
     public int getLogLines() {
-        return logLines;
+        return (int) getLogContent().lines().count();
     }
-    
+
     public int getLogId() {
         return logId;
     }
@@ -96,23 +109,34 @@ public class DefaultTaskLogger implements TaskLogger {
         return logDateTime;
     }
     
-    /**
-     * 添加日志到缓冲区
-     */
-    private void appendToBuffer(String level, String message) {
-        synchronized (logBuffer) {
-            logBuffer.append(String.format("[%s] %s%n", level, message));
-            logLines++;
+    // 按行淘汰，只有保留部分首行时才复制其后缀，不让一次超长输出撑大常驻缓冲。
+    private synchronized void appendToBuffer(String level, String message) {
+        String line = "[" + level + "] " + message + System.lineSeparator();
+        lines.addLast(line);
+        chars += line.length();
+        if (chars > maxChars) {
+            truncated = true;
+        }
+        int limit = truncated ? maxChars - 1 : maxChars;
+        while (chars > limit) {
+            String oldest = lines.removeFirst();
+            chars -= oldest.length();
+            int start = oldest.length() - (limit - chars);
+            if (start < oldest.length()) {
+                if (Character.isLowSurrogate(oldest.charAt(start))) {
+                    start++;
+                }
+                if (start < oldest.length()) {
+                    lines.addFirst(oldest.substring(start));
+                    chars += oldest.length() - start;
+                }
+            }
         }
     }
-    
-    /**
-     * 清空日志缓冲区
-     */
-    public void clear() {
-        synchronized (logBuffer) {
-            logBuffer.setLength(0);
-            logLines = 0;
-        }
+
+    public synchronized void clear() {
+        lines.clear();
+        chars = 0;
+        truncated = false;
     }
 }

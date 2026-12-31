@@ -5,7 +5,6 @@ import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.MetadataUtils;
-import io.nebula.rpc.core.client.RpcClient;
 import io.nebula.rpc.core.discovery.ServiceDiscoveryRpcClient;
 import io.nebula.rpc.grpc.config.GrpcRpcProperties;
 import io.nebula.rpc.core.context.RpcContext;
@@ -17,11 +16,10 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+
 /**
  * gRPC RPC 客户端
  * 支持服务发现集成，实现 ConfigurableRpcClient 接口以支持动态地址变更
@@ -34,47 +32,20 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
 
     private final ObjectMapper objectMapper;
     private final GrpcRpcProperties.ClientConfig clientConfig;
-    private ManagedChannel channel;
-    private GenericRpcServiceGrpc.GenericRpcServiceBlockingStub blockingStub;
-    private String target;
-
-    /**
-     * 按目标地址缓存的常驻 Channel。
-     * <p>
-     * {@link #callWithTarget} 走这里, 每个目标地址各持一条 {@link ManagedChannel},
-     * 从而无需在整个 RPC 往返期间持锁改写共享的 {@link #target}/{@link #channel}, 消除串行化。
-     * <p>
-     * 内存边界: 缓存无界。假设单服务下游实例数为个位数量级(Nacos 注册实例数),
-     * 键为「host:grpcPort」字符串, 常驻通道数与实例数同阶, 可接受; 仅在 {@link #close()} 统一释放。
-     */
-    private final ConcurrentHashMap<String, ManagedChannel> targetChannels = new ConcurrentHashMap<>();
+    private final GrpcChannelPool channels;
 
     public GrpcRpcClient(ObjectMapper objectMapper, GrpcRpcProperties.ClientConfig clientConfig) {
+        this(objectMapper, clientConfig, new GrpcChannelPool(clientConfig, System::nanoTime,
+                address -> connect(address, clientConfig)));
+    }
+
+    GrpcRpcClient(ObjectMapper objectMapper, GrpcRpcProperties.ClientConfig clientConfig, GrpcChannelPool channels) {
         this.objectMapper = objectMapper;
         this.clientConfig = clientConfig;
-        this.target = clientConfig.getTarget();
-        initChannel();
+        this.channels = channels;
     }
 
-    /**
-     * 初始化 gRPC Channel
-     */
-    private void initChannel() {
-        if (channel != null && !channel.isShutdown()) {
-            return;
-        }
-
-        log.info("初始化 gRPC Channel: target={}", target);
-
-        channel = buildChannel(target);
-        // 注意：不在这里设置deadline，而是在每次调用时设置，避免deadline过期问题
-        blockingStub = newAuthStub(channel);
-    }
-
-    /**
-     * 按目标地址构建一条 {@link ManagedChannel}（不设置 deadline，deadline 每次调用时再加）。
-     */
-    private ManagedChannel buildChannel(String targetAddress) {
+    static GrpcChannelPool.Entry connect(String targetAddress, GrpcRpcProperties.ClientConfig clientConfig) {
         NettyChannelBuilder channelBuilder = NettyChannelBuilder
                 .forTarget(targetAddress)
                 .maxInboundMessageSize(clientConfig.getMaxInboundMessageSize())
@@ -88,50 +59,31 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
             channelBuilder.defaultLoadBalancingPolicy(clientConfig.getLoadBalancingPolicy());
         }
 
-        return channelBuilder.build();
-    }
-
-    /**
-     * 基于给定 channel 构建 blocking stub，并按配置附加认证头拦截器。
-     */
-    private GenericRpcServiceGrpc.GenericRpcServiceBlockingStub newAuthStub(ManagedChannel targetChannel) {
-        GenericRpcServiceGrpc.GenericRpcServiceBlockingStub stub =
-                GenericRpcServiceGrpc.newBlockingStub(targetChannel);
-        if (clientConfig.getAuthToken() != null && !clientConfig.getAuthToken().isEmpty()) {
-            Metadata headers = new Metadata();
-            headers.put(GrpcAuthTokenInterceptor.AUTH_TOKEN_KEY, clientConfig.getAuthToken());
-            stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
+        ManagedChannel channel = channelBuilder.build();
+        try {
+            return new GrpcChannelPool.Entry(targetAddress, channel, GenericRpcServiceGrpc.newBlockingStub(channel));
+        } catch (RuntimeException | Error failure) {
+            channel.shutdownNow();
+            throw failure;
         }
-        return stub;
     }
 
     @Override
     public <T> T call(Class<?> serviceClass, String methodName, Object... args) {
-        // 走共享单通道 blockingStub（兼容既有直连/代理路径）
-        return doCall(blockingStub, serviceClass, methodName, args);
+        return invoke(channels.acquireDefault(), serviceClass, methodName, args);
     }
 
-    /**
-     * 面向指定目标地址发起一次<b>无锁</b>调用，重写 {@link ServiceDiscoveryRpcClient.ConfigurableRpcClient}
-     * 默认的 {@code synchronized(this){ setTargetAddress + call }} 版本。
-     * <p>
-     * 默认实现在整个 RPC 往返期间持有 this 监视器，会把同一代理 bean 的全部调用串行化
-     * （生产实测有效并发被钉死为 1）。本实现按目标地址维护独立的常驻 Channel
-     * （见 {@link #targetChannels}），每次调用用对应地址的 channel 现构 stub 发起，
-     * 不触碰共享可变的 {@link #target}/{@link #channel}，因此并发调用不同或相同地址互不阻塞，
-     * 且不会因 target 被并发覆盖而串台。
-     * <p>
-     * 地址失联时的重试语义与 {@link #call} 完全一致（由 {@link #executeWithRetry} 承担）；
-     * 缓存的 channel 长驻复用，gRPC 自身负责断线重连，仅在 {@link #close()} 时统一关闭。
-     */
     @Override
     public <T> T callWithTarget(String targetAddress, Class<?> serviceClass, String methodName, Object... args) {
-        String normalized = normalizeTarget(targetAddress);
-        ManagedChannel targetChannel = targetChannels.computeIfAbsent(normalized, addr -> {
-            log.info("为目标地址创建常驻 gRPC Channel: {}", addr);
-            return buildChannel(addr);
-        });
-        return doCall(newAuthStub(targetChannel), serviceClass, methodName, args);
+        return invoke(channels.acquireTarget(normalizeTarget(targetAddress)), serviceClass, methodName, args);
+    }
+
+    private <T> T invoke(GrpcChannelPool.Entry entry, Class<?> serviceClass, String methodName, Object[] args) {
+        try {
+            return doCall(entry.stub, serviceClass, methodName, args);
+        } finally {
+            channels.release(entry);
+        }
     }
 
     /**
@@ -207,19 +159,45 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
      * 归一化目标地址：剥离 http(s):// 前缀，得到 gRPC 需要的 host:port。
      */
     private String normalizeTarget(String address) {
-        return address
-                .replace("http://", "")
-                .replace("https://", "");
+        if (address.startsWith("https://")) {
+            return address.substring("https://".length());
+        }
+        return address.startsWith("http://") ? address.substring("http://".length()) : address;
     }
 
     @Override
     public <T> CompletableFuture<T> callAsync(Class<?> serviceClass, String methodName, Object... args) {
-        return CompletableFuture.supplyAsync(() -> call(serviceClass, methodName, args));
+        // 提交时即确定本次调用的目标，排队期间切换默认地址不会使请求改发到其他实例。
+        GrpcChannelPool.Entry entry;
+        try {
+            entry = channels.acquireDefault();
+        } catch (IllegalStateException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        var response = new CompletableFuture<T>();
+        try {
+            CompletableFuture.runAsync(() -> {
+                if (response.isDone()) {
+                    channels.release(entry);
+                    return;
+                }
+                try {
+                    response.complete(invoke(entry, serviceClass, methodName, args));
+                } catch (Throwable failure) {
+                    response.completeExceptionally(failure);
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            channels.release(entry);
+            throw failure;
+        }
+        return response;
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public <T> T createProxy(Class<T> serviceClass) {
+        channels.checkOpen();
         return (T) Proxy.newProxyInstance(
                 serviceClass.getClassLoader(),
                 new Class<?>[]{serviceClass},
@@ -229,10 +207,12 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                         return method.invoke(this, methodArgs);
                     }
 
-                    // 执行 gRPC RPC 调用
-                    // callInternal 已经使用 method.getGenericReturnType() 进行了正确的反序列化
-                    // 直接返回结果，不需要再次转换（避免泛型信息丢失）
-                    return callInternal(serviceClass, method, methodArgs);
+                    GrpcChannelPool.Entry entry = channels.acquireDefault();
+                    try {
+                        return callInternal(entry.stub, serviceClass, method, methodArgs);
+                    } finally {
+                        channels.release(entry);
+                    }
                 }
         );
     }
@@ -240,7 +220,8 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
     /**
      * 内部调用方法(支持返回类型推断)
      */
-    private Object callInternal(Class<?> serviceClass, Method method, Object[] args) throws Exception {
+    private Object callInternal(GenericRpcServiceGrpc.GenericRpcServiceBlockingStub stub,
+                                Class<?> serviceClass, Method method, Object[] args) throws Exception {
         String requestId = UUID.randomUUID().toString();
         
         log.debug("执行 gRPC RPC 调用: requestId={}, service={}, method={}", 
@@ -270,7 +251,7 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
         requestBuilder.putAllMetadata(RpcContext.getAll());
 
         // 执行调用
-        RpcResponse response = executeWithRetry(requestBuilder.build());
+        RpcResponse response = executeWithRetry(stub, requestBuilder.build());
 
         // 处理响应
         if (!response.getSuccess()) {
@@ -291,17 +272,17 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
     }
 
     /**
-     * 带重试的执行（走共享单通道 blockingStub）
-     */
-    private RpcResponse executeWithRetry(RpcRequest request) {
-        return executeWithRetry(blockingStub, request);
-    }
-
-    /**
      * 带重试的执行（面向指定 base stub，deadline 每次尝试时新加，避免 deadline 过期）
      */
     private RpcResponse executeWithRetry(GenericRpcServiceGrpc.GenericRpcServiceBlockingStub baseStub,
                                          RpcRequest request) {
+        // 每次调用独立附加认证头，复用通道不会固化旧凭证，重试沿用本次调用的凭证。
+        String token = clientConfig.getAuthToken();
+        if (token != null && !token.isEmpty()) {
+            Metadata headers = new Metadata();
+            headers.put(GrpcAuthTokenInterceptor.AUTH_TOKEN_KEY, token);
+            baseStub = baseStub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
+        }
         int retryCount = clientConfig.getRetryCount();
         long retryInterval = clientConfig.getRetryInterval();
 
@@ -316,7 +297,9 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                 if (i < retryCount) {
                     log.warn("gRPC RPC 调用失败，第 {} 次重试: {}", i + 1, e.getMessage());
                     try {
-                        Thread.sleep(retryInterval);
+                        if (!channels.waitForRetry(retryInterval)) {
+                            break;
+                        }
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         break;
@@ -330,91 +313,23 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
 
     @Override
     public String getServiceAddress(String serviceName) {
-        return target;
+        return channels.address();
     }
 
-    /**
-     * 设置目标地址
-     */
-    public synchronized void setTarget(String target) {
-        if (target == null) {
-            return;
-        }
-        // 处理 this.target 可能为 null 的情况
-        if (target.equals(this.target)) {
-            return;
-        }
-        
-        String oldTarget = this.target;
-        this.target = target;
-        
-        // 保存旧的 channel 用于后续关闭
-        ManagedChannel oldChannel = this.channel;
-        
-        // 创建新的 channel 和 stub
-        log.info("切换 gRPC 目标地址: {} -> {}", oldTarget, target);
-        this.channel = null;
-        initChannel();
-        
-        // 异步关闭旧的 channel（避免阻塞）
-        if (oldChannel != null && !oldChannel.isShutdown()) {
-            final ManagedChannel channelToClose = oldChannel;
-            Thread.ofVirtual().start(() -> {
-                try {
-                    channelToClose.shutdown().awaitTermination(5, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    log.warn("关闭旧 gRPC Channel 时被中断");
-                    Thread.currentThread().interrupt();
-                } catch (Exception e) {
-                    log.warn("关闭旧 gRPC Channel 失败", e);
-                }
-            });
-        }
+    public void setTarget(String target) {
+        channels.switchTarget(target);
     }
-    
-    /**
-     * 设置目标地址（实现 ConfigurableRpcClient 接口）
-     * 用于服务发现集成，支持动态地址变更
-     * 
-     * @param address gRPC 地址（如：192.168.2.200:9081）
-     *                ServiceDiscoveryRpcClient 已经处理好了端口映射
-     */
+
     @Override
     public void setTargetAddress(String address) {
-        // 直接使用传入的地址（已经由 ServiceDiscoveryRpcClient 处理好了）
-        String newTarget = normalizeTarget(address);
-
-        log.debug("设置 gRPC 目标地址: {}", newTarget);
-        setTarget(newTarget);
+        setTarget(normalizeTarget(address));
     }
 
     @Override
     public void close() {
-        if (channel != null && !channel.isShutdown()) {
-            log.info("关闭 gRPC Channel: target={}", target);
-            try {
-                channel.shutdown().awaitTermination(5, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                log.error("关闭 gRPC Channel 失败", e);
-                Thread.currentThread().interrupt();
-            }
-        }
-        // 关闭按目标地址缓存的常驻 channel
-        for (Map.Entry<String, ManagedChannel> entry : targetChannels.entrySet()) {
-            ManagedChannel targetChannel = entry.getValue();
-            if (targetChannel != null && !targetChannel.isShutdown()) {
-                log.info("关闭缓存的 gRPC Channel: target={}", entry.getKey());
-                try {
-                    targetChannel.shutdown().awaitTermination(5, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    log.error("关闭缓存的 gRPC Channel 失败: target={}", entry.getKey(), e);
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }
-        targetChannels.clear();
+        channels.close();
     }
-    
+
     /**
      * 查找方法（根据方法名和参数类型）
      */

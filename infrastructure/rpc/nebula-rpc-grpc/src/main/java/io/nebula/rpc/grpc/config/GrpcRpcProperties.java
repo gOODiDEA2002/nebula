@@ -1,5 +1,7 @@
 package io.nebula.rpc.grpc.config;
 
+import java.time.Duration;
+
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -98,6 +100,18 @@ public class GrpcRpcProperties {
          * 请求超时时间(毫秒)
          */
         private long requestTimeout = 60000;
+
+        /** 动态目标最后一次调用结束后允许空闲的时长。 */
+        private Duration targetIdleTimeout = Duration.ofMinutes(5);
+
+        /** 动态通道清理周期。 */
+        private Duration targetCleanupInterval = Duration.ofSeconds(30);
+
+        /** 最多保留的空闲动态通道数，零表示最后一个调用结束后立即回收。 */
+        private int maxIdleTargets = 256;
+
+        /** 客户端关闭时所有通道共用的等待时间，零表示立即强制关闭。 */
+        private Duration shutdownTimeout = Duration.ofSeconds(5);
 
         /**
          * 重试次数

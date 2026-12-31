@@ -4,10 +4,13 @@ import io.nebula.data.cache.manager.CacheManager;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
@@ -22,6 +25,10 @@ public class LocalCacheManager implements CacheManager {
     
     private final ConcurrentHashMap<String, CacheEntry> cache;
     private final LocalCacheConfig config;
+    private final ReentrantLock mutations = new ReentrantLock();
+    private final LruIndex recency;
+    private final LinkedHashSet<CacheEntry> fifo = new LinkedHashSet<>();
+    private final NavigableMap<Long, LinkedHashSet<CacheEntry>> frequencies = new TreeMap<>();
     private final ScheduledExecutorService cleanupExecutor;
     
     private final LongAdder hitCount = new LongAdder();
@@ -35,6 +42,7 @@ public class LocalCacheManager implements CacheManager {
     public LocalCacheManager(LocalCacheConfig config) {
         this.config = config;
         this.cache = new ConcurrentHashMap<>(config.getInitialCapacity());
+        this.recency = config.getEvictionPolicy() == EvictionPolicy.LRU ? new LruIndex() : null;
         
         // 启动清理任务
         this.cleanupExecutor = Executors.newScheduledThreadPool(1, r -> {
@@ -64,25 +72,30 @@ public class LocalCacheManager implements CacheManager {
             return;
         }
         
+        if (config.getMaxSize() <= 0) {
+            return;
+        }
         try {
-            LocalDateTime expireTime = duration != null ? 
-                    LocalDateTime.now().plus(duration) : null;
-                    
-            CacheEntry entry = new CacheEntry(value, expireTime);
-            
-            // 检查缓存大小限制
-            if (cache.size() >= config.getMaxSize() && !cache.containsKey(key)) {
-                evictEntries();
+            CacheEntry entry = new CacheEntry(key, value, duration);
+            mutations.lock();
+            try {
+                CacheEntry previous = cache.get(key);
+                if (previous != null) {
+                    unindex(previous);
+                } else if (cache.size() >= config.getMaxSize()) {
+                    evictOne();
+                }
+                index(entry);
+                cache.put(key, entry);
+            } finally {
+                mutations.unlock();
             }
-            
-            cache.put(key, entry);
             log.debug("Set local cache key: {} with TTL: {}", key, duration);
-            
         } catch (Exception e) {
             log.error("Error setting local cache key: {}", key, e);
         }
     }
-    
+
     @Override
     @SuppressWarnings("unchecked")
     public <T> Optional<T> get(String key, Class<T> type) {
@@ -91,6 +104,8 @@ public class LocalCacheManager implements CacheManager {
         }
         
         try {
+            // 读前取候选序号，命中后发布。只有执行时间重叠的调用才可能使用相同序号。
+            long sequence = recency == null ? 0 : recency.clock.candidate();
             CacheEntry entry = cache.get(key);
             if (entry == null) {
                 missCount.increment();
@@ -98,15 +113,15 @@ public class LocalCacheManager implements CacheManager {
             }
             
             if (entry.isExpired()) {
-                cache.remove(key);
+                removeExpired(entry);
                 missCount.increment();
                 return Optional.empty();
             }
             
-            entry.updateAccessTime();
             hitCount.increment();
+            recordHit(entry, sequence);
             
-            Object value = entry.getValue();
+            Object value = entry.value;
             if (value != null && type.isAssignableFrom(value.getClass())) {
                 return Optional.of((T) value);
             } else {
@@ -155,7 +170,16 @@ public class LocalCacheManager implements CacheManager {
         }
         
         try {
-            CacheEntry removed = cache.remove(key);
+            CacheEntry removed;
+            mutations.lock();
+            try {
+                removed = cache.remove(key);
+                if (removed != null) {
+                    unindex(removed);
+                }
+            } finally {
+                mutations.unlock();
+            }
             boolean result = removed != null;
             log.debug("Deleted local cache key: {}, existed: {}", key, result);
             return result;
@@ -193,7 +217,7 @@ public class LocalCacheManager implements CacheManager {
             }
             
             if (entry.isExpired()) {
-                cache.remove(key);
+                removeExpired(entry);
                 return false;
             }
             
@@ -210,70 +234,40 @@ public class LocalCacheManager implements CacheManager {
             return false;
         }
         
-        try {
-            CacheEntry entry = cache.get(key);
-            if (entry == null || entry.isExpired()) {
-                return false;
-            }
-            
-            LocalDateTime expireTime = LocalDateTime.now().plus(duration);
-            entry.setExpireTime(expireTime);
-            return true;
-        } catch (Exception e) {
-            log.error("Error setting expiration for local cache key: {}", key, e);
-            return false;
-        }
+        return updateExpiry(key, duration);
     }
-    
+
     @Override
     public Duration getExpire(String key) {
-        if (key == null) {
-            return Duration.ofSeconds(-1);
-        }
-        
-        try {
-            CacheEntry entry = cache.get(key);
-            if (entry == null || entry.isExpired()) {
-                return Duration.ofSeconds(-1);
-            }
-            
-            LocalDateTime expireTime = entry.getExpireTime();
-            if (expireTime == null) {
-                return Duration.ofSeconds(-1); // 永不过期
-            }
-            
-            LocalDateTime now = LocalDateTime.now();
-            if (expireTime.isBefore(now)) {
-                return Duration.ofSeconds(-1);
-            }
-            
-            return Duration.between(now, expireTime);
-        } catch (Exception e) {
-            log.error("Error getting expiration for local cache key: {}", key, e);
-            return Duration.ofSeconds(-1);
-        }
+        CacheEntry entry = key == null ? null : cache.get(key);
+        Instant deadline = entry == null ? null : entry.expireTime;
+        Instant now = Instant.now();
+        return deadline == null || deadline.isBefore(now)
+                ? Duration.ofSeconds(-1) : Duration.between(now, deadline);
     }
-    
+
     @Override
     public boolean persist(String key) {
-        if (key == null) {
-            return false;
-        }
-        
+        return key != null && updateExpiry(key, null);
+    }
+
+    private boolean updateExpiry(String key, Duration duration) {
+        mutations.lock();
         try {
             CacheEntry entry = cache.get(key);
             if (entry == null || entry.isExpired()) {
                 return false;
             }
-            
-            entry.setExpireTime(null); // 设置为永不过期
+            entry.expireTime = duration == null ? null : Instant.now().plus(duration);
             return true;
-        } catch (Exception e) {
-            log.error("Error persisting local cache key: {}", key, e);
+        } catch (RuntimeException failure) {
+            log.error("Error setting expiration for local cache key: {}", key, failure);
             return false;
+        } finally {
+            mutations.unlock();
         }
     }
-    
+
     // ========== 本地缓存不支持的复杂操作 ==========
     
     @Override
@@ -470,17 +464,23 @@ public class LocalCacheManager implements CacheManager {
     
     @Override
     public void clear() {
+        mutations.lock();
         try {
             cache.clear();
+            if (recency != null) {
+                recency.clear();
+            }
+            fifo.clear();
+            frequencies.clear();
             hitCount.reset();
             missCount.reset();
             evictionCount.reset();
-            log.info("Local cache cleared");
-        } catch (Exception e) {
-            log.error("Error clearing local cache", e);
+        } finally {
+            mutations.unlock();
         }
+        log.info("Local cache cleared");
     }
-    
+
     @Override
     public CacheStats getStats() {
         return new LocalCacheStats();
@@ -501,56 +501,220 @@ public class LocalCacheManager implements CacheManager {
      */
     private void cleanupExpired() {
         try {
-            Iterator<Map.Entry<String, CacheEntry>> iterator = cache.entrySet().iterator();
-            int removedCount = 0;
-            
-            while (iterator.hasNext()) {
-                Map.Entry<String, CacheEntry> entry = iterator.next();
-                if (entry.getValue().isExpired()) {
-                    iterator.remove();
-                    removedCount++;
+            for (CacheEntry entry : cache.values()) {
+                if (entry.isExpired()) {
+                    removeExpired(entry);
                 }
-            }
-            
-            if (removedCount > 0) {
-                log.debug("Cleaned up {} expired entries from local cache", removedCount);
             }
         } catch (Exception e) {
             log.error("Error during local cache cleanup", e);
         }
     }
-    
-    /**
-     * 驱逐条目以释放空间
-     */
-    private void evictEntries() {
-        int evictCount = Math.max(1, (int) (config.getMaxSize() * 0.1)); // 驱逐10%的条目
-        
-        List<Map.Entry<String, CacheEntry>> entries = new ArrayList<>(cache.entrySet());
-        
-        // 根据驱逐策略排序
-        switch (config.getEvictionPolicy()) {
-            case LRU:
-                entries.sort((e1, e2) -> e1.getValue().getLastAccessTime().compareTo(e2.getValue().getLastAccessTime()));
-                break;
-            case LFU:
-                entries.sort((e1, e2) -> Long.compare(e1.getValue().getAccessCount(), e2.getValue().getAccessCount()));
-                break;
-            case FIFO:
-                entries.sort((e1, e2) -> e1.getValue().getCreateTime().compareTo(e2.getValue().getCreateTime()));
-                break;
+
+    private void removeExpired(CacheEntry entry) {
+        mutations.lock();
+        try {
+            // 扫描后可能有人覆盖了同一键，或者延长了原值的有效期。
+            if (entry.isExpired() && cache.remove(entry.key, entry)) {
+                unindex(entry);
+            }
+        } finally {
+            mutations.unlock();
         }
-        
-        // 驱逐最旧的条目
-        for (int i = 0; i < evictCount && i < entries.size(); i++) {
-            String key = entries.get(i).getKey();
-            cache.remove(key);
-            evictionCount.increment();
-        }
-        
-        log.debug("Evicted {} entries from local cache", evictCount);
     }
-    
+
+    private void recordHit(CacheEntry entry, long sequence) {
+        if (config.getEvictionPolicy() == EvictionPolicy.LRU) {
+            recency.touch(entry, sequence);
+        } else if (config.getEvictionPolicy() == EvictionPolicy.LFU) {
+            mutations.lock();
+            try {
+                if (cache.get(entry.key) == entry) {
+                    unindex(entry);
+                    entry.frequency++;
+                    index(entry);
+                }
+            } finally {
+                mutations.unlock();
+            }
+        }
+    }
+
+    private void index(CacheEntry entry) {
+        switch (config.getEvictionPolicy()) {
+            case LRU -> recency.add(entry);
+            case FIFO -> fifo.add(entry);
+            case LFU -> frequencies.computeIfAbsent(entry.frequency, count -> new LinkedHashSet<>()).add(entry);
+        }
+    }
+
+    private void unindex(CacheEntry entry) {
+        switch (config.getEvictionPolicy()) {
+            case LRU -> recency.remove(entry);
+            case FIFO -> fifo.remove(entry);
+            case LFU -> {
+                LinkedHashSet<CacheEntry> group = frequencies.get(entry.frequency);
+                group.remove(entry);
+                if (group.isEmpty()) {
+                    frequencies.remove(entry.frequency);
+                }
+            }
+        }
+    }
+
+    private void evictOne() {
+        CacheEntry entry = switch (config.getEvictionPolicy()) {
+            case LRU -> recency.removeFirst();
+            case FIFO -> fifo.removeFirst();
+            case LFU -> {
+                CacheEntry victim = frequencies.firstEntry().getValue().getFirst();
+                unindex(victim);
+                yield victim;
+            }
+        };
+        cache.remove(entry.key, entry);
+        evictionCount.increment();
+    }
+
+    /**
+     * 按组维护最早访问顺序。命中只会让访问序号增加，索引里的最小值始终是下界。
+     * 只要第一组的候选序号仍有效，它就是全局最久未使用的条目。
+     * 写入时仅复核排在最前且已被访问的组，组内换位和索引增删由 mutations 保护。
+     */
+    private static final class LruIndex {
+        private static final AtomicLongFieldUpdater<CacheEntry> ACCESS =
+                AtomicLongFieldUpdater.newUpdater(CacheEntry.class, "lastAccess");
+        private final AccessClock clock = new AccessClock();
+        private final TreeSet<LruGroup> ordered = new TreeSet<>(
+                Comparator.comparingLong((LruGroup group) -> group.earliest).thenComparingInt(group -> group.id));
+        private final ArrayDeque<LruGroup> available = new ArrayDeque<>();
+        private int nextId;
+
+        void touch(CacheEntry entry, long sequence) {
+            ACCESS.accumulateAndGet(entry, sequence, Math::max);
+            clock.publish(sequence);
+        }
+
+        void add(CacheEntry entry) {
+            if (available.isEmpty()) {
+                available.addLast(new LruGroup(nextId++));
+            }
+            LruGroup group = available.getFirst();
+            entry.lastAccess = clock.next();
+            entry.group = group;
+            entry.offset = group.size;
+            group.entries[group.size++] = entry;
+            if (group.size == 1) {
+                group.oldest = entry;
+                group.earliest = entry.lastAccess;
+                ordered.add(group);
+            }
+            if (group.size == group.entries.length) {
+                available.removeFirst();
+            }
+        }
+
+        void remove(CacheEntry entry) {
+            LruGroup group = entry.group;
+            if (group.size == group.entries.length) {
+                available.addLast(group);
+            }
+            CacheEntry tail = group.entries[--group.size];
+            group.entries[entry.offset] = tail;
+            tail.offset = entry.offset;
+            group.entries[group.size] = null;
+            if (entry == group.oldest) {
+                refresh(group);
+            }
+        }
+
+        CacheEntry removeFirst() {
+            while (true) {
+                LruGroup group = ordered.first();
+                CacheEntry victim = group.oldest;
+                if (victim.lastAccess == group.earliest) {
+                    remove(victim);
+                    return victim;
+                }
+                refresh(group);
+            }
+        }
+
+        private void refresh(LruGroup group) {
+            ordered.remove(group);
+            if (group.size == 0) {
+                group.oldest = null;
+                return;
+            }
+            CacheEntry first = group.entries[0];
+            long earliest = first.lastAccess;
+            for (int i = 1; i < group.size; i++) {
+                CacheEntry candidate = group.entries[i];
+                long sequence = candidate.lastAccess;
+                if (sequence < earliest) {
+                    earliest = sequence;
+                    first = candidate;
+                }
+            }
+            group.earliest = earliest;
+            group.oldest = first;
+            ordered.add(group);
+        }
+
+        void clear() {
+            ordered.clear();
+            available.clear();
+            nextId = 0;
+        }
+    }
+
+    private static final class LruGroup {
+        final int id;
+        final CacheEntry[] entries = new CacheEntry[64];
+        int size;
+        long earliest;
+        CacheEntry oldest;
+
+        LruGroup(int id) {
+            this.id = id;
+        }
+    }
+
+    /**
+     * 同一时钟刻度内也要区分先后。计数器分散写入，避免多核命中争用同一缓存行。
+     * 调用结束前至少有一个计数器达到本次序号。下一次访问取最大值加一，并发同号按组号和组内位置定序。
+     */
+    private static final class AccessClock {
+        private static final int LANES = 8;
+        private static final int STRIDE = 16;
+        private final AtomicLongArray counters = new AtomicLongArray(LANES * STRIDE);
+
+        long candidate() {
+            long latest = 0;
+            for (int i = 0; i < counters.length(); i += STRIDE) {
+                latest = Math.max(latest, counters.get(i));
+            }
+            return latest + 1;
+        }
+
+        long next() {
+            long sequence = candidate();
+            publish(sequence);
+            return sequence;
+        }
+
+        void publish(long sequence) {
+            // 其他并发调用已推进时钟时，不再争写计数器。
+            for (int i = 0; i < counters.length(); i += STRIDE) {
+                if (counters.get(i) >= sequence) {
+                    return;
+                }
+            }
+            int lane = (int) (Thread.currentThread().threadId() & (LANES - 1)) * STRIDE;
+            counters.accumulateAndGet(lane, sequence, Math::max);
+        }
+    }
+
     /**
      * 简单的模式匹配
      */
@@ -619,55 +783,27 @@ public class LocalCacheManager implements CacheManager {
     /**
      * 缓存条目
      */
-    private static class CacheEntry {
+    private static final class CacheEntry {
+        private final String key;
         private final Object value;
-        private final LocalDateTime createTime;
-        private volatile LocalDateTime lastAccessTime;
-        private volatile LocalDateTime expireTime;
-        private volatile long accessCount;
-        
-        public CacheEntry(Object value, LocalDateTime expireTime) {
+        private volatile Instant expireTime;
+        private long frequency;
+        private volatile long lastAccess;
+        private LruGroup group;
+        private int offset;
+
+        private CacheEntry(String key, Object value, Duration duration) {
+            this.key = key;
             this.value = value;
-            this.createTime = LocalDateTime.now();
-            this.lastAccessTime = this.createTime;
-            this.expireTime = expireTime;
-            this.accessCount = 0;
+            this.expireTime = duration == null ? null : Instant.now().plus(duration);
         }
-        
-        public Object getValue() {
-            return value;
-        }
-        
-        public LocalDateTime getCreateTime() {
-            return createTime;
-        }
-        
-        public LocalDateTime getLastAccessTime() {
-            return lastAccessTime;
-        }
-        
-        public LocalDateTime getExpireTime() {
-            return expireTime;
-        }
-        
-        public void setExpireTime(LocalDateTime expireTime) {
-            this.expireTime = expireTime;
-        }
-        
-        public long getAccessCount() {
-            return accessCount;
-        }
-        
-        public void updateAccessTime() {
-            this.lastAccessTime = LocalDateTime.now();
-            this.accessCount++;
-        }
-        
-        public boolean isExpired() {
-            return expireTime != null && LocalDateTime.now().isAfter(expireTime);
+
+        private boolean isExpired() {
+            Instant deadline = expireTime;
+            return deadline != null && Instant.now().isAfter(deadline);
         }
     }
-    
+
     /**
      * 本地缓存配置
      */

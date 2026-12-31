@@ -1,8 +1,10 @@
 package io.nebula.discovery.core;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
  * 负载均衡器接口
@@ -59,25 +61,48 @@ class LoadBalanceContext {
  * 轮询负载均衡器实现
  */
 class RoundRobinLoadBalancer implements LoadBalancer {
-    private final AtomicInteger counter = new AtomicInteger(0);
-    
+    private static final int MAX_GROUPS = 1024;
+    private final LinkedHashMap<ServiceKey, Integer> cursors = new LinkedHashMap<>(16, 0.75f, true);
+
+    private record Endpoint(String id, String cluster, String ip, int port) {}
+
+    private record ServiceKey(String name, String group, Set<Endpoint> anonymous) {
+        static ServiceKey of(List<ServiceInstance> instances) {
+            ServiceInstance first = instances.getFirst();
+            String name = first.getServiceName();
+            String group = first.getGroupName();
+            if (name != null && !name.isBlank()) {
+                return new ServiceKey(name, group, Set.of());
+            }
+            // 手工组装的列表可能没有服务名。地址集合不随排序和健康状态改变。
+            Set<Endpoint> endpoints = instances.stream()
+                    .map(i -> new Endpoint(i.getInstanceId(), i.getClusterName(), i.getIp(), i.getPort()))
+                    .collect(Collectors.toUnmodifiableSet());
+            return new ServiceKey(null, group, endpoints);
+        }
+    }
+
     @Override
     public ServiceInstance choose(List<ServiceInstance> instances) {
         if (instances == null || instances.isEmpty()) {
             return null;
         }
-        
-        // 过滤出可用实例
-        List<ServiceInstance> availableInstances = instances.stream()
-                .filter(ServiceInstance::isAvailable)
-                .toList();
-        
-        if (availableInstances.isEmpty()) {
+        List<ServiceInstance> available = instances.stream().filter(ServiceInstance::isAvailable).toList();
+        if (available.isEmpty()) {
             return null;
         }
-        
-        int index = Math.abs(counter.getAndIncrement()) % availableInstances.size();
-        return availableInstances.get(index);
+        int index = nextIndex(ServiceKey.of(instances), available.size());
+        return available.get(index);
+    }
+
+    private synchronized int nextIndex(ServiceKey key, int size) {
+        // 只保存下一位置，实例数量变化时重新取模，计数不会累积到溢出。
+        int current = cursors.getOrDefault(key, 0) % size;
+        cursors.put(key, (current + 1) % size);
+        if (cursors.size() > MAX_GROUPS) {
+            cursors.pollFirstEntry();
+        }
+        return current;
     }
 }
 

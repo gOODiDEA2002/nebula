@@ -25,7 +25,7 @@ class LocalCacheManagerTest {
     @AfterEach
     void tearDown() {
         if (cacheManager != null) {
-            cacheManager.clear();
+            cacheManager.destroy();
         }
     }
     

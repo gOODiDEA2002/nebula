@@ -109,7 +109,7 @@ class NacosServiceSubscriptionTest {
         
         // 创建模拟的NamingEvent
         Instance instance1 = new Instance();
-        instance1.setServiceName(serviceName);
+
         instance1.setIp("192.168.1.100");
         instance1.setPort(8080);
         instance1.setHealthy(true);
@@ -132,7 +132,10 @@ class NacosServiceSubscriptionTest {
         // 验证通知
         assertThat(received).isTrue();
         assertThat(notifiedServiceName.get()).isEqualTo(serviceName);
-        assertThat(notifiedInstances.get()).hasSize(2);
+        assertThat(notifiedInstances.get()).hasSize(2).allSatisfy(node -> {
+            assertThat(node.getServiceName()).isEqualTo(serviceName);
+            assertThat(node.getGroupName()).isEqualTo("DEFAULT_GROUP");
+        });
         assertThat(notifiedInstances.get().get(0).getIp()).isEqualTo("192.168.1.100");
         assertThat(notifiedInstances.get().get(1).getIp()).isEqualTo("192.168.1.101");
     }

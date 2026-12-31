@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
@@ -49,13 +48,11 @@ class GrpcRpcClientTest {
         clientConfig.setRetryCount(0); // 禁用重试以简化测试
         clientConfig.setNegotiationType("plaintext");
         
-        // 创建客户端但不初始化 channel（因为我们会 mock）
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        
-        // 使用反射注入 mock 对象
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
-        
+        // 通过测试工厂注入，避免替换字段时遗留构造器创建的真实通道。
+        var pool = new GrpcChannelPool(clientConfig, System::nanoTime,
+                address -> new GrpcChannelPool.Entry(address, mockChannel, mockStub));
+        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig, pool);
+
         // Mock channel 行为
         lenient().when(mockChannel.isShutdown()).thenReturn(false);
         lenient().when(mockStub.withDeadlineAfter(anyLong(), any())).thenReturn(mockStub);
@@ -178,17 +175,10 @@ class GrpcRpcClientTest {
      * 测试设置目标地址
      */
     @Test
-    void testSetTargetAddress() throws InterruptedException {
-        // Mock shutdown 链式调用
-        when(mockChannel.shutdown()).thenReturn(mockChannel);
-        when(mockChannel.awaitTermination(anyLong(), any())).thenReturn(true);
-        
-        // 注意：实际的 setTargetAddress 会重新初始化 channel
-        // 这里只测试方法调用不抛异常
+    void testSetTargetAddress() {
         grpcRpcClient.setTargetAddress("http://192.168.1.100:9082");
-        
-        // 验证 channel 的 shutdown 被调用（因为要重新创建）
-        verify(mockChannel, timeout(1000).times(1)).shutdown();
+        assertThat(grpcRpcClient.getServiceAddress("test-service")).isEqualTo("192.168.1.100:9082");
+        verify(mockChannel, times(1)).shutdown();
     }
 
     /**
@@ -257,11 +247,6 @@ class GrpcRpcClientTest {
         clientConfig.setRetryCount(2);
         clientConfig.setRetryInterval(100L);
         
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
-        
         // Mock第一次失败，第二次成功
         RpcResponse successResponse = RpcResponse.newBuilder()
                 .setRequestId("test-request-id")
@@ -295,11 +280,6 @@ class GrpcRpcClientTest {
         clientConfig.setRetryCount(3);
         clientConfig.setRetryInterval(50L);
         
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
-        
         // Mock所有调用都失败
         when(mockStub.call(any(RpcRequest.class)))
                 .thenThrow(new RuntimeException("RPC调用失败"));
@@ -322,11 +302,6 @@ class GrpcRpcClientTest {
     void testRequestTimeout() {
         // 配置短超时
         clientConfig.setRequestTimeout(100L);
-        
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
         
         // Mock超时异常
         when(mockStub.call(any(RpcRequest.class)))
@@ -352,11 +327,6 @@ class GrpcRpcClientTest {
         // 配置重试
         clientConfig.setRetryCount(2);
         clientConfig.setRetryInterval(50L);
-        
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
         
         // Mock UNAVAILABLE异常（网络不可用，应重试）
         RpcResponse successResponse = RpcResponse.newBuilder()

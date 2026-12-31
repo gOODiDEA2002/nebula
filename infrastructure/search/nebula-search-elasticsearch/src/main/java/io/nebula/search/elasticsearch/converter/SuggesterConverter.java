@@ -1,11 +1,10 @@
 package io.nebula.search.elasticsearch.converter;
 
-import co.elastic.clients.elasticsearch._types.query_dsl.QueryBuilders;
+import co.elastic.clients.elasticsearch.core.search.Suggestion;
 import co.elastic.clients.elasticsearch.core.search.Suggester;
 import co.elastic.clients.elasticsearch.core.search.TermSuggester;
 import co.elastic.clients.elasticsearch.core.search.PhraseSuggester;
 import co.elastic.clients.elasticsearch.core.search.CompletionSuggester;
-import co.elastic.clients.elasticsearch.core.search.SuggestFuzziness;
 import io.nebula.search.core.suggestion.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -160,12 +159,27 @@ public class SuggesterConverter {
      * @return Map 格式的建议结果
      */
     public static Map<String, List<String>> parseSuggestionResults(Object suggestResponse) {
-        Map<String, List<String>> result = new HashMap<>();
-        
-        // TODO: 根据实际的 Elasticsearch Java Client API 完善此方法
-        // 当前返回空结果，待确认 SearchResponse.suggest() 的返回类型后再完善
-        logger.warn("parseSuggestionResults is not fully implemented yet");
-        
+        if (!(suggestResponse instanceof Map<?, ?> groups)) {
+            throw new IllegalArgumentException("建议响应必须按名称分组");
+        }
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        for (var group : groups.entrySet()) {
+            if (!(group.getKey() instanceof String name) || !(group.getValue() instanceof List<?> entries)) {
+                throw new IllegalArgumentException("建议分组格式无效");
+            }
+            List<String> texts = new ArrayList<>();
+            for (Object entry : entries) {
+                if (!(entry instanceof Suggestion<?> suggestion)) {
+                    throw new IllegalArgumentException("建议条目格式无效: " + name);
+                }
+                switch (suggestion._kind()) {
+                    case Term -> suggestion.term().options().forEach(option -> texts.add(option.text()));
+                    case Phrase -> suggestion.phrase().options().forEach(option -> texts.add(option.text()));
+                    case Completion -> suggestion.completion().options().forEach(option -> texts.add(option.text()));
+                }
+            }
+            result.put(name, texts);
+        }
         return result;
     }
 }

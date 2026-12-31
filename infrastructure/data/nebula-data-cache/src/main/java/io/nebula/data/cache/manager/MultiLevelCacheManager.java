@@ -11,6 +11,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -43,11 +44,33 @@ public class MultiLevelCacheManager implements CacheManager {
     private final CacheManager l2Cache;    // 远程缓存（L2）
     private final MultiLevelCacheConfig config;
     
-    /**
-     * single-flight 登记表: key -> 正在回源的加载 Future, 跟随线程直接等待结果
-     */
-    private final ConcurrentHashMap<String, CompletableFuture<Object>> inFlightLoads = new ConcurrentHashMap<>();
-    
+    private final ConcurrentHashMap<String, Load> inFlightLoads = new ConcurrentHashMap<>();
+
+    private static final class Load {
+        private final CompletableFuture<Object> result = new CompletableFuture<>();
+        // 只有第一个等待者可接手。其余调用方始终等待同一个最终结果。
+        private final AtomicBoolean hasStandby = new AtomicBoolean();
+        private final CompletableFuture<RuntimeException> handoff = new CompletableFuture<>();
+
+        private RuntimeException awaitHandoff() {
+            return hasStandby.compareAndSet(false, true) ? handoff.join() : null;
+        }
+
+        private Object awaitResult() {
+            try {
+                return result.join();
+            } catch (CompletionException e) {
+                if (e.getCause() instanceof RuntimeException failure) {
+                    throw failure;
+                }
+                if (e.getCause() instanceof Error error) {
+                    throw error;
+                }
+                throw e;
+            }
+        }
+    }
+
     /**
      * 跨节点失效广播器(可选, 由自动配置在 multi-level + Redis 场景注入)
      */
@@ -125,6 +148,10 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public <T> Optional<T> get(String key, Class<T> type) {
+        return read(key, type, false);
+    }
+
+    private <T> Optional<T> read(String key, Class<T> type, boolean recovering) {
         totalRequestCount++;
         
         try {
@@ -153,6 +180,10 @@ public class MultiLevelCacheManager implements CacheManager {
             return Optional.empty();
             
         } catch (Exception e) {
+            // 首次读取沿用缓存不可用时回源的规则。补救时必须先确认缓存确实未命中。
+            if (recovering) {
+                throw e;
+            }
             log.error("Error getting cache key: {}", key, e);
             return Optional.empty();
         }
@@ -243,7 +274,7 @@ public class MultiLevelCacheManager implements CacheManager {
     @Override
     @SuppressWarnings("unchecked")
     public <T> T getOrSet(String key, Class<T> type, Supplier<T> supplier, Duration duration) {
-        Object cached = lookupRaw(key, type);
+        Object cached = lookupRaw(key, type, false);
         if (cached == NULL_HIT) {
             return null;
         }
@@ -251,44 +282,75 @@ public class MultiLevelCacheManager implements CacheManager {
             return (T) cached;
         }
         
-        // 击穿防护(single-flight): 并发同 key miss 只允许一个线程回源, 其余等待其结果
-        CompletableFuture<Object> myLoad = new CompletableFuture<>();
-        CompletableFuture<Object> existing = inFlightLoads.putIfAbsent(key, myLoad);
-        if (existing != null) {
-            try {
-                return (T) existing.join();
-            } catch (CompletionException | CancellationException e) {
-                // 首航线程回源失败: 跟随线程自行回源(不再嵌套 single-flight, 避免级联等待)
-                log.debug("In-flight load failed for key: {}, falling back to direct load", key);
-                return loadAndCache(key, supplier, duration);
-            }
+        Load mine = new Load();
+        Load current = inFlightLoads.putIfAbsent(key, mine);
+        if (current == null) {
+            return load(key, type, supplier, duration, mine, null);
         }
-        
+        RuntimeException failure = current.awaitHandoff();
+        if (failure == null) {
+            return (T) current.awaitResult();
+        }
+        return load(key, type, supplier, duration, current, failure);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T load(String key, Class<T> type, Supplier<T> supplier, Duration duration,
+                       Load load, RuntimeException firstFailure) {
+        boolean callingSupplier = false;
         try {
-            // double-check: 排队期间首航线程可能已把值写入缓存
-            Object recheck = lookupRaw(key, type);
-            if (recheck != null) {
-                T result = recheck == NULL_HIT ? null : (T) recheck;
-                myLoad.complete(result);
-                return result;
+            if (firstFailure != null && Thread.currentThread().isInterrupted()) {
+                throw firstFailure;
             }
-            T value = loadAndCache(key, supplier, duration);
-            myLoad.complete(value);
+            Object cached = lookupRaw(key, type, firstFailure != null);
+            T value;
+            if (cached == null) {
+                callingSupplier = true;
+                value = supplier.get();
+                callingSupplier = false;
+                cacheLoadedValue(key, value, duration);
+            } else {
+                value = cached == NULL_HIT ? null : (T) cached;
+            }
+            load.result.complete(value);
             return value;
-        } catch (Throwable t) {
-            myLoad.completeExceptionally(t);
-            throw t;
+        } catch (Throwable failure) {
+            if (firstFailure == null && callingSupplier && load.hasStandby.get()
+                    && failure instanceof RuntimeException e && canRecover(e)) {
+                load.handoff.complete(e);
+            } else {
+                load.result.completeExceptionally(failure);
+            }
+            throw failure;
         } finally {
-            inFlightLoads.remove(key, myLoad);
+            // 接手时由等待线程负责完成这一轮，旧调用不能移除下一轮的登记。
+            load.handoff.complete(null);
+            if (load.result.isDone()) {
+                inFlightLoads.remove(key, load);
+            }
         }
     }
-    
+
+    private static boolean canRecover(RuntimeException failure) {
+        if (Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (!visited.add(cause) || cause instanceof CancellationException
+                    || cause instanceof InterruptedException || cause instanceof Error) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * 缓存查找: 未命中返回 null; 命中空值哨兵返回 {@link #NULL_HIT}; 否则返回命中的值
      */
-    private Object lookupRaw(String key, Class<?> type) {
+    private Object lookupRaw(String key, Class<?> type, boolean recovering) {
         // 先以 Object 读取: 同时识别空值哨兵与正常值, 避免以业务类型读哨兵触发类型不匹配告警
-        Optional<Object> raw = get(key, Object.class);
+        Optional<Object> raw = read(key, Object.class, recovering);
         if (raw.isEmpty()) {
             return null;
         }
@@ -301,21 +363,19 @@ public class MultiLevelCacheManager implements CacheManager {
             return value;
         }
         // 反序列化产物与目标类型不一致(如 L2 JSON 反序列化出 Map): 走类型感知的 get 让实现层转换
-        return get(key, type).orElse(null);
+        return read(key, type, recovering).orElse(null);
     }
     
     /**
-     * 回源加载并写缓存: 非空值正常写入; null 且启用穿透防护时写短 TTL 空值哨兵
+     * 写入加载结果: 非空值正常写入; null 且启用穿透防护时写短 TTL 空值哨兵
      */
-    private <T> T loadAndCache(String key, Supplier<T> supplier, Duration duration) {
-        T value = supplier.get();
+    private void cacheLoadedValue(String key, Object value, Duration duration) {
         if (value != null) {
             set(key, value, duration);
         } else if (config.isNullCachingEnabled()) {
             set(key, NULL_SENTINEL, config.getNullValueTtl());
             log.debug("Cached null sentinel for key: {} with TTL: {}", key, config.getNullValueTtl());
         }
-        return value;
     }
     
     @Override

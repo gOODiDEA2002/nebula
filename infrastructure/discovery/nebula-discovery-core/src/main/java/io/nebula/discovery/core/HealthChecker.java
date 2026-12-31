@@ -1,6 +1,14 @@
 package io.nebula.discovery.core;
 
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 健康检查器接口
@@ -150,37 +158,63 @@ enum HealthCheckType {
  * HTTP健康检查器实现
  */
 class HttpHealthChecker implements HealthChecker {
+    private static final HttpClient CLIENT = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+
     private final String healthPath;
     private final long timeout;
-    
+
     public HttpHealthChecker(String healthPath, long timeout) {
-        this.healthPath = healthPath != null ? healthPath : "/health";
-        this.timeout = timeout;
+        this.healthPath = healthPath == null || healthPath.isBlank() ? "/health" : healthPath;
+        this.timeout = timeout > 0 ? timeout : HealthChecker.super.getTimeout();
     }
-    
+
     @Override
     public HealthCheckResult check(ServiceInstance instance) {
-        long startTime = System.currentTimeMillis();
-        
+        long started = System.nanoTime();
         try {
-            String url = instance.getAddress() + healthPath;
-            
-            // 这里可以使用 RestTemplate、OkHttp 或其他 HTTP 客户端
-            // 简单实现，实际项目中需要使用具体的HTTP客户端
-            
-            // 模拟HTTP检查
-            // TODO: 实现真正的HTTP健康检查
-            Thread.sleep(10); // 模拟网络延迟
-            
-            long responseTime = System.currentTimeMillis() - startTime;
-            return HealthCheckResult.healthy("HTTP health check passed", responseTime);
-            
+            HttpRequest request = HttpRequest.newBuilder(address(instance))
+                    .timeout(Duration.ofMillis(timeout)).GET().build();
+            HttpResponse<InputStream> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            // 只检查状态码，无须等响应正文接收完毕。
+            try (InputStream ignored = response.body()) {
+                int status = response.statusCode();
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                return status >= 200 && status < 300
+                        ? HealthCheckResult.healthy("HTTP " + status, elapsed)
+                        : HealthCheckResult.unhealthy("HTTP " + status, elapsed);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return HealthCheckResult.exception("HTTP health check interrupted", e);
         } catch (Exception e) {
-            long responseTime = System.currentTimeMillis() - startTime;
             return HealthCheckResult.exception("HTTP health check failed: " + e.getMessage(), e);
         }
     }
-    
+
+    private URI address(ServiceInstance instance) throws URISyntaxException {
+        String scheme = instance.getProtocol();
+        if (scheme == null || scheme.isBlank()) {
+            scheme = "http";
+        }
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            throw new IllegalArgumentException("健康检查只支持 HTTP 和 HTTPS");
+        }
+        int port = instance.getPort();
+        if (port <= 0 || port > 65535 || instance.getIp() == null || instance.getIp().isBlank()) {
+            throw new IllegalArgumentException("实例地址或端口无效");
+        }
+        URI host = new URI(scheme, null, instance.getIp(), port, null, null, null);
+        URI path = new URI(healthPath);
+        if (host.getHost() == null || host.getPort() != port || host.getUserInfo() != null
+                || !host.getRawPath().isEmpty() || !healthPath.startsWith("/") || healthPath.startsWith("//")
+                || path.getRawFragment() != null) {
+            throw new IllegalArgumentException("健康检查目标无效");
+        }
+        return host.resolve(path);
+    }
+
     @Override
     public HealthCheckType getType() {
         return HealthCheckType.HTTP;

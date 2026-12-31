@@ -17,6 +17,9 @@ public class TaskProperties {
      * 任务执行器配置
      */
     private Executor executor = new Executor();
+
+    /** 执行引擎的内存日志，与 XXL-JOB 文件日志分开配置。 */
+    private Log log = new Log();
     
     /**
      * XXL-JOB 配置
@@ -40,6 +43,40 @@ public class TaskProperties {
         this.executor = executor;
     }
     
+    public Log getLog() {
+        return log;
+    }
+
+    public void setLog(Log log) {
+        this.log = log;
+    }
+
+    public static class Log {
+        public static final int DEFAULT_MAX_CHARS = 32_768;
+
+        /** 保留最近完成的任务数，0 表示仅保留执行中的日志。 */
+        private int maxCompleted = 256;
+
+        /** 每份日志的 UTF-16 长度上限，包含截断标记。 */
+        private int maxChars = DEFAULT_MAX_CHARS;
+
+        public int getMaxCompleted() {
+            return maxCompleted;
+        }
+
+        public void setMaxCompleted(int maxCompleted) {
+            this.maxCompleted = maxCompleted;
+        }
+
+        public int getMaxChars() {
+            return maxChars;
+        }
+
+        public void setMaxChars(int maxChars) {
+            this.maxChars = maxChars;
+        }
+    }
+
     public XxlJob getXxlJob() {
         return xxlJob;
     }

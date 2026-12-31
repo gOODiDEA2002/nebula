@@ -16,6 +16,8 @@ import co.elastic.clients.elasticsearch.core.*;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import co.elastic.clients.elasticsearch.core.bulk.OperationType;
+import co.elastic.clients.elasticsearch.core.msearch.MultiSearchResponseItem;
+import co.elastic.clients.elasticsearch.core.msearch.RequestItem;
 import co.elastic.clients.elasticsearch.core.search.*;
 import co.elastic.clients.elasticsearch.indices.*;
 import io.nebula.search.core.CheckedIndexLookup;
@@ -440,27 +442,31 @@ public class ElasticsearchSearchService implements SearchService, CheckedIndexLo
                 .from(query.getFrom())
                 .size(query.getSize()), clazz);
             
-            SearchResult<T> result = new SearchResult<>();
-            result.setTotalHits(response.hits().total() != null ? response.hits().total().value() : 0L);
-            result.setMaxScore(response.hits().maxScore() != null ? response.hits().maxScore().doubleValue() : 0.0);
-            result.setTook(response.took());
-            result.setTimedOut(response.timedOut());
-            result.setDocuments(response.hits().hits().stream()
-                .map(hit -> new SearchDocument<T>(hit.id(), hit.source(), hit.score() != null ? hit.score().doubleValue() : 0.0))
-                .collect(Collectors.toList()));
-            result.setSuccess(true);
-            return result;
-            
+            return searchResult(response);
         } catch (Exception e) {
             logger.error("Failed to search: {}", e.getMessage(), e);
-            SearchResult<T> result = new SearchResult<>();
-            result.setTotalHits(0L);
-            result.setMaxScore(0.0);
-            result.setDocuments(Collections.emptyList());
-            result.setSuccess(false);
-            result.setErrorMessage(e.getMessage());
-            return result;
+            return failedSearch(e.getMessage());
         }
+    }
+
+    private <T> SearchResult<T> searchResult(ResponseBody<T> response) {
+        var hits = response.hits();
+        SearchResult<T> result = SearchResult.success();
+        result.setTotalHits(hits.total() != null ? hits.total().value() : 0L);
+        result.setMaxScore(hits.maxScore() != null ? hits.maxScore().doubleValue() : 0.0);
+        result.setTook(response.took());
+        result.setTimedOut(response.timedOut());
+        result.setDocuments(hits.hits().stream()
+                .map(hit -> new SearchDocument<>(hit.id(), hit.source(), hit.score() != null ? hit.score().doubleValue() : 0.0))
+                .collect(Collectors.toList()));
+        return result;
+    }
+
+    private <T> SearchResult<T> failedSearch(String reason) {
+        SearchResult<T> result = SearchResult.error(reason == null || reason.isBlank() ? "搜索失败" : reason);
+        result.setMaxScore(0.0);
+        result.setDocuments(Collections.emptyList());
+        return result;
     }
 
     @Override
@@ -521,35 +527,16 @@ public class ElasticsearchSearchService implements SearchService, CheckedIndexLo
     @Override
     public SuggestResult suggest(SuggestQuery query) {
         try {
-            String actualIndexName = getActualIndexName(query.getIndices()[0]);
-            
-            // 转换建议器
-            co.elastic.clients.elasticsearch.core.search.Suggester suggester = SuggesterConverter.convert(query.getSuggesters());
-            
+            Suggester suggester = SuggesterConverter.convert(query.getSuggesters());
             if (suggester == null) {
-                logger.warn("No valid suggester found in query");
-                SuggestResult result = new SuggestResult();
-                result.setSuccess(true);
-                result.setSuggestions(Collections.emptyMap());
-                return result;
+                return SuggestResult.success(Collections.emptyMap());
             }
-            
-            // 执行建议查询
+            List<String> indices = actualIndices(query.getIndices());
             SearchResponse<Void> response = client.search(s -> s
-                .index(actualIndexName)
-                .suggest(suggester)
-                .size(0), // 不返回文档，只返回建议结果
-                Void.class
-            );
-            
-            // 解析建议结果
-            Map<String, List<String>> suggestions = SuggesterConverter.parseSuggestionResults(response.suggest());
-            
-            SuggestResult result = new SuggestResult();
-            result.setSuccess(true);
-            result.setSuggestions(suggestions);
-            return result;
-            
+                    .index(indices)
+                    .suggest(suggester)
+                    .size(0), Void.class);
+            return SuggestResult.success(SuggesterConverter.parseSuggestionResults(response.suggest()));
         } catch (Exception e) {
             logger.error("Failed to suggest: {}", e.getMessage(), e);
             SuggestResult result = new SuggestResult();
@@ -562,8 +549,81 @@ public class ElasticsearchSearchService implements SearchService, CheckedIndexLo
 
     @Override
     public List<SearchResult<?>> multiSearch(List<SearchQuery> queries) {
-        // 多重搜索暂不实现
-        return Collections.emptyList();
+        if (queries == null) {
+            throw new IllegalArgumentException("批量查询列表不能为空");
+        }
+        List<SearchResult<?>> results = new ArrayList<>(queries.size());
+        List<RequestItem> requests = new ArrayList<>(queries.size());
+        List<Integer> positions = new ArrayList<>(queries.size());
+        // 本地校验失败的查询不发送，记录其余查询在原列表中的位置。
+        for (SearchQuery query : queries) {
+            try {
+                requests.add(prepareMultiSearchItem(query));
+                positions.add(results.size());
+                results.add(null);
+            } catch (RuntimeException e) {
+                results.add(failedSearch(e.getMessage()));
+            }
+        }
+        if (requests.isEmpty()) {
+            return results;
+        }
+
+        try {
+            var response = client.msearch(MsearchRequest.of(m -> m.searches(requests)), Map.class);
+            var items = response.responses();
+            if (items.size() != requests.size()) {
+                throw new IllegalStateException("批量搜索回执数量不符，发送 " + requests.size() + " 项，收到 " + items.size() + " 项");
+            }
+            for (int i = 0; i < items.size(); i++) {
+                results.set(positions.get(i), multiSearchResult(items.get(i)));
+            }
+        } catch (Exception e) {
+            logger.error("批量搜索失败: {}", e.getMessage(), e);
+            for (int position : positions) {
+                results.set(position, failedSearch(e.getMessage()));
+            }
+        }
+        return results;
+    }
+
+    private RequestItem prepareMultiSearchItem(SearchQuery query) {
+        SearchSpec spec = prepareSearch(query, true);
+        if ((query.getFrom() != null && query.getFrom() < 0) || (query.getSize() != null && query.getSize() < 0)) {
+            throw new IllegalArgumentException("from 和 size 不能为负数");
+        }
+        rejectUnsupportedOption("highlight", query.getHighlight());
+        rejectUnsupportedOption("aggregations", query.getAggregations());
+        rejectUnsupportedOption("source", query.getSource());
+        rejectUnsupportedOption("timeout", query.getTimeout());
+        rejectUnsupportedOption("searchType", query.getSearchType());
+        rejectUnsupportedOption("scroll", query.getScroll());
+        rejectUnsupportedOption("minScore", query.getMinScore());
+        rejectUnsupportedOption("version", query.getVersion());
+        rejectUnsupportedOption("explain", query.getExplain());
+        rejectUnsupportedOption("routing", query.getRouting());
+        rejectUnsupportedOption("preference", query.getPreference());
+        return RequestItem.of(r -> r
+                .header(h -> h.index(spec.indices()))
+                .body(b -> b.query(spec.query()).sort(spec.sort()).from(query.getFrom()).size(query.getSize())));
+    }
+
+    private void rejectUnsupportedOption(String name, Object value) {
+        if (value != null) {
+            throw new IllegalArgumentException("批量搜索暂不支持选项: " + name);
+        }
+    }
+
+    private SearchResult<?> multiSearchResult(MultiSearchResponseItem<?> item) {
+        try {
+            if (item.isFailure()) {
+                var failure = item.failure();
+                return failedSearch(failure.status() + " " + failure.error().type() + ": " + failure.error().reason());
+            }
+            return searchResult(item.result());
+        } catch (RuntimeException e) {
+            return failedSearch(e.getMessage());
+        }
     }
 
     @Override
@@ -772,18 +832,26 @@ public class ElasticsearchSearchService implements SearchService, CheckedIndexLo
 
     private record SearchSpec(List<String> indices, Query query, List<SortOptions> sort) {}
 
-    /** 在发送前统一验证，避免远端异常处理把本地参数错误吞成空结果或计数 0。 */
-    private SearchSpec prepareSearch(SearchQuery query, boolean includeSort) {
-        if (query == null || query.getIndices() == null || query.getIndices().length == 0) {
+    private List<String> actualIndices(String[] names) {
+        if (names == null || names.length == 0) {
             throw new IllegalArgumentException("至少指定一个查询索引");
         }
-        List<String> indices = new ArrayList<>();
-        for (String index : query.getIndices()) {
+        List<String> indices = new ArrayList<>(names.length);
+        for (String index : names) {
             if (index == null || index.isBlank()) {
                 throw new IllegalArgumentException("查询索引名不能为空");
             }
             indices.add(getActualIndexName(index));
         }
+        return indices;
+    }
+
+    /** 在发送前统一验证，避免远端异常处理把本地参数错误吞成空结果或计数 0。 */
+    private SearchSpec prepareSearch(SearchQuery query, boolean includeSort) {
+        if (query == null) {
+            throw new IllegalArgumentException("搜索查询不能为空");
+        }
+        List<String> indices = actualIndices(query.getIndices());
         Query main = query.getQueryBuilder() == null ? null : QueryConverter.convertStrict(query.getQueryBuilder());
         Query effective;
         if (query.getFilterBuilder() != null) {

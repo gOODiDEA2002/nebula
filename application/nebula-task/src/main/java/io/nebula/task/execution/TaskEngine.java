@@ -1,16 +1,21 @@
 package io.nebula.task.execution;
 
 import io.nebula.task.core.*;
-import io.nebula.core.common.exception.BusinessException;
+import io.nebula.task.autoconfigure.TaskProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 任务执行引擎
@@ -23,16 +28,37 @@ public class TaskEngine {
     @Autowired
     private TaskRegistry taskRegistry;
     
-    /**
-     * 线程池执行器
-     */
-    private final ExecutorService threadPool = Executors.newCachedThreadPool(r -> {
-        Thread thread = new Thread(r);
-        thread.setName("nebula-task-" + thread.getId());
-        thread.setDaemon(true);
-        return thread;
-    });
-    
+    private final ExecutorService threadPool;
+    private final int maxCompleted;
+    private final int maxChars;
+    private final LinkedHashSet<Integer> completedLogs = new LinkedHashSet<>();
+
+    public TaskEngine() {
+        this(new TaskProperties());
+    }
+
+    public TaskEngine(TaskProperties properties) {
+        TaskProperties.Executor executor = properties.getExecutor();
+        this.maxCompleted = properties.getLog().getMaxCompleted();
+        this.maxChars = properties.getLog().getMaxChars();
+        if (maxCompleted < 0 || maxChars <= 0) {
+            throw new IllegalArgumentException("nebula.task.log 要求 max-completed >= 0 且 max-chars > 0");
+        }
+        int capacity = executor.getQueueCapacity();
+        String prefix = executor.getThreadNamePrefix();
+        if (capacity < 0 || prefix == null || prefix.isBlank()) {
+            throw new IllegalArgumentException("任务队列容量不能为负，线程名前缀不能为空");
+        }
+        BlockingQueue<Runnable> queue = capacity == 0 ? new SynchronousQueue<>() : new ArrayBlockingQueue<>(capacity);
+        this.threadPool = new ThreadPoolExecutor(executor.getCorePoolSize(), executor.getMaxPoolSize(),
+                executor.getKeepAliveSeconds(), TimeUnit.SECONDS, queue, r -> {
+                    Thread thread = new Thread(r);
+                    thread.setName(prefix + thread.threadId());
+                    thread.setDaemon(true);
+                    return thread;
+                }, new ThreadPoolExecutor.AbortPolicy());
+    }
+
     /**
      * 正在运行的任务
      */
@@ -63,9 +89,8 @@ public class TaskEngine {
         }
         
         // 创建执行上下文
-        DefaultTaskLogger taskLogger = new DefaultTaskLogger(logId, logDateTime);
-        logStorage.put(logId, taskLogger);
-        
+        DefaultTaskLogger taskLogger = new DefaultTaskLogger(logId, logDateTime, maxChars);
+
         TaskContext context = TaskContext.builder()
                 .taskId(String.valueOf(logId))
                 .taskName(taskName)
@@ -77,7 +102,7 @@ public class TaskEngine {
                 .logDateTime(logDateTime)
                 .build();
         
-        return executeTask(executor, context);
+        return executeWithLog(executor, context, taskLogger);
     }
     
     /**
@@ -105,7 +130,7 @@ public class TaskEngine {
         }
 
         try {
-            DefaultTaskLogger taskLogger = new DefaultTaskLogger(logId, logDateTime);
+            DefaultTaskLogger taskLogger = new DefaultTaskLogger(logId, logDateTime, maxChars);
             TaskContext context = TaskContext.builder()
                     .taskId(String.valueOf(logId))
                     .taskName(taskName)
@@ -119,8 +144,7 @@ public class TaskEngine {
 
             threadPool.execute(() -> {
                 try {
-                    logStorage.put(logId, taskLogger);
-                    executeTask(executor, context);
+                    executeWithLog(executor, context, taskLogger);
                 } finally {
                     runningTasks.remove(taskName, execution);
                 }
@@ -128,6 +152,27 @@ public class TaskEngine {
         } catch (RuntimeException | Error failure) {
             runningTasks.remove(taskName, execution);
             throw failure;
+        }
+    }
+
+    private TaskResult executeWithLog(TaskExecutor executor, TaskContext context, DefaultTaskLogger taskLogger) {
+        int id = taskLogger.getLogId();
+        synchronized (completedLogs) {
+            completedLogs.remove(id);
+            logStorage.put(id, taskLogger);
+        }
+        try {
+            return executeTask(executor, context);
+        } finally {
+            synchronized (completedLogs) {
+                // 任务执行期间可能已清理日志，或有另一次执行复用了这个 ID。
+                if (logStorage.get(id) == taskLogger) {
+                    completedLogs.add(id);
+                    if (completedLogs.size() > maxCompleted) {
+                        logStorage.remove(completedLogs.removeFirst());
+                    }
+                }
+            }
         }
     }
 
@@ -242,7 +287,10 @@ public class TaskEngine {
      * @param logId 日志ID
      */
     public void cleanupLog(int logId) {
-        logStorage.remove(logId);
+        synchronized (completedLogs) {
+            completedLogs.remove(logId);
+            logStorage.remove(logId);
+        }
     }
     
     /**
@@ -269,7 +317,7 @@ public class TaskEngine {
      */
     public void shutdown() {
         threadPool.shutdown();
-        logger.info("任务执行引擎已关闭");
+        logger.info("任务执行引擎停止接收新任务，已提交任务继续执行");
     }
     
     /**

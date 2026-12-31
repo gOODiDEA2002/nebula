@@ -1,7 +1,7 @@
 package io.nebula.task.execution;
 
 import io.nebula.task.core.*;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -26,11 +26,11 @@ class TaskEngineTest {
     private TaskRegistry taskRegistry;
     
     @InjectMocks
-    private TaskEngine taskEngine;
+    private TaskEngine taskEngine = new TaskEngine();
     
-    @BeforeEach
-    void setUp() {
-        // TaskEngine 使用 @Autowired 注入 TaskRegistry
+    @AfterEach
+    void shutDownPool() {
+        taskEngine.shutdown();
     }
     
     /**
