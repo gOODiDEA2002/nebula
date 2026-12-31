@@ -18,7 +18,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,10 +57,24 @@ class ControlledWriteToolExecutorTest {
     }
 
     @Test
-    void cancellationAfterPrepareConfirmsNotAppliedWithoutDispatch() {
-        try (var fixture = new Fixture()) {
-            fixture.store.afterPrepare = fixture.context.cancellation()::cancel;
-            var outcome = fixture.execute();
+    void cancellationAfterPrepareConfirmsNotAppliedWithoutDispatch() throws Exception {
+        try (var fixture = new Fixture(); var caller = Executors.newVirtualThreadPerTaskExecutor()) {
+            var cancelled = new CountDownLatch(1);
+            var release = new CompletableFuture<Void>();
+            fixture.store.afterPrepare = () -> {
+                fixture.context.cancellation().cancel();
+                cancelled.countDown();
+                release.join(); // 记录已落库，但 prepare 还未返回。
+            };
+            var pending = caller.submit(fixture::execute);
+            try {
+                assertThat(cancelled.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> pending.get(100, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+            } finally {
+                release.complete(null);
+            }
+            var outcome = pending.get(3, TimeUnit.SECONDS);
 
             assertThat(outcome.result().status()).isEqualTo("CANCELLED");
             assertThat(outcome.effect().state()).isEqualTo(ToolEffectState.NOT_APPLIED);
