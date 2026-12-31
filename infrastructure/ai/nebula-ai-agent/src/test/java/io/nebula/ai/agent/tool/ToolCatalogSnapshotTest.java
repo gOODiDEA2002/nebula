@@ -91,4 +91,19 @@ class ToolCatalogSnapshotTest {
                 Map.of("unknownKeyword", true), SCHEMA, Map.of());
         assertThatThrownBy(() -> catalog(identity(), List.of(invalid))).hasMessage("UNSUPPORTED_SCHEMA_KEYWORD:unknownKeyword");
     }
+
+    @Test
+    void controlledWriteRequiresTheExplicitFactoryAndKeepsTheLegacyConstructorReadOnly() {
+        var write = Descriptor.controlledWrite("replace", "replace.local", "replace_text", "catalog-v1",
+                Set.of("document.write"), DataClass.DELEGATED, "projection-v2", SCHEMA, SCHEMA, Map.of());
+
+        assertThat(write.readOnly()).isFalse();
+        assertThat(write.executionMode()).isEqualTo(ExecutionMode.CONTROLLED_WRITE);
+        assertThat(new Descriptor("read", "read.local", "read_document", "catalog-v1", true,
+                Set.of("read"), DataClass.DELEGATED, "projection-v1", SCHEMA, SCHEMA, Map.of()).executionMode())
+                .isEqualTo(ExecutionMode.READ_ONLY);
+        assertThatThrownBy(() -> new Descriptor("replace", "replace.local", "replace_text", "catalog-v1", true,
+                Set.of("document.write"), DataClass.DELEGATED, "projection-v2", SCHEMA, SCHEMA, Map.of(),
+                ExecutionMode.CONTROLLED_WRITE)).hasMessage("INVALID_EXECUTION_MODE");
+    }
 }

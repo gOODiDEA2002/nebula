@@ -1,140 +1,132 @@
 package io.nebula.data.persistence.readwrite;
 
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.function.Supplier;
 
 /**
- * 数据源上下文持有者
- * 使用ThreadLocal管理当前线程的数据源类型
- * 
- * @author Nebula Framework
- * @since 2.0.0
+ * 线程内的读写路由，嵌套调用退出后恢复上层集群和读写类型。
  */
-@Slf4j
 public class DataSourceContextHolder {
-    
-    private static final ThreadLocal<DataSourceType> CONTEXT = new ThreadLocal<>();
-    
-    /**
-     * 设置数据源类型
-     */
+
+    private static final ThreadLocal<Route> CONTEXT = new ThreadLocal<>();
+
+    record Route(String cluster, DataSourceType type) {
+    }
+
     public static void setDataSourceType(DataSourceType dataSourceType) {
-        if (dataSourceType == null) {
-            log.warn("Trying to set null data source type, ignoring");
-            return;
+        if (dataSourceType != null) {
+            CONTEXT.set(resolve(getClusterName(), dataSourceType, false));
         }
-        
-        log.debug("Setting data source type to: {} for thread: {}", 
-                 dataSourceType, Thread.currentThread().getName());
-        CONTEXT.set(dataSourceType);
     }
-    
-    /**
-     * 获取数据源类型
-     */
+
     public static DataSourceType getDataSourceType() {
-        DataSourceType dataSourceType = CONTEXT.get();
-        log.debug("Getting data source type: {} for thread: {}", 
-                 dataSourceType, Thread.currentThread().getName());
-        return dataSourceType;
+        Route route = CONTEXT.get();
+        return route == null ? null : route.type();
     }
-    
-    /**
-     * 清除数据源类型
-     */
+
+    public static String getClusterName() {
+        Route route = CONTEXT.get();
+        return route == null ? null : route.cluster();
+    }
+
     public static void clearDataSourceType() {
-        log.debug("Clearing data source type for thread: {}", Thread.currentThread().getName());
         CONTEXT.remove();
     }
-    
-    /**
-     * 设置为读数据源
-     */
+
     public static void setRead() {
         setDataSourceType(DataSourceType.READ);
     }
-    
-    /**
-     * 设置为写数据源
-     */
+
     public static void setWrite() {
         setDataSourceType(DataSourceType.WRITE);
     }
-    
-    /**
-     * 检查是否为读数据源
-     */
+
     public static boolean isRead() {
-        return DataSourceType.READ.equals(getDataSourceType());
+        return DataSourceType.READ == getDataSourceType();
     }
-    
-    /**
-     * 检查是否为写数据源
-     */
+
     public static boolean isWrite() {
-        return DataSourceType.WRITE.equals(getDataSourceType());
+        return DataSourceType.WRITE == getDataSourceType();
     }
-    
-    /**
-     * 执行读操作（自动设置和清理上下文）
-     */
-    public static <T> T executeRead(java.util.function.Supplier<T> supplier) {
-        DataSourceType previousType = getDataSourceType();
-        try {
-            setRead();
-            return supplier.get();
-        } finally {
-            if (previousType != null) {
-                setDataSourceType(previousType);
+
+    public static Scope use(String cluster, DataSourceType type, boolean independent) {
+        Route previous = CONTEXT.get();
+        CONTEXT.set(resolve(cluster, type, independent));
+        return () -> {
+            if (previous == null) {
+                CONTEXT.remove();
             } else {
-                clearDataSourceType();
+                CONTEXT.set(previous);
             }
+        };
+    }
+
+    /** 在获取连接前处理传播规则。无显式路由且不需要保护写入时保留外层上下文。 */
+    public static Scope useTransaction(TransactionDefinition tx, String cluster, DataSourceType type) {
+        int propagation = tx == null ? TransactionDefinition.PROPAGATION_SUPPORTS : tx.getPropagationBehavior();
+        boolean write = tx != null && !tx.isReadOnly()
+                && propagation != TransactionDefinition.PROPAGATION_NOT_SUPPORTED
+                && propagation != TransactionDefinition.PROPAGATION_NEVER
+                && (propagation != TransactionDefinition.PROPAGATION_SUPPORTS
+                        || TransactionSynchronizationManager.isActualTransactionActive());
+        if (type == null && !write) {
+            return () -> {};
+        }
+        boolean independent = propagation == TransactionDefinition.PROPAGATION_REQUIRES_NEW
+                || propagation == TransactionDefinition.PROPAGATION_NOT_SUPPORTED;
+        // 隐式写类型保留上下文约定，动态数据源按所选集群的主库取连接。
+        return use(cluster, write && type == DataSourceType.READ ? null : type, independent);
+    }
+
+    private static Route resolve(String cluster, DataSourceType type, boolean independent) {
+        Route bound = independent ? null : DynamicDataSource.boundRoute();
+        if (bound == null) {
+            return new Route(cluster, type);
+        }
+        if (cluster != null && !cluster.equals(bound.cluster())) {
+            throw new IllegalStateException("当前事务已绑定集群 " + bound.cluster() + "，无法切换到 " + cluster);
+        }
+        if (type != DataSourceType.READ && bound.type() == DataSourceType.READ) {
+            throw new IllegalStateException("当前事务已绑定集群 " + bound.cluster() + " 的从库，无法切换为写操作");
+        }
+        return bound;
+    }
+
+    public interface Scope extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    public static <T> T executeRead(Supplier<T> supplier) {
+        try (var ignored = use(getClusterName(), DataSourceType.READ, false)) {
+            return supplier.get();
         }
     }
-    
-    /**
-     * 执行写操作（自动设置和清理上下文）
-     */
-    public static <T> T executeWrite(java.util.function.Supplier<T> supplier) {
-        DataSourceType previousType = getDataSourceType();
-        try {
-            setWrite();
+
+    public static <T> T executeWrite(Supplier<T> supplier) {
+        try (var ignored = use(getClusterName(), DataSourceType.WRITE, false)) {
             return supplier.get();
-        } finally {
-            if (previousType != null) {
-                setDataSourceType(previousType);
-            } else {
-                clearDataSourceType();
-            }
         }
     }
-    
-    /**
-     * 执行读操作（无返回值）
-     */
+
     public static void executeRead(Runnable runnable) {
         executeRead(() -> {
             runnable.run();
             return null;
         });
     }
-    
-    /**
-     * 执行写操作（无返回值）
-     */
+
     public static void executeWrite(Runnable runnable) {
         executeWrite(() -> {
             runnable.run();
             return null;
         });
     }
-    
-    /**
-     * 获取当前上下文信息（用于调试）
-     */
+
     public static String getContextInfo() {
-        DataSourceType type = getDataSourceType();
-        return String.format("Thread: %s, DataSourceType: %s", 
-                           Thread.currentThread().getName(), 
-                           type != null ? type : "null");
+        return String.format("Thread: %s, DataSourceType: %s, Cluster: %s",
+                Thread.currentThread().getName(), getDataSourceType(), getClusterName());
     }
 }

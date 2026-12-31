@@ -8,6 +8,8 @@ import io.nebula.ai.agent.model.TerminalDecision;
 import io.nebula.ai.agent.schema.ProtocolCodec;
 import io.nebula.ai.agent.schema.ProtocolJson;
 import io.nebula.ai.agent.tool.ToolResultLimits;
+import io.nebula.ai.agent.tool.ToolEffectReference;
+import io.nebula.ai.agent.tool.ToolEffectState;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -30,7 +32,14 @@ public final class SnapshotCapacity {
     }
 
     public static void requireReceipts(AgentRunSnapshot snapshot, List<ToolResultLimits> limits, AgentExecutionContext context) {
-        if ((long) snapshot.artifacts().size() + limits.size() + 1 > 128 || snapshot.revision() >= EventPosition.MAX_REVISION) throw exceeded();
+        requireReceipts(snapshot, limits, 0, context);
+    }
+
+    public static void requireReceipts(AgentRunSnapshot snapshot, List<ToolResultLimits> limits,
+                                       int effectReferences, AgentExecutionContext context) {
+        if (effectReferences < 0 || effectReferences > limits.size()) throw exceeded();
+        if ((long) snapshot.artifacts().size() + limits.size() + effectReferences + 1 > 128
+                || snapshot.revision() >= EventPosition.MAX_REVISION) throw exceeded();
         var tree = (ObjectNode) JSON.readTree(ProtocolCodec.write(snapshot));
         boundMutableMetadata(tree);
         var failure = new TerminalDecision("1.0", "CANCELLED", "SNAPSHOT_LIMIT", List.of(), List.of());
@@ -42,6 +51,13 @@ public final class SnapshotCapacity {
         for (var limit : limits) {
             if (payloadOverhead + limit.resultBytes() > ProtocolJson.MAX_PAYLOAD_BYTES) throw exceeded();
             required += receiptOverhead + limit.resultBytes() + 1;
+        }
+        if (effectReferences > 0) {
+            var reference = new ToolEffectReference("2.0", "0".repeat(64), MAX_ID_BYTES, MAX_ID_BYTES, MAX_ID_BYTES,
+                    MAX_ID_BYTES, "0".repeat(64), "0".repeat(64), "0".repeat(64), "0".repeat(64),
+                    ToolEffectState.UNKNOWN, EventPosition.MAX_REVISION, "9999-12-31T23:59:59.999999999Z", MAX_ID_BYTES);
+            long effectBytes = artifactBytes(RuntimeArtifacts.effect(reference, context)) + 1;
+            required += effectBytes * effectReferences;
         }
         if (required > ProtocolJson.MAX_ENVELOPE_BYTES) throw exceeded();
     }

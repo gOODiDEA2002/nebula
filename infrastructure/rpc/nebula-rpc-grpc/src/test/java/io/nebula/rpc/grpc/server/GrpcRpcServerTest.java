@@ -57,32 +57,10 @@ class GrpcRpcServerTest {
     }
 
     /**
-     * 测试RPC服务注册
-     */
-    @Test
-    void testRegisterService() {
-        // 验证服务已注册（通过调用来验证）
-        RpcRequest request = RpcRequest.newBuilder()
-                .setRequestId("test-request-1")
-                .setServiceName(TestRpcService.class.getName())
-                .setMethodName("sayHello")
-                .addParameterTypes(String.class.getName())
-                .addParameters("\"World\"")
-                .setTimestamp(System.currentTimeMillis())
-                .build();
-        
-        grpcRpcServer.call(request, mockResponseObserver);
-        
-        // 验证 response 被发送
-        verify(mockResponseObserver, times(1)).onNext(any(RpcResponse.class));
-        verify(mockResponseObserver, times(1)).onCompleted();
-    }
-
-    /**
      * 测试处理RPC请求（成功场景）
      */
     @Test
-    void testHandleRequestSuccess() throws Exception {
+    void testHandleRequestSuccess() {
         // 准备请求
         RpcRequest request = RpcRequest.newBuilder()
                 .setRequestId("test-request-2")
@@ -103,7 +81,10 @@ class GrpcRpcServerTest {
         // 验证响应
         RpcResponse response = responseCaptor.getValue();
         assertThat(response.getSuccess()).isTrue();
-        assertThat(response.getResult()).contains("Hello, Test");
+        assertThat(response.getResult()).isEqualTo("\"Hello, Test\"");
+        assertThat(response.getRequestId()).isEqualTo(request.getRequestId());
+        assertThat(response.getTimestamp()).isPositive();
+        verify(mockResponseObserver).onCompleted();
     }
 
     /**
@@ -246,56 +227,6 @@ class GrpcRpcServerTest {
     }
 
     /**
-     * 测试响应包含时间戳
-     */
-    @Test
-    void testResponseContainsTimestamp() {
-        // 准备请求
-        RpcRequest request = RpcRequest.newBuilder()
-                .setRequestId("test-request-7")
-                .setServiceName(TestRpcService.class.getName())
-                .setMethodName("sayHello")
-                .addParameterTypes(String.class.getName())
-                .addParameters("\"Test\"")
-                .setTimestamp(System.currentTimeMillis())
-                .build();
-        
-        // 执行调用
-        grpcRpcServer.call(request, mockResponseObserver);
-        
-        // 捕获响应
-        ArgumentCaptor<RpcResponse> responseCaptor = ArgumentCaptor.forClass(RpcResponse.class);
-        verify(mockResponseObserver).onNext(responseCaptor.capture());
-        
-        // 验证响应包含时间戳
-        RpcResponse response = responseCaptor.getValue();
-        assertThat(response.getTimestamp()).isGreaterThan(0);
-    }
-
-    // ========== 服务自动注册测试 ==========
-
-    /**
-     * 测试服务自动发现和注册
-     * 场景：@RpcService 标注的Bean被自动扫描并注册
-     * 验证：serviceRegistry 包含正确的服务名称和实例
-     */
-    @Test
-    void testAutoServiceDiscovery() {
-        // Given: setUp() 已经触发了服务注册
-        
-        // When: 通过反射获取 serviceRegistry
-        @SuppressWarnings("unchecked")
-        Map<String, Object> serviceRegistry = (Map<String, Object>) 
-            ReflectionTestUtils.getField(grpcRpcServer, "serviceRegistry");
-        
-        // Then: 验证服务已注册
-        assertThat(serviceRegistry).isNotNull();
-        assertThat(serviceRegistry).containsKey(TestRpcService.class.getName());
-        assertThat(serviceRegistry.get(TestRpcService.class.getName()))
-            .isInstanceOf(TestRpcServiceImpl.class);
-    }
-
-    /**
      * 测试接口自动推导
      * 场景：@RpcService 没有指定接口，自动查找标注了 @RpcClient 的接口
      * 验证：服务名称使用接口的全限定名
@@ -311,7 +242,7 @@ class GrpcRpcServerTest {
         
         // Then: 验证服务名称是接口的全限定名（而非实现类的名称）
         String expectedServiceName = TestRpcService.class.getName();
-        assertThat(serviceRegistry).containsKey(expectedServiceName);
+        assertThat(serviceRegistry.get(expectedServiceName)).isInstanceOf(TestRpcServiceImpl.class);
         
         // 验证不包含实现类的名称
         String implClassName = TestRpcServiceImpl.class.getName();
@@ -349,34 +280,5 @@ class GrpcRpcServerTest {
         assertThat(serviceRegistry).hasSize(1); // 同一个接口名，只有一个entry
     }
 
-    /**
-     * 测试服务注册后的实际调用
-     * 场景：通过注册的服务名调用方法
-     * 验证：调用能正确路由到对应的服务实例
-     */
-    @Test
-    void testServiceCallAfterRegistration() {
-        // Given: 服务已注册（setUp中完成）
-        
-        // When: 通过服务名调用方法
-        RpcRequest request = RpcRequest.newBuilder()
-                .setRequestId("test-auto-registration")
-                .setServiceName(TestRpcService.class.getName()) // 使用接口名
-                .setMethodName("sayHello")
-                .addParameterTypes(String.class.getName())
-                .addParameters("\"AutoDiscovery\"")
-                .setTimestamp(System.currentTimeMillis())
-                .build();
-        
-        grpcRpcServer.call(request, mockResponseObserver);
-        
-        // Then: 验证调用成功
-        ArgumentCaptor<RpcResponse> responseCaptor = ArgumentCaptor.forClass(RpcResponse.class);
-        verify(mockResponseObserver).onNext(responseCaptor.capture());
-        
-        RpcResponse response = responseCaptor.getValue();
-        assertThat(response.getSuccess()).isTrue();
-        assertThat(response.getResult()).contains("Hello, AutoDiscovery");
-    }
 }
 

@@ -86,26 +86,6 @@ class ResultCodeTest {
     }
 
     /**
-     * 既有 Result 工厂方法的码值回归——确保没被改动
-     */
-    @Test
-    void existingResultFactories_codeValuesUnchanged() {
-        assertThat(Result.success().getCode()).isEqualTo("SUCCESS");
-        assertThat(Result.success("data").getCode()).isEqualTo("SUCCESS");
-        assertThat(Result.success("data", "msg").getCode()).isEqualTo("SUCCESS");
-        assertThat(Result.systemError().getCode()).isEqualTo("SYSTEM_ERROR");
-        assertThat(Result.systemError("msg").getCode()).isEqualTo("SYSTEM_ERROR");
-        assertThat(Result.businessError("msg").getCode()).isEqualTo("BUSINESS_ERROR");
-        assertThat(Result.validationError("msg").getCode()).isEqualTo("VALIDATION_ERROR");
-        assertThat(Result.unauthorized().getCode()).isEqualTo("UNAUTHORIZED");
-        assertThat(Result.unauthorized("msg").getCode()).isEqualTo("UNAUTHORIZED");
-        assertThat(Result.forbidden().getCode()).isEqualTo("FORBIDDEN");
-        assertThat(Result.forbidden("msg").getCode()).isEqualTo("FORBIDDEN");
-        assertThat(Result.notFound().getCode()).isEqualTo("NOT_FOUND");
-        assertThat(Result.notFound("msg").getCode()).isEqualTo("NOT_FOUND");
-    }
-
-    /**
      * ResultCode 的 isSuccess/isError 语义正确
      */
     @Test

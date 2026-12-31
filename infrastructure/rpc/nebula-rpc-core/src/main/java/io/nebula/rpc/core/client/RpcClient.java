@@ -1,5 +1,6 @@
 package io.nebula.rpc.core.client;
 
+import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -18,6 +19,11 @@ public interface RpcClient {
      * @return 调用结果
      */
     <T> T call(Class<?> serviceClass, String methodName, Object... args);
+
+    /** 声明式代理保留接口方法签名。仅支持按名调用的已有客户端沿用原入口。 */
+    default <T> T callWithMethod(Class<?> serviceClass, Method method, Object... args) {
+        return call(serviceClass, method.getName(), args);
+    }
     
     /**
      * 异步调用

@@ -1,0 +1,9 @@
+{
+  "catalogRevision": "atlas-demo-20260918",
+  "releases": [
+    {"releaseRef":"atlas-1.4.0","product":"Atlas SDK","version":"1.4.0","channel":"stable"},
+    {"releaseRef":"atlas-1.4.2","product":"Atlas SDK","version":"1.4.2","channel":"stable"},
+    {"releaseRef":"atlas-1.5.0-beta.1","product":"Atlas SDK","version":"1.5.0-beta.1","channel":"prerelease"},
+    {"releaseRef":"atlas-2.0.0","product":"Atlas SDK","version":"2.0.0","channel":"stable"}
+  ]
+}

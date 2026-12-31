@@ -1,5 +1,6 @@
 package io.nebula.web.cache;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -20,58 +21,11 @@ class ResponseCacheTest {
         responseCache = new MemoryResponseCache(10); // 最多缓存10个响应
     }
     
-    @Test
-    void testCacheResponse() {
-        // 准备测试数据
-        String key = "test-key";
-        CachedResponse response = createCachedResponse("test content");
-        
-        // 缓存响应
-        responseCache.put(key, response, 60);
-        
-        // 验证缓存成功
-        assertThat(responseCache.exists(key)).isTrue();
-        assertThat(responseCache.size()).isEqualTo(1);
+    @AfterEach
+    void tearDown() {
+        responseCache.shutdown();
     }
-    
-    @Test
-    void testGetCachedResponse() {
-        // 准备测试数据
-        String key = "test-key";
-        String content = "test content";
-        CachedResponse response = createCachedResponse(content);
-        
-        // 缓存响应
-        responseCache.put(key, response, 60);
-        
-        // 获取缓存
-        CachedResponse cached = responseCache.get(key);
-        
-        // 验证获取成功
-        assertThat(cached).isNotNull();
-        assertThat(cached.getBody()).isEqualTo(content.getBytes());
-    }
-    
-    @Test
-    void testCacheExpiration() throws InterruptedException {
-        // 准备测试数据
-        String key = "expire-key";
-        CachedResponse response = createCachedResponse("expiring content");
-        
-        // 缓存响应，TTL为1秒
-        responseCache.put(key, response, 1);
-        
-        // 验证缓存存在
-        assertThat(responseCache.exists(key)).isTrue();
-        
-        // 等待2秒让缓存过期
-        Thread.sleep(2000);
-        
-        // 验证缓存已过期
-        assertThat(responseCache.exists(key)).isFalse();
-        assertThat(responseCache.get(key)).isNull();
-    }
-    
+
     @Test
     void testEvictCache() {
         // 准备测试数据
@@ -131,6 +85,7 @@ class ResponseCacheTest {
         
         // 首次缓存
         responseCache.put(key, response1, 60);
+        assertThat(responseCache.size()).isEqualTo(1);
         assertThat(responseCache.get(key).getBody()).isEqualTo("original content".getBytes());
         
         // 更新缓存

@@ -1,6 +1,7 @@
 package io.nebula.ai.spring.vectorstore;
 
 import io.nebula.ai.core.embedding.EmbeddingService;
+import io.nebula.ai.core.exception.VectorStoreException;
 import io.nebula.ai.core.model.Document;
 import io.nebula.ai.core.model.SearchResult;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,11 +12,13 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.filter.Filter;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
@@ -165,7 +168,6 @@ class SpringAIVectorStoreServiceTest {
         SearchResult result = vectorStoreService.search(query, topK);
 
         // Then: 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getDocuments()).hasSize(2);
         assertThat(result.getTotalFound()).isEqualTo(2);
         assertThat(result.getQuery()).isEqualTo(query);
@@ -184,6 +186,34 @@ class SpringAIVectorStoreServiceTest {
         SearchRequest capturedRequest = captor.getValue();
         assertThat(capturedRequest.getQuery()).isEqualTo(query);
         assertThat(capturedRequest.getTopK()).isEqualTo(topK);
+    }
+
+    @Test
+    void customStoreReceivesTypedEqualityAndDoesNotRetryRejectedFilters() {
+        when(vectorStore.similaritySearch(any(SearchRequest.class)))
+                .thenThrow(new IllegalArgumentException("unsupported"));
+        var conditions = new java.util.LinkedHashMap<String, Object>();
+        conditions.put("revision", 9007199254740993L);
+        conditions.put("live", true);
+        assertThatThrownBy(() -> vectorStoreService.search("q", 2, conditions))
+                .isInstanceOf(VectorStoreException.class).hasMessageContaining("unsupported");
+        var request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        assertThat(request.getValue().getFilterExpression()).isEqualTo(new Filter.Expression(Filter.ExpressionType.AND,
+                new Filter.Expression(Filter.ExpressionType.EQ, new Filter.Key("revision"), new Filter.Value(9007199254740993L)),
+                new Filter.Expression(Filter.ExpressionType.EQ, new Filter.Key("live"), new Filter.Value(true))));
+        verifyNoMoreInteractions(vectorStore);
+    }
+
+    @Test
+    void invalidFiltersNeverReachStore() {
+        for (var filter : List.<Map<String, Object>>of(Map.of(" ", 1), Map.of("$or", true),
+                java.util.Collections.singletonMap("key", null), Map.of("key", List.of(1)),
+                Map.of("key", Double.NaN), Map.of("key", Float.POSITIVE_INFINITY))) {
+            assertThatThrownBy(() -> vectorStoreService.search("q", 1, filter))
+                    .isInstanceOf(VectorStoreException.class).hasMessageContaining("不支持的向量过滤条件");
+        }
+        verifyNoInteractions(vectorStore);
     }
 
     /**
@@ -216,7 +246,6 @@ class SpringAIVectorStoreServiceTest {
         SearchResult result = vectorStoreService.search(query, topK, filter);
 
         // Then: 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getDocuments()).hasSize(1);
 
         // 验证 filterExpression 被正确构建
@@ -224,7 +253,6 @@ class SpringAIVectorStoreServiceTest {
         verify(vectorStore).similaritySearch(captor.capture());
 
         SearchRequest capturedRequest = captor.getValue();
-        assertThat(capturedRequest.getFilterExpression()).isNotNull();
         // 过滤表达式应该存在（具体格式由 Spring AI 实现）
         assertThat(capturedRequest.getFilterExpression().toString()).contains("category");
         assertThat(capturedRequest.getFilterExpression().toString()).contains("status");

@@ -7,6 +7,7 @@ import io.nebula.ai.rag.retriever.RagSearchDocument;
 import io.nebula.search.core.SearchService;
 import io.nebula.search.core.model.DocumentResult;
 import io.nebula.search.core.model.IndexMapping;
+import io.nebula.search.core.model.IndexResult;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -39,6 +40,7 @@ class SearchServiceIndexSinkTest {
     void upsert_createsIndexThenWritesEachChunk() {
         SearchService searchService = mock(SearchService.class);
         when(searchService.indexExists(INDEX)).thenReturn(false);
+        when(searchService.createIndex(eq(INDEX), any())).thenReturn(IndexResult.success(INDEX));
         when(searchService.indexDocument(eq(INDEX), anyString(), any())).thenReturn(ok());
         SearchServiceIndexSink sink = new SearchServiceIndexSink(searchService, INDEX,
                 "ik_max_word", "ik_smart");
@@ -80,6 +82,8 @@ class SearchServiceIndexSinkTest {
         when(searchService.indexExists(INDEX)).thenReturn(true);
         SearchServiceIndexSink sink = new SearchServiceIndexSink(searchService, INDEX, "standard", "standard");
 
+        when(searchService.bulkDeleteDocuments(eq(INDEX), anyList()))
+                .thenReturn(IndexSinkOutcomeTest.result(true, 2, 2, 0));
         sink.delete("doc-1", List.of("doc-1#0", "doc-1#1"));
 
         verify(searchService).bulkDeleteDocuments(INDEX, List.of("doc-1#0", "doc-1#1"));

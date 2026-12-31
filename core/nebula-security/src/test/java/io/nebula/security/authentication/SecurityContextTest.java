@@ -29,7 +29,6 @@ class SecurityContextTest {
         SecurityContext.setAuthentication(authentication);
         
         Authentication result = SecurityContext.getAuthentication();
-        assertThat(result).isNotNull();
         assertThat(result).isEqualTo(authentication);
     }
     
@@ -42,7 +41,6 @@ class SecurityContextTest {
         SecurityContext.setAuthentication(authentication);
         
         Authentication result = SecurityContext.getAuthentication();
-        assertThat(result).isNotNull();
         assertThat(result.getPrincipal()).isEqualTo(principal);
     }
     

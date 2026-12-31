@@ -5,20 +5,30 @@ import io.nebula.ai.core.exception.VectorStoreException;
 import io.nebula.ai.core.model.Document;
 import io.nebula.ai.core.model.SearchRequest;
 import io.nebula.ai.core.model.SearchResult;
+import io.nebula.ai.core.vectorstore.CheckedBatchUpsert;
 import io.nebula.ai.core.vectorstore.VectorStoreService;
 import io.nebula.ai.spring.config.VectorStoreProperties;
 
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -30,14 +40,20 @@ import java.util.stream.Collectors;
  * @since 2.0.0
  */
 @ConditionalOnMissingBean(name = "vectorStoreService")
-public class SpringAIVectorStoreService implements VectorStoreService {
+public class SpringAIVectorStoreService implements VectorStoreService, CheckedBatchUpsert {
 
     private static final Logger log = LoggerFactory.getLogger(SpringAIVectorStoreService.class);
+
+    private static final int READ_BATCH_SIZE = 128;
 
     private final VectorStore vectorStore;
     private final EmbeddingService embeddingService;
     private final VectorStoreProperties properties;
-    private final String collectionName;
+    private final NativeVectorStore nativeStore;
+    private final QdrantIdMappingVectorStore mapping;
+
+    @Value("${nebula.ai.rag.indexing.reindex.vector-alias:}")
+    private String reindexAlias = "";
 
     @Autowired
     public SpringAIVectorStoreService(
@@ -47,7 +63,9 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         this.vectorStore = vectorStore;
         this.embeddingService = embeddingService;
         this.properties = properties;
-        this.collectionName = "nebula-documents"; // 默认集合名称
+        this.mapping = vectorStore instanceof QdrantIdMappingVectorStore mapped ? mapped : null;
+        VectorStore backend = mapping == null ? vectorStore : mapping.getDelegate();
+        this.nativeStore = backend instanceof NativeVectorStore supported ? supported : null;
         
         log.info("初始化 SpringAIVectorStoreService - 批处理: {}, 批大小: {}, 重试: {}, 最大重试: {}",
                 properties.isBatchingEnabled(), properties.getBatchSize(),
@@ -72,6 +90,32 @@ public class SpringAIVectorStoreService implements VectorStoreService {
     }
 
     @Override
+    public boolean upsert(Document document) {
+        return nativeStore instanceof NativeChromaVectorStore ? update(document) : add(document);
+    }
+
+    @Override
+    public void upsertChecked(List<Document> documents, Consumer<String> onSuccess) {
+        if (nativeStore instanceof NativeQdrantVectorStore qdrant) {
+            var points = documents.stream().map(this::convertToSpringDocument).map(this::pointDocument).toList();
+            var write = qdrant.prepareAdd(points, mapping);
+            for (int i = 0; i < points.size(); i++) {
+                write.accept(List.of(points.get(i)));
+                onSuccess.accept(documents.get(i).getId());
+            }
+        } else {
+            for (var document : documents) {
+                if (!upsert(document)) throw new VectorStoreException("向量写入失败: " + document.getId());
+                onSuccess.accept(document.getId());
+            }
+        }
+    }
+
+    private org.springframework.ai.document.Document pointDocument(org.springframework.ai.document.Document document) {
+        return mapping == null ? document : mapping.toPointDocument(document);
+    }
+
+    @Override
     public int addAll(List<Document> documents) {
         try {
             log.debug("批量添加文档到向量存储: {} 条", documents.size());
@@ -80,10 +124,15 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                     .map(this::convertToSpringDocument)
                     .collect(Collectors.toList());
 
+            Consumer<List<org.springframework.ai.document.Document>> write = vectorStore::add;
+            if (nativeStore instanceof NativeQdrantVectorStore qdrant) {
+                springDocuments = springDocuments.stream().map(this::pointDocument).toList();
+                write = qdrant.prepareAdd(springDocuments, mapping);
+            }
             // 检查是否启用批处理
             if (!properties.isBatchingEnabled() || documents.size() <= properties.getBatchSize()) {
                 // 不启用批处理或文档数量小于批大小，直接添加
-                addWithRetry(springDocuments);
+                addWithRetry(springDocuments, write);
                 return documents.size();
             }
 
@@ -101,7 +150,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                         batch.size());
                 
                 // 带重试的添加操作
-                addWithRetry(batch);
+                addWithRetry(batch, write);
                 totalProcessed += batch.size();
                 
                 // 批次间延迟
@@ -129,11 +178,12 @@ public class SpringAIVectorStoreService implements VectorStoreService {
      * @param documents Spring AI 文档列表
      * @throws VectorStoreException 所有重试失败后抛出
      */
-    private void addWithRetry(List<org.springframework.ai.document.Document> documents) throws VectorStoreException {
+    private void addWithRetry(List<org.springframework.ai.document.Document> documents,
+                              Consumer<List<org.springframework.ai.document.Document>> write) throws VectorStoreException {
         if (!properties.isRetryEnabled()) {
             // 不启用重试，直接添加
             log.debug("重试未启用，直接添加 {} 个文档", documents.size());
-            vectorStore.add(documents);
+            write.accept(documents);
             return;
         }
         
@@ -147,7 +197,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                 log.debug("尝试添加文档 (第 {}/{} 次), 文档数量: {}", attempt, maxAttempts, documents.size());
                 
                 // 调用向量存储添加文档
-                vectorStore.add(documents);
+                write.accept(documents);
                 
                 long attemptElapsedTime = System.currentTimeMillis() - attemptStartTime;
                 if (attempt > 1) {
@@ -160,6 +210,8 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                 }
                 return; // 成功，直接返回
                 
+            } catch (NativeQdrantVectorStore.TargetChanged e) {
+                throw e;
             } catch (Exception e) {
                 lastException = e;
                 long attemptElapsedTime = System.currentTimeMillis() - attemptStartTime;
@@ -214,39 +266,95 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public Document get(String id) {
-        try {
-            log.debug("根据ID获取文档: {}", id);
-            
-            // Spring AI VectorStore 没有直接的get方法
-            // 这里通过搜索ID来实现（需要将ID作为元数据存储）
-            String sanitizedId = id.replace("'", "\\'");
-            org.springframework.ai.vectorstore.SearchRequest springRequest =
-                org.springframework.ai.vectorstore.SearchRequest.builder()
-                    .query("dummy")
-                    .topK(1)
-                    .filterExpression("id == '" + sanitizedId + "'")
-                    .build();
-            
-            List<org.springframework.ai.document.Document> results = vectorStore.similaritySearch(springRequest);
-            
-            if (results.isEmpty()) {
-                return null;
-            }
-            
-            return convertToNebulaDocument(results.get(0));
-
-        } catch (Exception e) {
-            log.error("获取文档失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("获取文档失败: " + e.getMessage(), e);
-        }
+        requireId(id);
+        List<Document> found = getAll(List.of(id));
+        return found.isEmpty() ? null : found.getFirst();
     }
 
     @Override
     public List<Document> getAll(List<String> ids) {
-        return ids.stream()
-                .map(this::get)
-                .filter(doc -> doc != null)
-                .collect(Collectors.toList());
+        if (ids == null) {
+            throw new IllegalArgumentException("向量文档 ID 列表不能为空");
+        }
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        NativeVectorStore backend = requireNativeStore();
+        boolean nativeUuid = nativeUuidMode();
+        Map<String, String> requested = new LinkedHashMap<>();
+        List<String> lookup = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            requireId(id);
+            String nativeId = mapping == null ? backend.nativeId(id) : mapping.toPointId(id);
+            lookup.add(nativeId);
+            String previous = requested.putIfAbsent(nativeId, id);
+            if (!nativeUuid && previous != null && !previous.equals(id)) {
+                throw new VectorStoreException("多个业务 ID 指向同一向量主键: " + nativeId);
+            }
+        }
+
+        List<String> keys = new ArrayList<>(requested.keySet());
+        Map<String, NativeVectorStore.Row> found = new HashMap<>();
+        try {
+            for (int i = 0; i < keys.size(); i += READ_BATCH_SIZE) {
+                var batch = keys.subList(i, Math.min(i + READ_BATCH_SIZE, keys.size()));
+                var pending = new HashSet<>(batch);
+                for (var row : backend.read(batch)) {
+                    String key = nativeUuid ? backend.nativeId(row.id()) : row.id();
+                    String id = requested.get(key);
+                    if (!pending.remove(key)) {
+                        throw new VectorStoreException("向量库返回了未请求或重复的主键: " + row.id());
+                    }
+                    if (nativeUuid) nativeSearchId(key, row.metadata());
+                    else if (mapping == null) verifyId(row, "nebula_id", id);
+                    else if (!id.equals(mapping.verifiedId(key, row.metadata()))) {
+                        throw new VectorStoreException("文档身份冲突: " + key);
+                    }
+                    found.put(key, row);
+                }
+            }
+        } catch (VectorStoreException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new VectorStoreException("按主键读取向量文档失败: " + getCollectionName(), e);
+        }
+        List<Document> result = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i++) {
+            var row = found.get(lookup.get(i));
+            if (row != null) {
+                result.add(Document.builder().id(ids.get(i)).content(row.content()).metadata(row.metadata()).build());
+            }
+        }
+        return result;
+    }
+
+    private boolean nativeUuidMode() {
+        return mapping == null && nativeStore instanceof NativeQdrantVectorStore;
+    }
+
+    // 物理 UUID 按规范形式核对。搜索保留写入时的拼写，数值点仍按原值校验。
+    private String nativeSearchId(String pointId, Map<String, Object> metadata) {
+        return ((NativeQdrantVectorStore) nativeStore).verifiedId(pointId, metadata);
+    }
+
+    private static void verifyId(NativeVectorStore.Row row, String field, String id) {
+        Object original = row.metadata().get(field);
+        if (original != null && !id.equals(original)) {
+            throw new VectorStoreException("文档身份冲突: " + row.id() + ", " + field);
+        }
+    }
+
+    private static void requireId(String id) {
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("向量文档 ID 不能为空");
+        }
+    }
+
+    private NativeVectorStore requireNativeStore() {
+        if (nativeStore == null) {
+            throw new VectorStoreException("当前向量存储未提供精确操作能力: " + vectorStore.getClass().getName());
+        }
+        return nativeStore;
     }
 
     @Override
@@ -280,40 +388,132 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public int deleteByFilter(Map<String, Object> filter) {
-        // Spring AI VectorStore 目前不支持按过滤条件批量删除
-        // 需要先搜索再删除
-        try {
-            log.debug("按过滤条件删除文档: {}", filter);
-
-            SearchResult searchResult = search(SearchRequest.builder()
-                    .query("*")
-                    .filter(filter)
-                    .topK(10000) // 设置一个大的值来获取所有匹配的文档
-                    .build());
-
-            List<String> idsToDelete = searchResult.getDocumentIds();
-            return deleteAll(idsToDelete);
-
-        } catch (Exception e) {
-            log.error("按过滤条件删除文档失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("按过滤条件删除文档失败: " + e.getMessage(), e);
+        var snapshot = validatedFilter(filter);
+        if (snapshot.isEmpty()) {
+            throw new IllegalArgumentException("向量删除条件不能为空");
         }
+        return execute("无法确认向量删除目标或匹配数量",
+                () -> requireNativeStore().select(snapshot).deleteAndVerify());
+    }
+
+    private static Map<String, Object> validatedFilter(Map<String, Object> filter) {
+        Map<String, Object> snapshot = filter == null ? Map.of() : new LinkedHashMap<>(filter);
+        snapshot.forEach((key, value) -> {
+            if (key == null || key.isBlank() || key.startsWith("$") || !isScalar(value)) {
+                throw new IllegalArgumentException("不支持的向量过滤条件: " + key);
+            }
+        });
+        return snapshot;
+    }
+
+    private static <T> T execute(String message, Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (IllegalArgumentException | VectorStoreException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new VectorStoreException(message + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static boolean isScalar(Object value) {
+        return value instanceof String || value instanceof Boolean
+                || value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long
+                || value instanceof Double d && Double.isFinite(d) || value instanceof Float f && Float.isFinite(f);
     }
 
     @Override
     public boolean update(Document document) {
-        try {
-            log.debug("更新文档: {}", document.getId());
-
-            // Spring AI VectorStore 没有直接的更新方法
-            // 通过删除后重新添加来实现
-            delete(document.getId());
-            return add(document);
-
-        } catch (Exception e) {
-            log.error("更新文档失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("更新文档失败: " + e.getMessage(), e);
+        if (document == null) {
+            throw new IllegalArgumentException("向量文档不能为空");
         }
+        requireId(document.getId());
+        NativeVectorStore backend = requireNativeStore();
+        if (mapping == null) {
+            backend.nativeId(document.getId());
+        }
+        var expected = convertToSpringDocument(document);
+        if (backend instanceof NativeChromaVectorStore chroma) {
+            var replacement = prepare("Chroma", document.getId(), () -> chroma.prepareReplacement(expected));
+            return updateOnce(document.getId(), replacement::write, replacement::matches, true);
+        }
+        if (backend instanceof NativeQdrantVectorStore qdrant) {
+            var replacement = prepare("Qdrant", document.getId(), () ->
+                    qdrant.prepareReplacement(pointDocument(expected), mapping));
+            return updateOnce(document.getId(), replacement::write, ignored -> replacement.matches(), false);
+        }
+        throw new VectorStoreException("向量后端不支持单文档更新");
+    }
+
+    // 模型调用本身也可能超时。只有真正发起了向量写入，才允许按点回读核验。
+    private <T> T prepare(String backend, String id, Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (RuntimeException e) {
+            if (getRootCause(e) instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new VectorStoreException("准备更新 " + backend + " 文档失败: " + id, e);
+        }
+    }
+
+    @FunctionalInterface
+    private interface WriteVerification {
+        boolean matches(boolean acknowledged);
+    }
+
+    private boolean updateOnce(String id, Runnable write, WriteVerification verification, boolean verifySuccess) {
+        RuntimeException unknown = null;
+        try {
+            write.run();
+            if (!verifySuccess) {
+                return true;
+            }
+        } catch (RuntimeException e) {
+            if (getRootCause(e) instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                throw new VectorStoreException("向量文档更新被中断，结果未知: " + id, e);
+            }
+            if (!unknownWriteResult(e)) {
+                throw new VectorStoreException("更新向量文档失败: " + id, e);
+            }
+            unknown = e;
+        }
+        try {
+            if (verification.matches(unknown == null)) {
+                return true;
+            }
+        } catch (RuntimeException readFailure) {
+            if (getRootCause(readFailure) instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (unknown == null) {
+                unknown = readFailure;
+            } else if (readFailure != unknown) {
+                unknown.addSuppressed(readFailure);
+            }
+        }
+        if (unknown != null) {
+            throw new VectorStoreException("向量文档更新结果未知: " + id, unknown);
+        }
+        throw new VectorStoreException("向量文档更新后向量、内容或元数据不符: " + id);
+    }
+
+    private static boolean unknownWriteResult(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof NativeQdrantVectorStore.UnconfirmedWrite
+                    || cause instanceof IOException || cause instanceof TimeoutException
+                    || cause instanceof org.springframework.web.client.HttpServerErrorException) {
+                return true;
+            }
+            if (cause instanceof io.grpc.StatusRuntimeException || cause instanceof io.grpc.StatusException) {
+                return switch (io.grpc.Status.fromThrowable(cause).getCode()) {
+                    case UNKNOWN, CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE -> true;
+                    default -> false;
+                };
+            }
+        }
+        return false;
     }
 
     @Override
@@ -350,14 +550,9 @@ public class SpringAIVectorStoreService implements VectorStoreService {
                     .topK(request.getTopK())
                     .similarityThreshold(request.getSimilarityThreshold());
 
-            // 添加过滤条件
-            if (request.hasFilter()) {
-                String filterExpression = buildFilterExpression(request.getFilter());
-                springRequestBuilder.filterExpression(filterExpression);
-            }
-
-            org.springframework.ai.vectorstore.SearchRequest springRequest = springRequestBuilder.build();
-            List<org.springframework.ai.document.Document> results = vectorStore.similaritySearch(springRequest);
+            var filter = validatedFilter(request.getFilter());
+            var results = filter.isEmpty() ? vectorStore.similaritySearch(springRequestBuilder.build())
+                    : searchFiltered(springRequestBuilder, filter);
 
             return convertToNebulaSearchResult(results, request.getQuery());
 
@@ -379,22 +574,39 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public SearchResult searchByVector(List<Double> vector, int topK) {
-        try {
-            log.debug("执行向量搜索: dimension={}, topK={}", vector.size(), topK);
-
-            // Spring AI VectorStore 主要支持文本搜索
-            // 向量搜索需要使用更低级的API或者先将向量转换为查询
-            throw new VectorStoreException("Spring AI VectorStore 暂不支持直接向量搜索");
-
-        } catch (Exception e) {
-            log.error("向量搜索失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("向量搜索失败: " + e.getMessage(), e);
-        }
+        return searchByVector(vector, topK, Map.of());
     }
 
     @Override
     public SearchResult searchByVector(List<Double> vector, int topK, Map<String, Object> filter) {
-        return searchByVector(vector, topK);
+        if (vector == null || vector.isEmpty() || topK <= 0) {
+            throw new IllegalArgumentException("查询向量不能为空且 topK 必须为正数");
+        }
+        float[] query = new float[vector.size()];
+        int index = 0;
+        for (Double value : vector) {
+            if (value == null || !Float.isFinite(value.floatValue())) {
+                throw new IllegalArgumentException("向量分量超出单精度有限数值范围: " + index);
+            }
+            query[index++] = value.floatValue();
+        }
+        var snapshot = validatedFilter(filter);
+        return execute("向量搜索失败", () -> {
+            var results = requireNativeStore().search(query, topK, snapshot).stream()
+                    .map(this::convertHit).toList();
+            return SearchResult.builder().documents(results).totalFound(results.size())
+                    .timestamp(LocalDateTime.now()).build();
+        });
+    }
+
+    private SearchResult.DocumentResult convertHit(NativeVectorStore.Hit hit) {
+        var row = hit.row();
+        String id = row.id();
+        if (mapping != null) id = mapping.verifiedId(id, row.metadata());
+        else if (nativeUuidMode()) id = nativeSearchId(id, row.metadata());
+        else verifyId(row, "nebula_id", id);
+        var document = Document.builder().id(id).content(row.content()).metadata(row.metadata()).build();
+        return SearchResult.DocumentResult.fromDocument(document, hit.score());
     }
 
     @Override
@@ -404,26 +616,25 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public long count() {
-        throw new UnsupportedOperationException("Spring AI VectorStore does not support count operation");
+        return count(Map.of());
     }
 
     @Override
     public long count(Map<String, Object> filter) {
-        throw new UnsupportedOperationException("Spring AI VectorStore does not support count with filter");
+        var snapshot = validatedFilter(filter);
+        return execute("向量计数失败", () -> requireNativeStore().select(snapshot).countAndVerify());
     }
 
     @Override
     public boolean clear() {
-        try {
-            log.warn("清空向量存储 - 这是一个危险操作");
-            // Spring AI VectorStore 没有直接的清空方法
-            // 需要根据具体实现来处理
-            throw new VectorStoreException("Spring AI VectorStore 暂不支持清空操作");
-
-        } catch (Exception e) {
-            log.error("清空向量存储失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("清空向量存储失败: " + e.getMessage(), e);
+        var backend = requireNativeStore();
+        String allowed = properties.getClearCollection();
+        if (allowed == null || allowed.isBlank() || !allowed.equals(backend.collection())
+                || allowed.chars().anyMatch(c -> "*?[]{}".indexOf(c) >= 0)) {
+            throw new VectorStoreException("clear-collection 未明确授权当前物理集合: " + backend.collection());
         }
+        backend.clearTarget(reindexAlias).clearAndVerify();
+        return true;
     }
 
     @Override
@@ -440,14 +651,18 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public String getCollectionName() {
-        return collectionName;
+        return nativeStore == null ? "nebula-documents" : nativeStore.collection();
     }
 
     @Override
     public boolean createCollection(int dimension) {
-        // Spring AI VectorStore 通常在首次使用时自动创建
-        log.info("Spring AI VectorStore 将在首次使用时自动创建集合");
-        return true;
+        if (dimension <= 0) {
+            throw new IllegalArgumentException("集合维度必须为正数");
+        }
+        return execute("创建集合失败", () -> {
+            requireNativeStore().createCollection(dimension, reindexAlias);
+            return true;
+        });
     }
 
     @Override
@@ -458,7 +673,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public boolean collectionExists() {
-        return isAvailable(); // 简化实现
+        return execute("查询集合失败", () -> requireNativeStore().collectionExists());
     }
 
     /**
@@ -486,7 +701,8 @@ public class SpringAIVectorStoreService implements VectorStoreService {
      */
     private Document convertToNebulaDocument(org.springframework.ai.document.Document springDocument) {
         return Document.builder()
-                .id(springDocument.getId())
+                .id(nativeUuidMode() ? nativeSearchId(springDocument.getId(), springDocument.getMetadata())
+                        : springDocument.getId())
                 .content(springDocument.getText())
                 .metadata(springDocument.getMetadata())
                 .build();
@@ -548,16 +764,22 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         return 0.0;
     }
 
-    /**
-     * 构建过滤表达式
-     */
-    private String buildFilterExpression(Map<String, Object> filter) {
-        return filter.entrySet().stream()
-                .map(entry -> {
-                    String value = String.valueOf(entry.getValue()).replace("'", "\\'");
-                    return entry.getKey() + " == '" + value + "'";
-                })
-                .collect(Collectors.joining(" AND "));
+    private List<org.springframework.ai.document.Document> searchFiltered(
+            org.springframework.ai.vectorstore.SearchRequest.Builder builder, Map<String, Object> filter) {
+        // 内置后端与计数、删除共用原生条件。Spring AI 2.0 的 Qdrant 等值转换不支持布尔值和小数。
+        if (nativeStore instanceof NativeQdrantVectorStore qdrant) {
+            var documents = qdrant.searchText(builder.build(), filter);
+            return mapping == null ? documents : documents.stream().map(mapping::restoreDocId).toList();
+        }
+        if (nativeStore instanceof NativeChromaVectorStore chroma) {
+            return chroma.searchText(builder.build(), filter);
+        }
+        var expression = filter.entrySet().stream()
+                .map(entry -> new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key(entry.getKey()), new Filter.Value(entry.getValue())))
+                .reduce((left, right) -> new Filter.Expression(Filter.ExpressionType.AND, left, right))
+                .orElseThrow();
+        return vectorStore.similaritySearch(builder.filterExpression(expression).build());
     }
     
     /**

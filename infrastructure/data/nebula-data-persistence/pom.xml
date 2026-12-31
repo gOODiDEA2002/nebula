@@ -22,6 +22,14 @@
             <version>${project.version}</version>
         </dependency>
 
+        <!-- 仅在业务已引入安全模块时启用默认审计身份来源。 -->
+        <dependency>
+            <groupId>com.nebula-projects</groupId>
+            <artifactId>nebula-security</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
+        </dependency>
+
         <!-- MyBatis Plus Spring Boot 4 Starter -->
         <dependency>
             <groupId>com.baomidou</groupId>

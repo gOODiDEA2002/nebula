@@ -31,13 +31,14 @@ class WebMonitorAutoConfiguration {
 
     @Bean
     @ConditionalOnProperty(name = "nebula.web.performance.enabled", havingValue = "true")
+    @ConditionalOnMissingBean(PerformanceMonitor.class)
     public PerformanceMonitor performanceMonitor(WebProperties webProperties) {
         WebProperties.Performance config = webProperties.getPerformance();
-        return new DefaultPerformanceMonitor(config.getSlowRequestThreshold());
+        return new DefaultPerformanceMonitor(config.getSlowRequestThreshold(), config.getMaxPathCount());
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(name = "performanceWebMvcConfigurer")
     @ConditionalOnProperty(name = "nebula.web.performance.enabled", havingValue = "true")
     public WebMvcConfigurer performanceWebMvcConfigurer(PerformanceMonitor performanceMonitor,
                                                        WebProperties webProperties) {

@@ -39,6 +39,12 @@ public class CachedResponse implements Serializable {
      * 创建时间
      */
     private long createdTime;
+
+    /** 进入缓存前已经过的时间，回放时还需加上在缓存中停留的时间。 */
+    private long initialAgeMillis;
+
+    /** 绝对过期时刻，防止缓存写入延迟延长有效期。旧对象为 0 时沿用缓存自身的 TTL。 */
+    private long expiresAtMillis;
     
     public CachedResponse() {
         this.createdTime = System.currentTimeMillis();
@@ -94,6 +100,22 @@ public class CachedResponse implements Serializable {
         this.characterEncoding = characterEncoding;
     }
     
+    public long getInitialAgeMillis() {
+        return initialAgeMillis;
+    }
+
+    public void setInitialAgeMillis(long initialAgeMillis) {
+        this.initialAgeMillis = initialAgeMillis;
+    }
+
+    public long getExpiresAtMillis() {
+        return expiresAtMillis;
+    }
+
+    public void setExpiresAtMillis(long expiresAtMillis) {
+        this.expiresAtMillis = expiresAtMillis;
+    }
+
     public long getCreatedTime() {
         return createdTime;
     }
@@ -114,7 +136,7 @@ public class CachedResponse implements Serializable {
      */
     public boolean isExpired(int ttlSeconds) {
         long now = System.currentTimeMillis();
-        return (now - createdTime) > (ttlSeconds * 1000L);
+        return (now - createdTime) >= (ttlSeconds * 1000L);
     }
     
     @Override

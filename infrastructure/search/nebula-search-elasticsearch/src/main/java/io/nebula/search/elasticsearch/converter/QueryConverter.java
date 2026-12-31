@@ -2,7 +2,11 @@ package io.nebula.search.elasticsearch.converter;
 
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.query_dsl.*;
-import io.nebula.search.core.query.builder.*;
+import io.nebula.search.core.query.builder.BoolQueryBuilder;
+import io.nebula.search.core.query.builder.MatchQueryBuilder;
+import io.nebula.search.core.query.builder.QueryBuilder;
+import io.nebula.search.core.query.builder.RangeQueryBuilder;
+import io.nebula.search.core.query.builder.TermQueryBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,28 +26,59 @@ public class QueryConverter {
      * @param nebulaQueryBuilder nebula 查询构建器
      * @return Elasticsearch Query
      */
-    public static Query convert(io.nebula.search.core.query.builder.QueryBuilder nebulaQueryBuilder) {
+    public static Query convert(QueryBuilder nebulaQueryBuilder) {
+        return convert(nebulaQueryBuilder, false);
+    }
+
+    /** 检索与计数不允许把无法表达的条件降级为 match_all，包含所有嵌套子句。 */
+    public static Query convertStrict(QueryBuilder builder) {
+        try {
+            return convert(builder, true);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("查询条件转换失败", e);
+        }
+    }
+
+    private static Query convert(QueryBuilder nebulaQueryBuilder, boolean strict) {
         if (nebulaQueryBuilder == null) {
+            if (strict) throw new IllegalArgumentException("查询子句不能为空");
             return MatchAllQuery.of(m -> m)._toQuery();
         }
 
         switch (nebulaQueryBuilder.getQueryType()) {
             case MATCH:
-                return convertMatchQuery((MatchQueryBuilder) nebulaQueryBuilder);
+                MatchQueryBuilder match = (MatchQueryBuilder) nebulaQueryBuilder;
+                if (strict) requireFieldAndValue(match.getField(), match.getQuery());
+                return convertMatchQuery(match);
             case TERM:
-                return convertTermQuery((TermQueryBuilder) nebulaQueryBuilder);
+                TermQueryBuilder term = (TermQueryBuilder) nebulaQueryBuilder;
+                if (strict) requireFieldAndValue(term.getField(), term.getValue());
+                return convertTermQuery(term);
             case RANGE:
-                return convertRangeQuery((RangeQueryBuilder) nebulaQueryBuilder);
+                RangeQueryBuilder range = (RangeQueryBuilder) nebulaQueryBuilder;
+                if (strict && (range.getField() == null || range.getField().isBlank())) {
+                    throw new IllegalArgumentException("范围查询字段不能为空");
+                }
+                return convertRangeQuery(range);
             case BOOL:
-                return convertBoolQuery((BoolQueryBuilder) nebulaQueryBuilder);
+                return convertBoolQuery((BoolQueryBuilder) nebulaQueryBuilder, strict);
             case MATCH_ALL:
                 return MatchAllQuery.of(m -> m)._toQuery();
             default:
+                if (strict) throw new IllegalArgumentException("不支持的查询类型: " + nebulaQueryBuilder.getQueryType());
                 logger.warn("Unsupported query type: {}, using match_all", nebulaQueryBuilder.getQueryType());
                 return MatchAllQuery.of(m -> m)._toQuery();
         }
     }
     
+    private static void requireFieldAndValue(String field, Object value) {
+        if (field == null || field.isBlank() || value == null) {
+            throw new IllegalArgumentException("查询字段和查询值不能为空");
+        }
+    }
+
     /**
      * 转换 Match 查询
      */
@@ -130,26 +165,26 @@ public class QueryConverter {
     /**
      * 转换 Bool 查询
      */
-    private static Query convertBoolQuery(BoolQueryBuilder boolBuilder) {
+    private static Query convertBoolQuery(BoolQueryBuilder boolBuilder, boolean strict) {
         return BoolQuery.of(b -> {
             // 处理 must 子句
-            for (io.nebula.search.core.query.builder.QueryBuilder mustQuery : boolBuilder.getMust()) {
-                b.must(convert(mustQuery));
+            for (QueryBuilder mustQuery : boolBuilder.getMust()) {
+                b.must(convert(mustQuery, strict));
             }
             
             // 处理 should 子句
-            for (io.nebula.search.core.query.builder.QueryBuilder shouldQuery : boolBuilder.getShould()) {
-                b.should(convert(shouldQuery));
+            for (QueryBuilder shouldQuery : boolBuilder.getShould()) {
+                b.should(convert(shouldQuery, strict));
             }
             
             // 处理 mustNot 子句
-            for (io.nebula.search.core.query.builder.QueryBuilder mustNotQuery : boolBuilder.getMustNot()) {
-                b.mustNot(convert(mustNotQuery));
+            for (QueryBuilder mustNotQuery : boolBuilder.getMustNot()) {
+                b.mustNot(convert(mustNotQuery, strict));
             }
             
             // 处理 filter 子句
-            for (io.nebula.search.core.query.builder.QueryBuilder filterQuery : boolBuilder.getFilter()) {
-                b.filter(convert(filterQuery));
+            for (QueryBuilder filterQuery : boolBuilder.getFilter()) {
+                b.filter(convert(filterQuery, strict));
             }
             
             // 处理 minimumShouldMatch

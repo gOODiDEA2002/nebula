@@ -1,5 +1,9 @@
 package io.nebula.web.interceptor;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.nebula.web.autoconfigure.WebProperties;
 import io.nebula.web.util.ClientIpResolver;
 import jakarta.servlet.http.HttpServletRequest;
@@ -9,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.List;
@@ -72,41 +77,43 @@ class RequestLoggingInterceptorTest {
         verify(request).setAttribute(eq("REQUEST_START_TIME"), anyLong());
     }
     
+    private ILoggingEvent captureResponse(int status, long elapsedMillis, Exception exception) throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestLoggingInterceptor.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            when(response.getStatus()).thenReturn(status);
+            when(request.getAttribute("REQUEST_START_TIME")).thenAnswer(call -> System.currentTimeMillis() - elapsedMillis);
+            loggingInterceptor.afterCompletion(request, response, null, exception);
+            assertThat(events.list).hasSize(1);
+            return events.list.getFirst();
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
     @Test
     void testLogResponse() throws Exception {
-        // 准备测试数据
-        when(response.getStatus()).thenReturn(200);
-        when(request.getAttribute("REQUEST_START_TIME")).thenReturn(System.currentTimeMillis());
-        
-        // 执行afterCompletion
-        loggingInterceptor.afterCompletion(request, response, null, null);
-        
-        // 验证响应被记录（通过验证status获取）
-        verify(response, atLeastOnce()).getStatus();
+        ILoggingEvent event = captureResponse(200, 0, null);
+        assertThat(event.getLevel()).isEqualTo(Level.INFO);
+        assertThat(event.getFormattedMessage()).contains("Status: 200");
     }
-    
+
     @Test
     void testLogWithMasking() throws Exception {
-        // 准备测试数据（包含敏感信息）
-        lenient().when(request.getHeaderNames()).thenReturn(
-            Collections.enumeration(List.of("Authorization", "Content-Type"))
-        );
-        lenient().when(request.getHeader("Authorization")).thenReturn("Bearer secret-token-12345");
-        lenient().when(request.getHeader("Content-Type")).thenReturn("application/json");
-        lenient().when(request.getHeader("X-Forwarded-For")).thenReturn(null);
-        lenient().when(request.getHeader("X-Real-IP")).thenReturn(null);
-        lenient().when(request.getQueryString()).thenReturn(null);
-        lenient().when(request.getAttribute("REQUEST_START_TIME")).thenReturn(System.currentTimeMillis());
-        lenient().when(response.getStatus()).thenReturn(200);
-        
-        // 执行
+        when(request.getHeaderNames()).thenReturn(Collections.enumeration(List.of("Authorization", "Content-Type")));
+        when(request.getHeader("User-Agent")).thenReturn("test-agent");
+        when(request.getHeader("Authorization")).thenReturn("Bearer secret-token-12345");
+        when(request.getHeader("Content-Type")).thenReturn("application/json");
+
         loggingInterceptor.preHandle(request, response, null);
-        loggingInterceptor.afterCompletion(request, response, null, null);
-        
-        // 验证请求URI被访问
-        verify(request, atLeastOnce()).getRequestURI();
+        assertThat(captureResponse(200, 0, null).getFormattedMessage())
+                .contains("URI: /api/test", "Content-Type: application/json", "Authorization: Be****45")
+                .doesNotContain("secret-token");
     }
-    
+
     @Test
     void testIgnorePath() throws Exception {
         // 测试忽略路径
@@ -141,31 +148,18 @@ class RequestLoggingInterceptorTest {
     
     @Test
     void testErrorStatusCode() throws Exception {
-        // 准备测试数据（错误状态码）
-        when(request.getAttribute("REQUEST_START_TIME")).thenReturn(System.currentTimeMillis());
-        when(response.getStatus()).thenReturn(500);
-        
-        // 执行
-        loggingInterceptor.afterCompletion(request, response, null, null);
-        
-        // 验证错误状态码被记录
-        verify(response, atLeastOnce()).getStatus();
+        ILoggingEvent event = captureResponse(500, 0, null);
+        assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+        assertThat(event.getFormattedMessage()).contains("Status: 500");
     }
-    
+
     @Test
     void testExceptionLogging() throws Exception {
-        // 准备测试数据（异常）
-        Exception testException = new RuntimeException("Test exception");
-        when(request.getAttribute("REQUEST_START_TIME")).thenReturn(System.currentTimeMillis());
-        when(response.getStatus()).thenReturn(500);
-        
-        // 执行
-        loggingInterceptor.afterCompletion(request, response, null, testException);
-        
-        // 验证异常被处理
-        verify(response, atLeastOnce()).getStatus();
+        ILoggingEvent event = captureResponse(200, 0, new RuntimeException("Test exception"));
+        assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+        assertThat(event.getFormattedMessage()).contains("Status: 200", "Exception: Test exception");
     }
-    
+
     @Test
     void testClientIpNotFromForwardedHeaderByDefault() throws Exception {
         // CWT-28: 默认(未配置可信代理)不读 X-Forwarded-For, 直接用 remoteAddr, 防伪造
@@ -218,16 +212,9 @@ class RequestLoggingInterceptorTest {
     
     @Test
     void testSlowRequestDetection() throws Exception {
-        // 模拟慢请求（超过1秒）
-        long slowStartTime = System.currentTimeMillis() - 2000; // 2秒前
-        when(request.getAttribute("REQUEST_START_TIME")).thenReturn(slowStartTime);
-        when(response.getStatus()).thenReturn(200);
-        
-        // 执行
-        loggingInterceptor.afterCompletion(request, response, null, null);
-        
-        // 验证慢请求被处理（日志级别会是WARN）
-        verify(response, atLeastOnce()).getStatus();
+        ILoggingEvent event = captureResponse(200, 2000, null);
+        assertThat(event.getLevel()).isEqualTo(Level.WARN);
+        assertThat(event.getFormattedMessage()).contains("[SLOW REQUEST]", "Status: 200");
     }
 }
 

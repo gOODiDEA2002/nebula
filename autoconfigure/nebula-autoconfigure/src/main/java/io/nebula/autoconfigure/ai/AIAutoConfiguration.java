@@ -15,6 +15,7 @@ import io.nebula.ai.spring.mcp.McpCredentialProvider;
 import io.nebula.ai.spring.mcp.McpServerRegistration;
 import io.nebula.ai.spring.mcp.SpringAIMcpServerService;
 import io.nebula.ai.spring.mcp.SpringAIMcpClientService;
+import io.nebula.ai.spring.vectorstore.NativeChromaVectorStore;
 import io.nebula.ai.spring.vectorstore.QdrantIdMappingVectorStore;
 import io.nebula.ai.spring.vectorstore.QdrantVectorStoreFactory;
 import io.nebula.ai.spring.vectorstore.SpringAIVectorStoreService;
@@ -178,10 +179,8 @@ public class AIAutoConfiguration {
         log.info("配置 ChromaVectorStore, Collection: {}, InitializeSchema: {}",
                 chromaConfig.getCollectionName(), chromaConfig.isInitializeSchema());
 
-        return ChromaVectorStore.builder(nebulaChromaApi, embeddingModel)
-                .collectionName(chromaConfig.getCollectionName())
-                .initializeSchema(chromaConfig.isInitializeSchema())
-                .build();
+        return new NativeChromaVectorStore(nebulaChromaApi, embeddingModel,
+                chromaConfig.getCollectionName(), chromaConfig.isInitializeSchema());
     }
 
     /**
@@ -233,17 +232,10 @@ public class AIAutoConfiguration {
         log.info("配置 QdrantVectorStore, Collection: {}, InitializeSchema: {}",
                 qdrantConfig.getCollectionName(), qdrantConfig.isInitializeSchema());
 
-        VectorStore qdrantVectorStore = QdrantVectorStore.builder(nebulaQdrantClient, embeddingModel)
-                .collectionName(qdrantConfig.getCollectionName())
-                .initializeSchema(qdrantConfig.isInitializeSchema())
-                .build();
-
-        // id-mapping 装饰规则的单一出处，与 QdrantIndexTargetFactory 共用（R3 §4.2），
-        // 避免新旧代际 ID 形态不一致
         AIProperties.QdrantProperties.IdMapping idMapping = qdrantConfig.getIdMapping();
-        return QdrantVectorStoreFactory.decorateWithIdMapping(qdrantVectorStore,
-                idMapping.isEnabled(), idMapping.getNamespaceName(),
-                idMapping.getOriginalDocIdField());
+        return QdrantVectorStoreFactory.create(nebulaQdrantClient, embeddingModel,
+                qdrantConfig.getCollectionName(), qdrantConfig.isInitializeSchema(),
+                idMapping.isEnabled(), idMapping.getNamespaceName(), idMapping.getOriginalDocIdField());
     }
 
     /**

@@ -10,21 +10,22 @@ import io.nebula.storage.core.exception.StorageException;
 import io.nebula.storage.core.model.ObjectMetadata;
 import io.nebula.storage.core.model.ObjectSummary;
 import io.nebula.storage.core.model.StorageResult;
+import okhttp3.Headers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.InputStream;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -141,21 +142,26 @@ public class MinIOStorageService implements StorageService {
                     .object(key)
                     .build();
             
-            InputStream inputStream = minioClient.getObject(args);
-            
-            // 获取对象元数据
-            ObjectMetadata metadata = getObjectMetadata(bucket, key);
-            
-            log.info("文件下载成功: bucket={}, key={}", bucket, key);
-            
-            return StorageResult.builder()
-                    .success(true)
-                    .bucket(bucket)
-                    .key(key)
-                    .inputStream(inputStream)
-                    .metadata(metadata)
-                    .build();
-                    
+            GetObjectResponse response = minioClient.getObject(args);
+            try {
+                // 元数据和正文必须来自同一次 GET，避免下载期间对象被覆盖。
+                StorageResult result = StorageResult.builder()
+                        .success(true)
+                        .bucket(bucket)
+                        .key(key)
+                        .inputStream(response)
+                        .metadata(downloadMetadata(response.headers()))
+                        .build();
+                log.info("文件下载成功: bucket={}, key={}", bucket, key);
+                return result;
+            } catch (RuntimeException | Error failure) {
+                try {
+                    response.close();
+                } catch (Exception closeError) {
+                    failure.addSuppressed(closeError);
+                }
+                throw failure;
+            }
         } catch (ErrorResponseException e) {
             if ("NoSuchKey".equals(e.errorResponse().code())) {
                 throw StorageException.objectNotFound(bucket, key);
@@ -171,6 +177,35 @@ public class MinIOStorageService implements StorageService {
         }
     }
     
+    private ObjectMetadata downloadMetadata(Headers headers) {
+        ObjectMetadata metadata = new ObjectMetadata();
+        metadata.setContentType(headers.get("Content-Type"));
+        String length = headers.get("Content-Length");
+        if (length != null) {
+            if (length.isEmpty() || !length.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                throw new IllegalArgumentException("无效的 Content-Length");
+            }
+            metadata.setContentLength(Long.parseLong(length));
+        }
+        String etag = headers.get("ETag");
+        if (etag != null) {
+            metadata.setEtag(etag.replace("\"", ""));
+        }
+        String modified = headers.get("Last-Modified");
+        if (modified != null) {
+            ZonedDateTime time = ZonedDateTime.parse(modified, Time.HTTP_HEADER_DATE_FORMAT);
+            metadata.setLastModified(LocalDateTime.ofInstant(time.toInstant(), ZoneId.systemDefault()));
+        }
+        String prefix = "x-amz-meta-";
+        for (String name : headers.names()) {
+            String normalized = name.toLowerCase(Locale.ROOT);
+            if (normalized.startsWith(prefix)) {
+                metadata.getUserMetadata().put(normalized.substring(prefix.length()), headers.get(name));
+            }
+        }
+        return metadata;
+    }
+
     @Override
     public StorageResult delete(String bucket, String key) {
         try {
@@ -267,11 +302,11 @@ public class MinIOStorageService implements StorageService {
                 builder.startAfter(marker);
             }
             
-            Iterable<Result<Item>> results = minioClient.listObjects(builder.build());
-            
+            Iterator<Result<Item>> results = minioClient.listObjects(builder.build()).iterator();
             List<ObjectSummary> objects = new ArrayList<>();
-            for (Result<Item> result : results) {
-                Item item = result.get();
+            // SDK 的 maxKeys 只限制单页，hasNext() 可能发起下一页请求。
+            while (objects.size() < maxKeys && results.hasNext()) {
+                Item item = results.next().get();
                 LocalDateTime lastModified = item.isDir() ? null
                         : LocalDateTime.ofInstant(item.lastModified().toInstant(), ZoneId.systemDefault());
                 
@@ -373,22 +408,15 @@ public class MinIOStorageService implements StorageService {
             
             ObjectMetadata metadata = new ObjectMetadata();
             metadata.setContentType(response.contentType());
-            metadata.setContentLength(response.size());
-            metadata.setEtag(response.etag());
-            metadata.setLastModified(LocalDateTime.ofInstant(response.lastModified().toInstant(), ZoneId.systemDefault()));
-            
-            // 提取用户元数据
-            Map<String, String> userMetadata = new HashMap<>();
-            for (Map.Entry<String, String> entry : response.userMetadata().entrySet()) {
-                String key1 = entry.getKey();
-                if (key1.startsWith("x-amz-meta-")) {
-                    String userKey = key1.substring("x-amz-meta-".length());
-                    String value = entry.getValue();
-                    userMetadata.put(userKey, value);
-                }
+            if (response.size() >= 0) {
+                metadata.setContentLength(response.size());
             }
-            metadata.setUserMetadata(userMetadata);
-            
+            metadata.setEtag(response.etag());
+            if (response.lastModified() != null) {
+                metadata.setLastModified(LocalDateTime.ofInstant(response.lastModified().toInstant(), ZoneId.systemDefault()));
+            }
+            // SDK 已将用户元数据键转为小写并移除一次 x-amz-meta- 前缀。
+            metadata.getUserMetadata().putAll(response.userMetadata());
             return metadata;
             
         } catch (Exception e) {

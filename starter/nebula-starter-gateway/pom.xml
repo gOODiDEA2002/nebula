@@ -37,6 +37,11 @@
             <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
         </dependency>
         
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
+        </dependency>
+
         <!-- Resilience4j (熔断限流) -->
         <dependency>
             <groupId>org.springframework.cloud</groupId>
@@ -54,6 +59,12 @@
             <groupId>com.nebula-projects</groupId>
             <artifactId>nebula-discovery-nacos</artifactId>
             <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

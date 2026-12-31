@@ -21,9 +21,7 @@ class HealthCheckerTest {
         HealthCheckResult result = checker.check();
         
         // 验证健康状态
-        assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo(HealthStatus.UP);
-        assertThat(result.getDetails()).isNotEmpty();
         assertThat(result.getDetails()).containsKeys("totalMemory", "usedMemory", "maxMemory");
     }
     
@@ -36,7 +34,6 @@ class HealthCheckerTest {
         HealthCheckResult result = checker.check();
         
         // 验证不健康状态
-        assertThat(result).isNotNull();
         assertThat(result.getStatus()).isIn(HealthStatus.DOWN, HealthStatus.UP); // 可能UP或DOWN取决于实际内存使用
         assertThat(result.getDetails()).isNotEmpty();
     }
@@ -54,7 +51,6 @@ class HealthCheckerTest {
         HealthCheckResult result = checker.check();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getStatus()).isIn(HealthStatus.UP, HealthStatus.DOWN);
         assertThat(result.getDetails()).containsKeys(
             "totalMemory", 
@@ -80,7 +76,6 @@ class HealthCheckerTest {
         HealthCheckResult result = checker.check();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getStatus()).isIn(HealthStatus.UP, HealthStatus.DOWN);
         assertThat(result.getDetails()).containsKeys(
             "total",
@@ -88,12 +83,6 @@ class HealthCheckerTest {
             "used",
             "usagePercentage"
         );
-    }
-    
-    @Test
-    void testApplicationHealthCheck() {
-        // 跳过ApplicationHealthChecker测试，因为它需要ApplicationContext
-        // 这个测试应该在集成测试中进行
     }
     
     @Test

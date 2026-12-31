@@ -555,6 +555,9 @@ public class WebProperties {
          * 最大缓存大小
          */
         private int maxSize = 1000;
+
+        /** 单个响应可缓存的最大正文长度（字节），超限时只发送给客户端。 */
+        private int maxResponseBodyBytes = 64 * 1024;
         
         /**
          * 缓存键前缀
@@ -585,6 +588,14 @@ public class WebProperties {
             this.maxSize = maxSize;
         }
         
+        public int getMaxResponseBodyBytes() {
+            return maxResponseBodyBytes;
+        }
+
+        public void setMaxResponseBodyBytes(int maxResponseBodyBytes) {
+            this.maxResponseBodyBytes = maxResponseBodyBytes;
+        }
+
         public String getKeyPrefix() {
             return keyPrefix;
         }
@@ -750,6 +761,17 @@ public class WebProperties {
          * 慢查询阈值（毫秒）
          */
         private long slowRequestThreshold = 1000;
+
+        /** 包含 UNKNOWN、OTHER 两个预留键。 */
+        private int maxPathCount = io.nebula.web.performance.PerformanceMetrics.DEFAULT_MAX_PATH_COUNT;
+
+        public int getMaxPathCount() {
+            return maxPathCount;
+        }
+
+        public void setMaxPathCount(int maxPathCount) {
+            this.maxPathCount = maxPathCount;
+        }
         
         /**
          * 是否记录详细指标

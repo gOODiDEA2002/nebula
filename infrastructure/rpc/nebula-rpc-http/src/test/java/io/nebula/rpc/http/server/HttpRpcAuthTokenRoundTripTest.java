@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest(
         classes = HttpRpcAuthTokenRoundTripTest.TestApp.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "nebula.rpc.http.server.auth-token=secret-token"
+        properties = {"nebula.rpc.http.server.auth-token=secret-token", "server.address=127.0.0.1"}
 )
 class HttpRpcAuthTokenRoundTripTest {
 
@@ -99,7 +99,7 @@ class HttpRpcAuthTokenRoundTripTest {
 
     private HttpRpcClient createClient(String authToken) {
         RestClient restClient = RestClient.create();
-        return new HttpRpcClient(restClient, "http://localhost:" + port,
+        return new HttpRpcClient(restClient, "http://127.0.0.1:" + port,
                 ForkJoinPool.commonPool(), objectMapper, authToken);
     }
 

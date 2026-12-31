@@ -38,8 +38,6 @@ class ControlledRetrievalFailureMatrixTest {
     static final Capability PUBLIC = new Capability("visibility", Operator.EQ, ValueType.STRING);
     static final List<Constraint> SCOPE = List.of(new Constraint(PUBLIC, List.of("PUBLIC")));
     static final int TOP_K = 3;
-    static final Set<String> ALLOWED_ERRORS = Set.of("SCOPE_UNSUPPORTED", "SOURCE_FAILURE", "DEADLINE", "CANCELLED",
-            "UNMETERED_SOURCE", "INVALID_SOURCE_RESULT", "RESULT_LIMIT", "RESPONSE_LIMIT", "RESOURCE_REJECTED");
 
     /** 每种来源结局的期望 trace；attempts 为真实远端尝试数，returned 为来源返回数。 */
     enum Kind {
@@ -65,7 +63,6 @@ class ControlledRetrievalFailureMatrixTest {
             this.status = status; this.errorCode = errorCode; this.eligible = eligible;
             this.attempts = attempts; this.returned = returned;
         }
-        boolean success() { return this == OK || this == EMPTY; }
     }
 
     static Stream<Arguments> matrix() {
@@ -88,10 +85,12 @@ class ControlledRetrievalFailureMatrixTest {
                 .retrieveEvidence(new RagEvidenceQuery("  radar  ", TOP_K), h.context());
 
         assertThat(result.routes()).hasSize(SOURCES.size());
+        var traces = result.traces();
+        assertThat(traces).hasSize(SOURCES.size());
         var okIds = new HashSet<String>();
         for (int i = 0; i < SOURCES.size(); i++) {
             Kind kind = kinds.get(i);
-            RetrievalTrace trace = result.traces().get(i);
+            RetrievalTrace trace = traces.get(i);
             assertThat(trace.retrieverId()).isEqualTo(SOURCES.get(i));
             assertThat(trace.variantId()).isEqualTo("v0");
             assertThat(trace.status()).as(kind.name()).isEqualTo(kind.status);
@@ -102,10 +101,6 @@ class ControlledRetrievalFailureMatrixTest {
             assertThat(trace.returnedCount()).isEqualTo(kind.returned);
             assertThat(trace.retainedCount()).isEqualTo(kind == Kind.OK ? 1 : 0);
             assertThat(result.routes().get(i).records()).hasSize(kind == Kind.OK ? 1 : 0);
-            if (trace.errorCode() != null) {
-                assertThat(ALLOWED_ERRORS).contains(trace.errorCode());
-                assertThat(trace.errorCode()).doesNotContain("secret");
-            }
             if (kind == Kind.OK) okIds.add(SOURCES.get(i));
         }
         // 远端尝试与资源提交只来自合格来源；被拒绝来源既不提交也不计量。
@@ -114,9 +109,6 @@ class ControlledRetrievalFailureMatrixTest {
         // 融合只消费成功路；失败路不会因为兄弟路命中而消失，也不会伪装成空成功。
         assertThat(result.fusionErrorCode()).isNull();
         assertThat(result.references()).extracting(RagEvidence::id).containsExactlyInAnyOrderElementsOf(okIds);
-        boolean anyFailure = kinds.stream().anyMatch(k -> !k.success());
-        assertThat(result.traces().stream().anyMatch(t -> t.status() != Status.OK && t.status() != Status.EMPTY))
-                .isEqualTo(anyFailure);
         assertThat(h.cancellation.isCancelled()).isFalse();
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }

@@ -88,7 +88,6 @@ class ShardingSphereManagerTest {
         DataSource shardingDataSource = shardingSphereManager.createShardingDataSource("default", testDataSources);
         
         // 验证
-        assertNotNull(shardingDataSource, "分片数据源不应为null");
         assertTrue(shardingDataSource instanceof ShardingSphereDataSource, "应该是ShardingSphere数据源");
     }
     
@@ -115,7 +114,6 @@ class ShardingSphereManagerTest {
         Map<String, Boolean> healthStatus = shardingSphereManager.healthCheck();
         
         // 验证
-        assertNotNull(healthStatus, "健康状态不应为null");
         assertTrue(healthStatus.containsKey("default"), "应该包含default schema的健康状态");
     }
     
@@ -129,32 +127,11 @@ class ShardingSphereManagerTest {
         Map<String, Object> stats = shardingSphereManager.getShardingStats();
         
         // 验证
-        assertNotNull(stats, "统计信息不应为null");
         assertTrue(stats.containsKey("default"), "应该包含default schema的统计信息");
         
         @SuppressWarnings("unchecked")
         Map<String, Object> defaultStats = (Map<String, Object>) stats.get("default");
         assertEquals(1, defaultStats.get("tableCount"), "应该有1个分片表");
-    }
-    
-    @Test
-    @DisplayName("测试INLINE算法自动创建")
-    void testInlineAlgorithmAutoCreation() throws SQLException {
-        // 执行
-        DataSource shardingDataSource = shardingSphereManager.createShardingDataSource("default", testDataSources);
-        
-        // 验证 - 如果没有异常，说明INLINE算法已成功创建
-        assertNotNull(shardingDataSource, "分片数据源应该成功创建");
-    }
-    
-    @Test
-    @DisplayName("测试雪花算法配置")
-    void testSnowflakeKeyGeneration() throws SQLException {
-        // 执行
-        DataSource shardingDataSource = shardingSphereManager.createShardingDataSource("default", testDataSources);
-        
-        // 验证 - 如果没有异常，说明雪花算法已成功配置
-        assertNotNull(shardingDataSource, "分片数据源应该成功创建，并包含雪花算法配置");
     }
     
     @Test

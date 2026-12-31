@@ -18,9 +18,9 @@ class CryptoUtilsTest {
         String data = "test data";
         String hash = CryptoUtils.md5(data);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(32);  // MD5哈希长度
         assertThat(hash).matches("^[a-f0-9]{32}$");
+        assertThat(CryptoUtils.md5(data)).isEqualTo(hash);
     }
     
     @Test
@@ -29,23 +29,12 @@ class CryptoUtilsTest {
         
         assertThat(hash).isNull();
     }
-    
-    @Test
-    void testMd5Consistency() {
-        String data = "test data";
-        String hash1 = CryptoUtils.md5(data);
-        String hash2 = CryptoUtils.md5(data);
-        
-        // 相同输入应产生相同哈希
-        assertThat(hash1).isEqualTo(hash2);
-    }
-    
+
     @Test
     void testSha1() {
         String data = "test data";
         String hash = CryptoUtils.sha1(data);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(40);  // SHA-1哈希长度
         assertThat(hash).matches("^[a-f0-9]{40}$");
     }
@@ -55,22 +44,10 @@ class CryptoUtilsTest {
         String data = "test data";
         String hash = CryptoUtils.sha256(data);
         
-        assertThat(hash).isNotNull();
         assertThat(hash).hasSize(64);  // SHA-256哈希长度
         assertThat(hash).matches("^[a-f0-9]{64}$");
     }
-    
-    @Test
-    void testSha256WithSalt() {
-        String data = "password";
-        String salt = "randomsalt";
-        
-        String hash = CryptoUtils.sha256WithSalt(data, salt);
-        
-        assertThat(hash).isNotNull();
-        assertThat(hash).hasSize(64);
-    }
-    
+
     @Test
     void testSha256WithSaltDifferentSaltsDifferentHashes() {
         String data = "password";
@@ -82,6 +59,7 @@ class CryptoUtilsTest {
         
         // 不同的盐应产生不同的哈希
         assertThat(hash1).isNotEqualTo(hash2);
+        assertThat(hash1).hasSize(64);
     }
     
     // ====================
@@ -93,7 +71,6 @@ class CryptoUtilsTest {
         String password = "MyPassword123";
         String encrypted = CryptoUtils.encrypt(password);
         
-        assertThat(encrypted).isNotNull();
         assertThat(encrypted).contains(":");  // 格式：salt:hash
         
         String[] parts = encrypted.split(":");
@@ -205,29 +182,17 @@ class CryptoUtilsTest {
     void testGenerateAESKey() {
         String key = CryptoUtils.generateAESKey();
         
-        assertThat(key).isNotNull();
         assertThat(key).isNotEmpty();
         assertThat(key).isBase64();
     }
-    
-    @Test
-    void testAesEncrypt() {
-        String plainText = "This is a secret message";
-        String key = CryptoUtils.generateAESKey();
-        
-        String cipherText = CryptoUtils.aesEncrypt(plainText, key);
-        
-        assertThat(cipherText).isNotNull();
-        assertThat(cipherText).isNotEqualTo(plainText);
-        assertThat(cipherText).isBase64();
-    }
-    
+
     @Test
     void testAesDecrypt() {
         String plainText = "This is a secret message";
         String key = CryptoUtils.generateAESKey();
         
         String cipherText = CryptoUtils.aesEncrypt(plainText, key);
+        assertThat(cipherText).isBase64().isNotEqualTo(plainText);
         String decryptedText = CryptoUtils.aesDecrypt(cipherText, key);
         
         assertThat(decryptedText).isEqualTo(plainText);
@@ -255,20 +220,12 @@ class CryptoUtilsTest {
     // ====================
     // Base64编码测试
     // ====================
-    
-    @Test
-    void testBase64Encode() {
-        String data = "test data";
-        String encoded = CryptoUtils.base64Encode(data);
-        
-        assertThat(encoded).isNotNull();
-        assertThat(encoded).isBase64();
-    }
-    
+
     @Test
     void testBase64Decode() {
         String data = "test data";
         String encoded = CryptoUtils.base64Encode(data);
+        assertThat(encoded).isBase64();
         String decoded = CryptoUtils.base64Decode(encoded);
         
         assertThat(decoded).isEqualTo(data);
@@ -288,7 +245,6 @@ class CryptoUtilsTest {
         String data = "test data with special chars !@#$%";
         String encoded = CryptoUtils.base64UrlEncode(data);
         
-        assertThat(encoded).isNotNull();
         assertThat(encoded).doesNotContain("+", "/", "=");  // URL安全的Base64不包含这些字符
     }
     
@@ -304,15 +260,7 @@ class CryptoUtilsTest {
     // ====================
     // 随机字符串和盐值测试
     // ====================
-    
-    @Test
-    void testGenerateRandomString() {
-        String random = CryptoUtils.generateRandomString(16);
-        
-        assertThat(random).isNotNull();
-        assertThat(random.length()).isLessThanOrEqualTo(16);
-    }
-    
+
     @Test
     void testGenerateRandomStringUniqueness() {
         String random1 = CryptoUtils.generateRandomString(16);
@@ -320,16 +268,9 @@ class CryptoUtilsTest {
         
         // 两次生成的随机字符串应该不同
         assertThat(random1).isNotEqualTo(random2);
+        assertThat(random1.length()).isLessThanOrEqualTo(16);
     }
-    
-    @Test
-    void testGenerateSalt() {
-        String salt = CryptoUtils.generateSalt(16);
-        
-        assertThat(salt).isNotNull();
-        assertThat(salt).isBase64();
-    }
-    
+
     @Test
     void testGenerateSaltUniqueness() {
         String salt1 = CryptoUtils.generateSalt(16);
@@ -337,6 +278,7 @@ class CryptoUtilsTest {
         
         // 两次生成的盐值应该不同
         assertThat(salt1).isNotEqualTo(salt2);
+        assertThat(salt1).isBase64();
     }
     
     // ====================

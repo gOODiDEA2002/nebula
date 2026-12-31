@@ -1,5 +1,6 @@
 package io.nebula.rpc.core.discovery;
 
+import io.nebula.rpc.core.client.RpcNotDispatchedException;
 import io.nebula.discovery.core.ServiceDiscovery;
 import io.nebula.discovery.core.ServiceInstance;
 import io.nebula.discovery.core.LoadBalancer;
@@ -10,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
 import org.springframework.util.StringUtils;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -69,6 +71,15 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
     
     @Override
     public <T> T call(Class<?> serviceClass, String methodName, Object... args) {
+        return invoke(serviceClass, methodName, null, args);
+    }
+
+    @Override
+    public <T> T callWithMethod(Class<?> serviceClass, Method method, Object... args) {
+        return invoke(serviceClass, method.getName(), method, args);
+    }
+
+    private <T> T invoke(Class<?> serviceClass, String methodName, Method method, Object[] args) {
         // 优先从 ThreadLocal 获取服务名（由 RpcClientFactoryBean 设置）
         String serviceName = io.nebula.rpc.core.context.RpcContextHolder.getServiceName();
         
@@ -77,21 +88,31 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
             serviceName = getServiceName(serviceClass);
         }
         
-        ServiceInstance instance = selectServiceInstance(serviceName);
-        
+        ServiceInstance instance;
+        try {
+            instance = selectServiceInstance(serviceName);
+        } catch (ServiceDiscoveryException e) {
+            throw new IllegalStateException("无法获取服务实例: " + serviceName, e);
+        }
+
         if (instance == null) {
-            throw new RuntimeException("没有可用的服务实例: " + serviceName);
+            throw new RpcNotDispatchedException("没有可用的服务实例: " + serviceName, null);
         }
         
         try {
             // 目标地址随本次请求传递，不改写共享 delegate 的状态，避免并发串地址
             if (delegateClient instanceof ConfigurableRpcClient configurable) {
                 String target = resolveTargetAddress(delegateClient, instance);
-                return configurable.callWithTarget(target, serviceClass, methodName, args);
+                return method == null
+                        ? configurable.callWithTarget(target, serviceClass, methodName, args)
+                        : configurable.callWithTargetAndMethod(target, serviceClass, method, args);
             }
             // 非可配置客户端：无目标寻址能力，直接调用
-            return delegateClient.call(serviceClass, methodName, args);
+            return method == null ? delegateClient.call(serviceClass, methodName, args)
+                    : delegateClient.callWithMethod(serviceClass, method, args);
 
+        } catch (RpcNotDispatchedException e) {
+            throw e;
         } catch (Exception e) {
             log.error("RPC调用失败: serviceName={}, instance={}, method={}", 
                     serviceName, instance.getAddress(), methodName, e);
@@ -116,15 +137,19 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
                     }
                     
                     // RPC调用
-                    return call(serviceClass, method.getName(), methodArgs);
+                    return callWithMethod(serviceClass, method, methodArgs);
                 }
         );
     }
     
     @Override
     public String getServiceAddress(String serviceName) {
-        ServiceInstance instance = selectServiceInstance(serviceName);
-        return instance != null ? instance.getAddress() : null;
+        try {
+            ServiceInstance instance = selectServiceInstance(serviceName);
+            return instance != null ? instance.getAddress() : null;
+        } catch (ServiceDiscoveryException e) {
+            return null;
+        }
     }
     
     @Override
@@ -149,7 +174,7 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
      * @param serviceName 服务名称
      * @return 选中的服务实例，如果没有可用实例返回null
      */
-    private ServiceInstance selectServiceInstance(String serviceName) {
+    private ServiceInstance selectServiceInstance(String serviceName) throws ServiceDiscoveryException {
         try {
             // 从服务发现获取服务实例
             List<ServiceInstance> instances = serviceDiscovery.getInstances(serviceName, true);
@@ -185,7 +210,7 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
                 return loadBalancer.choose(cachedInstances);
             }
             
-            return null;
+            throw e;
         }
     }
     
@@ -290,6 +315,12 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
                 setTargetAddress(targetAddress);
                 return call(serviceClass, methodName, args);
             }
+        }
+
+        /** 同时传递本次请求的目标和签名，默认保留原客户端的寻址逻辑。 */
+        default <T> T callWithTargetAndMethod(String targetAddress, Class<?> serviceClass,
+                                              Method method, Object... args) {
+            return callWithTarget(targetAddress, serviceClass, method.getName(), args);
         }
     }
     

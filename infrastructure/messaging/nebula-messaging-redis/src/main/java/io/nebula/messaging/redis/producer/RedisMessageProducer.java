@@ -4,6 +4,7 @@ import io.nebula.messaging.core.exception.MessageSendException;
 import io.nebula.messaging.core.message.Message;
 import io.nebula.messaging.core.producer.MessageProducer;
 import io.nebula.messaging.redis.config.RedisMessagingProperties;
+import io.nebula.messaging.redis.support.RedisMessageAddress;
 import io.nebula.messaging.redis.support.RedisMessageSerializer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -41,7 +42,7 @@ public class RedisMessageProducer<T> implements MessageProducer<T> {
     public SendResult send(Message<T> message) {
         long startTime = System.currentTimeMillis();
         try {
-            String channel = buildChannel(message.getTopic());
+            String channel = buildChannel(RedisMessageAddress.name(message.getTopic(), message.getQueue()));
             String messageId = generateMessageId();
             message.setId(messageId);
             message.setSendTime(LocalDateTime.now());
@@ -229,11 +230,7 @@ public class RedisMessageProducer<T> implements MessageProducer<T> {
      * 构建 Redis 频道名称
      */
     private String buildChannel(String topic) {
-        String prefix = properties.getChannelPrefix();
-        if (prefix != null && !prefix.isEmpty()) {
-            return prefix + topic;
-        }
-        return topic;
+        return RedisMessageAddress.channel(properties.getChannelPrefix(), topic);
     }
 
     /**
@@ -413,4 +410,3 @@ public class RedisMessageProducer<T> implements MessageProducer<T> {
         }
     }
 }
-

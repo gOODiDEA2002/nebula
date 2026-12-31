@@ -2,7 +2,7 @@ package io.nebula.web.performance;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.web.util.UrlPathHelper;
+import org.springframework.web.servlet.HandlerMapping;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -18,9 +18,9 @@ public class DefaultPerformanceMonitor implements PerformanceMonitor {
     
     private static final Logger logger = LoggerFactory.getLogger(DefaultPerformanceMonitor.class);
     
-    private final PerformanceMetrics metrics = new PerformanceMetrics();
+    private static final String GENERATION = DefaultPerformanceMonitor.class.getName() + ".generation";
+    private final PerformanceMetrics metrics;
     private final long slowRequestThreshold;
-    private final UrlPathHelper urlPathHelper = new UrlPathHelper();
     
     // JMX Beans
     private final MemoryMXBean memoryBean = ManagementFactory.getMemoryMXBean();
@@ -30,17 +30,17 @@ public class DefaultPerformanceMonitor implements PerformanceMonitor {
     private final List<GarbageCollectorMXBean> gcBeans = ManagementFactory.getGarbageCollectorMXBeans();
     
     public DefaultPerformanceMonitor(long slowRequestThreshold) {
+        this(slowRequestThreshold, PerformanceMetrics.DEFAULT_MAX_PATH_COUNT);
+    }
+
+    public DefaultPerformanceMonitor(long slowRequestThreshold, int maxPathCount) {
         this.slowRequestThreshold = slowRequestThreshold;
+        this.metrics = new PerformanceMetrics(maxPathCount);
     }
     
     @Override
     public long recordRequestStart(HttpServletRequest request) {
-        metrics.incrementTotalRequests();
-        metrics.incrementActiveRequests();
-        
-        String path = getRequestPath(request);
-        metrics.incrementPathCount(path);
-        
+        request.setAttribute(GENERATION, metrics.beginRequest(getRequestPath(request)));
         return System.currentTimeMillis();
     }
     
@@ -49,21 +49,9 @@ public class DefaultPerformanceMonitor implements PerformanceMonitor {
         long endTime = System.currentTimeMillis();
         long responseTime = endTime - startTime;
         
-        metrics.decrementActiveRequests();
-        metrics.addResponseTime(responseTime);
-        metrics.incrementStatusCount(response.getStatus());
-        metrics.updateLastUpdateTime();
-        
-        // 判断是否为成功请求
-        if (response.getStatus() >= 200 && response.getStatus() < 400) {
-            metrics.incrementSuccessfulRequests();
-        } else {
-            metrics.incrementFailedRequests();
-        }
-        
-        // 判断是否为慢请求
-        if (responseTime > slowRequestThreshold) {
-            metrics.incrementSlowRequestCount();
+        boolean slow = responseTime > slowRequestThreshold;
+        metrics.finishRequest(request.getAttribute(GENERATION), response.getStatus(), responseTime, slow);
+        if (slow) {
             logger.warn("Slow request detected: {} {} - {}ms", 
                        request.getMethod(), getRequestPath(request), responseTime);
         }
@@ -77,12 +65,7 @@ public class DefaultPerformanceMonitor implements PerformanceMonitor {
         long endTime = System.currentTimeMillis();
         long responseTime = endTime - startTime;
         
-        metrics.decrementActiveRequests();
-        metrics.addResponseTime(responseTime);
-        metrics.incrementFailedRequests();
-        metrics.incrementStatusCount(500); // 默认为服务器错误
-        metrics.updateLastUpdateTime();
-        
+        metrics.finishRequest(request.getAttribute(GENERATION), 500, responseTime, false);
         logger.error("Request error: {} {} - {}ms, error: {}", 
                     request.getMethod(), getRequestPath(request), responseTime, throwable.getMessage());
     }
@@ -159,10 +142,7 @@ public class DefaultPerformanceMonitor implements PerformanceMonitor {
     }
     
     private String getRequestPath(HttpServletRequest request) {
-        try {
-            return urlPathHelper.getPathWithinApplication(request);
-        } catch (Exception e) {
-            return request.getRequestURI();
-        }
+        Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        return pattern == null ? PerformanceMetrics.UNKNOWN : pattern.toString();
     }
 }

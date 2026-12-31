@@ -26,7 +26,6 @@ class LockedAspectTest {
     void lockedAspectRunsBeforeTransactionalAdvice() {
         Order order = AnnotationUtils.findAnnotation(LockedAspect.class, Order.class);
 
-        assertThat(order).isNotNull();
         assertThat(order.value()).isEqualTo(Ordered.HIGHEST_PRECEDENCE);
     }
 

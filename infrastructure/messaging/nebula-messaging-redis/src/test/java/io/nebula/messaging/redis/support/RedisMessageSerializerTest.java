@@ -3,6 +3,9 @@ package io.nebula.messaging.redis.support;
 import io.nebula.messaging.core.message.Message;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RedisMessageSerializerTest {
@@ -19,6 +22,20 @@ class RedisMessageSerializerTest {
         assertThat(restored.getPayload()).isInstanceOf(TestPayload.class);
         assertThat(restored.getPayload().getId()).isEqualTo("order-1");
         assertThat(restored.getPayload().getQuantity()).isEqualTo(3);
+    }
+
+    record Receipt(List<BigDecimal> amounts) {}
+
+    @Test
+    void taggedDecimalsRetainValueAndScaleIncludingExponents() {
+        var expected = new Receipt(List.of(new BigDecimal("123456789012345.6789"),
+                new BigDecimal("1.2000"), new BigDecimal("3.450E+7")));
+        var message = Message.of("orders", null, " ", expected);
+        message.getHeaders().put("tag", "ok");
+        String json = serializer.serialize(message);
+        assertThat(serializer.deserializeTagged(json, Integer.class, "other")).isNull();
+        assertThat(serializer.deserializeTagged(json, Receipt.class, "ok").getPayload()).isEqualTo(expected);
+        assertThat(serializer.deserializeTagged(json, Receipt.class, "*").getPayload()).isEqualTo(expected);
     }
 
     @Test

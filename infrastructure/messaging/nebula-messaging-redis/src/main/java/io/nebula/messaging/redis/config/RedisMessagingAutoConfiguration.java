@@ -60,18 +60,22 @@ public class RedisMessagingAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(name = "redisMessageListenerContainer")
     public RedisMessageListenerContainer redisMessageListenerContainer(RedisConnectionFactory connectionFactory) {
-        RedisMessageListenerContainer container = new RedisMessageListenerContainer();
+        int threads = properties.getPubsub().getListenerThreadPoolSize();
+        RedisMessageListenerContainer container = new RedisMessageListenerContainer() {
+            // 容器只会销毁自己创建的执行器。普通 stop/start 仍可复用同一个线程池。
+            @Override
+            protected ThreadPoolTaskExecutor createDefaultTaskExecutor() {
+                ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+                executor.setCorePoolSize(threads);
+                executor.setMaxPoolSize(threads * 2);
+                executor.setQueueCapacity(100);
+                executor.setThreadNamePrefix("redis-msg-listener-");
+                executor.setWaitForTasksToCompleteOnShutdown(true);
+                executor.initialize();
+                return executor;
+            }
+        };
         container.setConnectionFactory(connectionFactory);
-
-        // 配置线程池
-        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(properties.getPubsub().getListenerThreadPoolSize());
-        executor.setMaxPoolSize(properties.getPubsub().getListenerThreadPoolSize() * 2);
-        executor.setQueueCapacity(100);
-        executor.setThreadNamePrefix("redis-msg-listener-");
-        executor.initialize();
-        container.setTaskExecutor(executor);
-
         return container;
     }
 
@@ -186,7 +190,7 @@ public class RedisMessagingAutoConfiguration {
         /**
          * Redis Stream 消息消费者
          */
-        @Bean
+        @Bean(initMethod = "start", destroyMethod = "stop")
         @ConditionalOnMissingBean
         public RedisStreamConsumer<Object> redisStreamConsumer(StringRedisTemplate redisTemplate,
                                                                 RedisMessageSerializer serializer,

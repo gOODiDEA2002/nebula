@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * ID 映射装饰器的三条路径（写入/删除/检索）必须成对
@@ -91,14 +92,31 @@ class QdrantIdMappingVectorStoreTest {
     }
 
     @Test
-    void legacyPointWithoutOriginalDocId_keepsPointIdInsteadOfDisappearing() {
+    void legacyPointWithoutOriginalDocId_rejectsMixedHitsBeforeRestoration() {
         String legacyPointId = UUID.randomUUID().toString();
         backend.points.put(legacyPointId, Document.builder()
                 .id(legacyPointId).text("映射上线前写入的历史点").metadata(Map.of()).build());
 
-        List<Document> results = store.similaritySearch(SearchRequest.builder().query("历史").build());
+        store.add(List.of(doc(PRODUCT_ID, "商品")));
+        assertThatThrownBy(() -> store.similaritySearch(SearchRequest.builder().query("历史").build()))
+                .hasMessageContaining("身份冲突");
+    }
 
-        assertThat(results).extracting(Document::getId).containsExactly(legacyPointId);
+    @Test
+    void rejectsWrongNamespaceWrongFieldTypesAndCaseConflicts() {
+        var custom = new QdrantIdMappingVectorStore(backend, mapper, "source_id");
+        var request = SearchRequest.builder().query("商品").build();
+        String id = mapper.toPointId(PRODUCT_ID);
+        for (var metadata : List.<Map<String, Object>>of(Map.of("source_id", 123),
+                Map.of("source_id", PRODUCT_ID.toUpperCase(java.util.Locale.ROOT)),
+                Map.of("source_id", PRODUCT_ID, "nebula_id", 9),
+                Map.of("source_id", PRODUCT_ID, "nebula_id", "wrong"))) {
+            backend.points.put(id, Document.builder().id(id).text("商品").metadata(metadata).build());
+            assertThatThrownBy(() -> custom.similaritySearch(request)).hasMessageContaining("身份冲突");
+        }
+        custom.add(List.of(doc(PRODUCT_ID, "商品")));
+        var other = new QdrantIdMappingVectorStore(backend, new QdrantPointIdMapper("other"), "source_id");
+        assertThatThrownBy(() -> other.similaritySearch(request)).hasMessageContaining("身份冲突");
     }
 
     @Test

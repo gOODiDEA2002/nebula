@@ -78,7 +78,6 @@ class DefaultAuthServiceTest {
         
         AuthUser user = authService.getUser(token);
         
-        assertThat(user).isNotNull();
         assertThat(user.getUserId()).isEqualTo("user-123");
         assertThat(user.getUsername()).isEqualTo("testuser");
     }

@@ -51,6 +51,7 @@ class JwtAuthenticationTokenTest {
         assertThat(result).isInstanceOf(UserPrincipal.class);
         assertThat(((UserPrincipal) result).getUserId()).isEqualTo(1L);
         assertThat(((UserPrincipal) result).getUsername()).isEqualTo("testuser");
+        assertThat(authToken.isAuthenticated()).isTrue();
     }
     
     @Test
@@ -68,24 +69,7 @@ class JwtAuthenticationTokenTest {
         assertThat(result).extracting(GrantedAuthority::getAuthority)
                 .contains("ROLE_ADMIN", "admin:write");
     }
-    
-    @Test
-    void testIsAuthenticated() {
-        JwtAuthenticationToken unauthToken = new JwtAuthenticationToken("token");
-        assertThat(unauthToken.isAuthenticated()).isFalse();
-        
-        JwtAuthenticationToken authToken = new JwtAuthenticationToken("token", new UserPrincipal(1L, "user"), Collections.emptyList());
-        assertThat(authToken.isAuthenticated()).isTrue();
-    }
-    
-    @Test
-    void testGetToken() {
-        String token = "my.jwt.token";
-        JwtAuthenticationToken authToken = new JwtAuthenticationToken(token);
-        
-        assertThat(authToken.getToken()).isEqualTo(token);
-    }
-    
+
     @Test
     void testSetAndGetAttribute() {
         JwtAuthenticationToken authToken = new JwtAuthenticationToken("token");

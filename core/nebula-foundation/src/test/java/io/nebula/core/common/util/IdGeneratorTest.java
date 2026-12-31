@@ -22,7 +22,6 @@ class IdGeneratorTest {
     void testUuidGeneration() {
         String uuid = IdGenerator.uuid();
         
-        assertThat(uuid).isNotNull();
         assertThat(uuid).hasSize(36);  // 标准UUID长度：8-4-4-4-12 = 36
         assertThat(uuid).matches("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$");
     }
@@ -31,7 +30,6 @@ class IdGeneratorTest {
     void testUuidSimple() {
         String uuid = IdGenerator.uuidSimple();
         
-        assertThat(uuid).isNotNull();
         assertThat(uuid).hasSize(32);  // 无横线UUID长度：32
         assertThat(uuid).matches("^[a-f0-9]{32}$");
         assertThat(uuid).doesNotContain("-");
@@ -41,7 +39,6 @@ class IdGeneratorTest {
     void testUuidUpper() {
         String uuid = IdGenerator.uuidUpper();
         
-        assertThat(uuid).isNotNull();
         assertThat(uuid).hasSize(36);
         assertThat(uuid).matches("^[A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}$");
         assertThat(uuid).isUpperCase();
@@ -63,19 +60,11 @@ class IdGeneratorTest {
     // ====================
     // 雪花算法ID测试
     // ====================
-    
-    @Test
-    void testSnowflakeId() {
-        long id = IdGenerator.snowflakeId();
-        
-        assertThat(id).isPositive();
-    }
-    
+
     @Test
     void testSnowflakeIdString() {
         String id = IdGenerator.snowflakeIdString();
         
-        assertThat(id).isNotNull();
         assertThat(id).matches("^\\d+$");  // 纯数字字符串
         assertThat(Long.parseLong(id)).isPositive();
     }
@@ -100,6 +89,7 @@ class IdGeneratorTest {
         long id3 = IdGenerator.snowflakeId();
         
         // 验证雪花ID递增性
+        assertThat(id1).isPositive();
         assertThat(id2).isGreaterThan(id1);
         assertThat(id3).isGreaterThan(id2);
     }
@@ -136,27 +126,15 @@ class IdGeneratorTest {
     void testOrderNo() {
         String orderNo = IdGenerator.orderNo();
         
-        assertThat(orderNo).isNotNull();
         assertThat(orderNo).hasSize(20);  // yyyyMMddHHmmss(14位) + 6位随机数
         assertThat(orderNo).matches("^\\d{20}$");
+        assertThat(Integer.parseInt(orderNo.substring(0, 4))).isBetween(2020, 2100);
     }
-    
-    @Test
-    void testOrderNoFormat() {
-        String orderNo = IdGenerator.orderNo();
-        String datePrefix = orderNo.substring(0, 8);  // yyyyMMdd
-        
-        // 验证日期部分格式正确
-        assertThat(datePrefix).matches("^\\d{8}$");
-        int year = Integer.parseInt(datePrefix.substring(0, 4));
-        assertThat(year).isBetween(2020, 2100);
-    }
-    
+
     @Test
     void testUserId() {
         String userId = IdGenerator.userId();
         
-        assertThat(userId).isNotNull();
         assertThat(userId).hasSize(8);
         assertThat(userId.charAt(0)).isBetween('A', 'Z');  // 首字母大写
     }
@@ -165,7 +143,6 @@ class IdGeneratorTest {
     void testPrefixedId() {
         String id = IdGenerator.prefixedId("USER", 10);
         
-        assertThat(id).isNotNull();
         assertThat(id).startsWith("USER");
         assertThat(id).hasSize(14);  // USER(4) + 10位
     }
@@ -185,7 +162,6 @@ class IdGeneratorTest {
     void testPrefixedNumericId() {
         String id = IdGenerator.prefixedNumericId("ORDER", 10);
         
-        assertThat(id).isNotNull();
         assertThat(id).startsWith("ORDER");
         assertThat(id).hasSize(15);  // ORDER(5) + 10位
         
@@ -198,7 +174,6 @@ class IdGeneratorTest {
     void testShortId() {
         String id = IdGenerator.shortId();
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(8);  // 默认8位
         assertThat(id).matches("^[0-9A-Za-z]+$");
     }
@@ -207,7 +182,6 @@ class IdGeneratorTest {
     void testShortIdWithLength() {
         String id = IdGenerator.shortId(12);
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(12);
         assertThat(id).matches("^[0-9A-Za-z]+$");
     }
@@ -220,7 +194,6 @@ class IdGeneratorTest {
     void testNumericId() {
         String id = IdGenerator.numericId(10);
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(10);
         assertThat(id).matches("^\\d{10}$");
         assertThat(id.charAt(0)).isNotEqualTo('0');  // 第一位不能为0
@@ -241,7 +214,6 @@ class IdGeneratorTest {
     void testAlphanumericId() {
         String id = IdGenerator.alphanumericId(16);
         
-        assertThat(id).isNotNull();
         assertThat(id).hasSize(16);
         assertThat(id).matches("^[0-9A-Za-z]+$");
     }
@@ -269,7 +241,6 @@ class IdGeneratorTest {
     void testTimestampIdString() {
         String id = IdGenerator.timestampIdString();
         
-        assertThat(id).isNotNull();
         assertThat(id).matches("^\\d{13}$");  // 13位时间戳（毫秒）
     }
     
@@ -284,7 +255,6 @@ class IdGeneratorTest {
         
         IdGenerator.IdInfo info = generator.parseId(id);
         
-        assertThat(info).isNotNull();
         assertThat(info.getWorkerId()).isEqualTo(5);
         assertThat(info.getDatacenterId()).isEqualTo(10);
         assertThat(info.getTimestamp()).isGreaterThan(1640995200000L);
@@ -301,6 +271,7 @@ class IdGeneratorTest {
         
         long value1 = generator.nextValue();
         long value2 = generator.nextValue();
+        assertThat(generator.currentValue()).isEqualTo(3);
         long value3 = generator.nextValue();
         
         assertThat(value1).isEqualTo(1);
@@ -319,18 +290,7 @@ class IdGeneratorTest {
         long value = generator.nextValue();
         assertThat(value).isEqualTo(1);
     }
-    
-    @Test
-    void testSequenceGeneratorCurrentValue() {
-        IdGenerator.SequenceGenerator generator = new IdGenerator.SequenceGenerator(1, 100);
-        
-        generator.nextValue();
-        generator.nextValue();
-        
-        long current = generator.currentValue();
-        assertThat(current).isEqualTo(3);
-    }
-    
+
     @Test
     void testSequenceGeneratorInvalidArguments() {
         assertThatThrownBy(() -> new IdGenerator.SequenceGenerator(-1, 100))

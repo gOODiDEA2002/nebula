@@ -29,6 +29,14 @@ public final class SourceExecutionPool implements AutoCloseable {
         };
     }
 
+    static SourceExecutionPool ledger(int concurrency, int queueCapacity) {
+        var pool = new SourceExecutionPool(concurrency, queueCapacity);
+        // 手工构造的执行器也只在有账本任务时保留工作线程。
+        pool.executor.setKeepAliveTime(1, TimeUnit.SECONDS);
+        pool.executor.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     public synchronized void execute(Runnable action) {
         Objects.requireNonNull(action);
         submitted.add(action);

@@ -1,6 +1,8 @@
 package io.nebula.messaging.core.annotation;
 
 import io.nebula.messaging.core.consumer.MessageConsumer;
+import io.nebula.messaging.core.consumer.SubscriptionAwareConsumer;
+import io.nebula.messaging.core.consumer.SubscriptionAwareConsumer.Subscription;
 import io.nebula.messaging.core.manager.MessageManager;
 import io.nebula.messaging.core.message.Message;
 import org.junit.jupiter.api.Test;
@@ -8,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -26,6 +29,26 @@ class MessageHandlerProcessorTest {
         // getConfig 返回 null -> configureConsumer 直接返回, 不走配置分支
         when(consumer.getConfig()).thenReturn(null);
         return new MessageHandlerProcessor(manager);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void scopedRegistrationPreservesExplicitQueueAndDoesNotChangeSharedConfig() {
+        SubscriptionAwareConsumer<Object> consumer = mock(SubscriptionAwareConsumer.class);
+        MessageManager manager = mock(MessageManager.class);
+        when(manager.getConsumer()).thenReturn(consumer);
+        new MessageHandlerProcessor(manager).postProcessAfterInitialization(new ScopedListener(), "scoped");
+        verify(consumer).subscribe(eq(new Subscription("topic", "orders", "vip", false)), any());
+        verify(consumer).subscribe(eq(new Subscription("topic", "", "general", true)), any());
+        verify(consumer, never()).getConfig();
+    }
+
+    static class ScopedListener {
+        @MessageListener(topic = "topic", queue = "orders", tag = "vip", autoAck = false)
+        public void manual(Message<String> message) {}
+
+        @MessageListener(topic = "topic", tag = "general", autoAck = true)
+        public void automatic(Message<String> message) {}
     }
 
     @Test

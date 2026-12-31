@@ -268,6 +268,46 @@ public class RabbitMQProperties {
          */
         private boolean publisherReturns = true;
         
+        /** 顺序发布的专用通道上限。 */
+        private int orderedChannels = 16;
+
+        /** 同时执行的异步批次数。 */
+        private int batchConcurrency = 4;
+
+        /** 等待执行的异步批次数上限。 */
+        private int batchQueueCapacity = 16;
+
+        public int getOrderedChannels() {
+            return orderedChannels;
+        }
+
+        public void setOrderedChannels(int orderedChannels) {
+            this.orderedChannels = positive(orderedChannels, "orderedChannels");
+        }
+
+        public int getBatchConcurrency() {
+            return batchConcurrency;
+        }
+
+        public void setBatchConcurrency(int batchConcurrency) {
+            this.batchConcurrency = positive(batchConcurrency, "batchConcurrency");
+        }
+
+        public int getBatchQueueCapacity() {
+            return batchQueueCapacity;
+        }
+
+        public void setBatchQueueCapacity(int batchQueueCapacity) {
+            this.batchQueueCapacity = positive(batchQueueCapacity, "batchQueueCapacity");
+        }
+
+        private static int positive(int value, String name) {
+            if (value <= 0) {
+                throw new IllegalArgumentException(name + " 必须大于 0");
+            }
+            return value;
+        }
+
         public boolean isPublisherConfirms() {
             return publisherConfirms;
         }

@@ -42,7 +42,7 @@ class SearchServiceCollectionSwitcherTest {
         when(searchService.indexExists(anyString()))
                 .thenAnswer(i -> indices.contains(i.<String>getArgument(0)));
         when(searchService.createIndex(anyString(), any())).thenAnswer(i -> {
-            indices.add(i.getArgument(0));
+            if (!indices.add(i.getArgument(0))) return IndexResult.error(i.getArgument(0), "duplicate");
             return IndexResult.success(i.getArgument(0));
         });
         when(searchService.deleteIndex(anyString())).thenAnswer(i -> {
@@ -61,6 +61,17 @@ class SearchServiceCollectionSwitcherTest {
     }
 
     @Test
+    void incompleteAcknowledgementsAndAmbiguousAliasesStopReindex() {
+        when(searchService.createIndex(anyString(), any())).thenReturn(IndexResult.error("chunks-g1", "denied"));
+        assertThatThrownBy(() -> switcher.prepare("chunks-g1")).hasMessageContaining("denied");
+        when(searchService.switchAlias("chunks", "chunks-g2")).thenReturn(null);
+        assertThatThrownBy(() -> switcher.switchTo("chunks", "chunks-g2")).hasMessageContaining("未确认");
+        when(searchService.resolveAlias("chunks")).thenReturn(List.of("chunks-g1", "chunks-g2"), List.of(" "));
+        assertThatThrownBy(() -> switcher.resolveCurrent("chunks")).hasMessageContaining("chunks-g2");
+        assertThatThrownBy(() -> switcher.resolveCurrent("chunks")).hasMessageContaining("chunks");
+    }
+
+    @Test
     void name_alignsWithSink() {
         assertThat(switcher.name()).isEqualTo(SearchServiceIndexSink.NAME);
     }
@@ -68,6 +79,14 @@ class SearchServiceCollectionSwitcherTest {
     @Test
     void physicalName_defaultsToLogicalWithGeneration() {
         assertThat(switcher.physicalName("chunks", 3)).isEqualTo("chunks-g3");
+    }
+
+    @Test
+    void exclusiveCreationDoesNotAdoptAnExistingIndex() {
+        switcher.createExclusive("chunks-g1");
+        assertThatThrownBy(() -> switcher.createExclusive("chunks-g1"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("duplicate");
+        assertThat(indices).containsExactly("chunks-g1");
     }
 
     @Test
@@ -125,7 +144,6 @@ class SearchServiceCollectionSwitcherTest {
                 new SearchServiceIndexTargetFactory(searchService, "standard", "standard");
         assertThat(factory.name()).isEqualTo(SearchServiceIndexSink.NAME);
         IndexSink sink = factory.sinkFor("chunks-g2");
-        assertThat(sink).isNotNull();
         assertThat(sink.name()).isEqualTo(SearchServiceIndexSink.NAME);
     }
 }

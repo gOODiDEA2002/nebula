@@ -1,5 +1,6 @@
 package io.nebula.ai.rag.config;
 
+import io.nebula.ai.rag.index.IndexTargetPolicy;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.ArrayList;
@@ -591,6 +592,31 @@ public class RagProperties {
      * {@code IndexStateRepository}，引入 JAR 不该自动装配任何写目标。
      */
     public static class Indexing {
+
+        /** 仅核实所有写目标由该来源独占时配置，留空按共享目标保护。 */
+        private String exclusiveSource;
+        /** source-v2 隔离不同来源。legacy 仅用于原单源索引。 */
+        private String chunkIdFormat = IndexTargetPolicy.SOURCE_V2;
+
+        public String getExclusiveSource() {
+            return exclusiveSource;
+        }
+
+        public void setExclusiveSource(String exclusiveSource) {
+            this.exclusiveSource = exclusiveSource;
+        }
+
+        public String getChunkIdFormat() {
+            return chunkIdFormat;
+        }
+
+        public void setChunkIdFormat(String chunkIdFormat) {
+            this.chunkIdFormat = chunkIdFormat;
+        }
+
+        public IndexTargetPolicy targetPolicy() {
+            return new IndexTargetPolicy(exclusiveSource, chunkIdFormat);
+        }
 
         /**
          * 是否启用索引治理装配；默认 false

@@ -42,6 +42,8 @@ public class PackOptions {
 
     private LengthMeasure lengthMeasure = LengthMeasure.chars();
 
+    private String lengthMeasureVersion;
+
     private ChunkIdStrategy idStrategy = ChunkIdStrategy.random();
 
     /**
@@ -115,6 +117,17 @@ public class PackOptions {
             throw new IllegalArgumentException("lengthMeasure 不能为空");
         }
         this.lengthMeasure = lengthMeasure;
+    }
+
+    /**
+     * 自定义长度度量的稳定版本，算法或词表变化时应一同更新。未指定时每轮重新分块并核对结果。
+     */
+    public String getLengthMeasureVersion() {
+        return lengthMeasureVersion;
+    }
+
+    public void setLengthMeasureVersion(String lengthMeasureVersion) {
+        this.lengthMeasureVersion = lengthMeasureVersion;
     }
 
     public ChunkIdStrategy getIdStrategy() {

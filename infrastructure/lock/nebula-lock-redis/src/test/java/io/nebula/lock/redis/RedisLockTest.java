@@ -90,19 +90,19 @@ class RedisLockTest {
     }
     
     @Test
-    void testTryLock() {
-        when(rLock.tryLock()).thenReturn(true);
+    void testTryLock() throws InterruptedException {
+        when(rLock.tryLock(0L, -1L, TimeUnit.MILLISECONDS)).thenReturn(true);
         
         RedisLock lock = new RedisLock(rLock, lockKey, config);
         boolean acquired = lock.tryLock();
         
         assertThat(acquired).isTrue();
-        verify(rLock).tryLock();
+        verify(rLock).tryLock(0L, -1L, TimeUnit.MILLISECONDS);
     }
     
     @Test
-    void testTryLockFailed() {
-        when(rLock.tryLock()).thenReturn(false);
+    void testTryLockFailed() throws InterruptedException {
+        when(rLock.tryLock(0L, -1L, TimeUnit.MILLISECONDS)).thenReturn(false);
         
         RedisLock lock = new RedisLock(rLock, lockKey, config);
         boolean acquired = lock.tryLock();
@@ -110,6 +110,33 @@ class RedisLockTest {
         assertThat(acquired).isFalse();
     }
     
+    @Test
+    void immediateAttemptHonorsFixedLeaseAndPreservesInterrupt() throws Exception {
+        var noWatchdog = LockConfig.builder().enableWatchdog(false).leaseTime(Duration.ofMillis(123)).build();
+        when(rLock.tryLock(0L, 123L, TimeUnit.MILLISECONDS)).thenReturn(true).thenThrow(InterruptedException.class);
+        RedisLock lock = new RedisLock(rLock, lockKey, noWatchdog);
+        assertThat(lock.tryLock()).isTrue();
+        try {
+            assertThat(lock.tryLock()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void invalidFixedLeaseCannotFallBackToWatchdog() {
+        for (var lease : java.util.List.of(Duration.ofNanos(999_999), Duration.ZERO, Duration.ofMillis(-1))) {
+            RedisLock lock = new RedisLock(rLock, lockKey,
+                    LockConfig.builder().enableWatchdog(false).leaseTime(lease).build());
+            assertThatIllegalArgumentException().isThrownBy(lock::tryLock);
+            assertThatIllegalArgumentException().isThrownBy(() -> lock.tryLock(1, TimeUnit.SECONDS));
+            assertThatIllegalArgumentException().isThrownBy(lock::lock);
+            assertThatIllegalArgumentException().isThrownBy(lock::lockInterruptibly);
+        }
+        verifyNoInteractions(rLock);
+    }
+
     @Test
     void testTryLockWithTimeout() throws InterruptedException {
         when(rLock.tryLock(anyLong(), anyLong(), any(TimeUnit.class))).thenReturn(true);

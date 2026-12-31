@@ -6,6 +6,8 @@ import io.nebula.core.common.diagnostic.NebulaComponentSummary;
 import io.nebula.core.common.diagnostic.SimpleComponentSummary;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
+import com.baomidou.mybatisplus.core.injector.ISqlInjector;
+import io.nebula.data.persistence.mapper.PhysicalDeleteSqlInjector;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import io.nebula.data.persistence.config.DefaultMetaObjectHandler;
@@ -77,6 +79,9 @@ public class DataPersistenceAutoConfiguration {
 
     @Autowired(required = false)
     private DataSourceManager dataSourceManager;
+
+    @Autowired(required = false)
+    private ISqlInjector sqlInjector;
 
     @Autowired(required = false)
     private MybatisPlusProperties mybatisPlusProperties;
@@ -155,6 +160,7 @@ public class DataPersistenceAutoConfiguration {
         // 设置 MyBatis-Plus 全局配置
         GlobalConfig globalConfig = new GlobalConfig();
         globalConfig.setMetaObjectHandler(metaObjectHandler);
+        PhysicalDeleteSqlInjector.configure(globalConfig, sqlInjector);
 
         // 设置数据库配置
         GlobalConfig.DbConfig dbConfig = new GlobalConfig.DbConfig();

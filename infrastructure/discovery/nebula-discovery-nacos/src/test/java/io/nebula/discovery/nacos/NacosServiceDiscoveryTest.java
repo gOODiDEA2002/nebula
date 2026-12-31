@@ -57,11 +57,31 @@ class NacosServiceDiscoveryTest {
         
         List<io.nebula.discovery.core.ServiceInstance> result = serviceDiscovery.getInstances(serviceName);
         
-        assertThat(result).hasSize(2);
+        assertThat(result).hasSize(2).allSatisfy(node -> {
+            assertThat(node.getServiceName()).isEqualTo(serviceName);
+            assertThat(node.getGroupName()).isEqualTo("DEFAULT_GROUP");
+        });
         assertThat(result.get(0).getIp()).isEqualTo("192.168.1.1");
         verify(namingService).selectInstances(eq(serviceName), eq("DEFAULT_GROUP"), eq(true));
     }
     
+    @Test
+    void carriesGroupAndServiceIdentityFromEachDiscoveryPath() throws Exception {
+        Instance unnamed = new Instance();
+        Instance named = new Instance();
+        named.setServiceName("actual");
+        when(namingService.selectInstances("orders", "blue", true)).thenReturn(List.of(unnamed, named));
+        when(namingService.selectInstances("orders", "DEFAULT_GROUP", List.of("east"), true))
+                .thenReturn(List.of(unnamed));
+
+        var grouped = serviceDiscovery.getInstances("orders", "blue", true);
+        assertThat(grouped).extracting("serviceName").containsExactly("orders", "actual");
+        assertThat(grouped).extracting("groupName").containsOnly("blue");
+        var cluster = serviceDiscovery.getInstances("orders", List.of("east")).getFirst();
+        assertThat(cluster.getGroupName()).isEqualTo("DEFAULT_GROUP");
+        assertThat(cluster.getServiceName()).isEqualTo("orders");
+    }
+
     @Test
     void testSelectHealthyInstances() throws Exception {
         String serviceName = "test-service";

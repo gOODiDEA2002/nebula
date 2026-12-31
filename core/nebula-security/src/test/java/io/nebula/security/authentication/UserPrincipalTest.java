@@ -30,46 +30,18 @@ class UserPrincipalTest {
         String username = "admin";
         Collection<? extends GrantedAuthority> authorities = Arrays.asList(
                 new SimpleGrantedAuthority("ROLE_ADMIN"),
-                new SimpleGrantedAuthority("admin:write")
+                new SimpleGrantedAuthority("admin:write"),
+                new SimpleGrantedAuthority("admin:read")
         );
         
         UserPrincipal principal = new UserPrincipal(userId, username, authorities);
         
         assertThat(principal.getUserId()).isEqualTo(userId);
         assertThat(principal.getUsername()).isEqualTo(username);
-        assertThat(principal.getAuthorities()).hasSize(2);
         assertThat(principal.getAuthorities()).extracting(GrantedAuthority::getAuthority)
-                .contains("ROLE_ADMIN", "admin:write");
+                .containsExactlyInAnyOrder("ROLE_ADMIN", "admin:write", "admin:read");
     }
-    
-    @Test
-    void testGetUserId() {
-        UserPrincipal principal = new UserPrincipal(789L, "user");
-        
-        assertThat(principal.getUserId()).isEqualTo(789L);
-    }
-    
-    @Test
-    void testGetUsername() {
-        UserPrincipal principal = new UserPrincipal(1L, "myusername");
-        
-        assertThat(principal.getUsername()).isEqualTo("myusername");
-    }
-    
-    @Test
-    void testGetAuthorities() {
-        Collection<GrantedAuthority> authorities = Arrays.asList(
-                new SimpleGrantedAuthority("ROLE_USER"),
-                new SimpleGrantedAuthority("user:read"),
-                new SimpleGrantedAuthority("user:write")
-        );
-        
-        UserPrincipal principal = new UserPrincipal(1L, "user", authorities);
-        
-        assertThat(principal.getAuthorities()).isNotNull();
-        assertThat(principal.getAuthorities()).hasSize(3);
-    }
-    
+
     @Test
     void testSetPassword() {
         UserPrincipal principal = new UserPrincipal(1L, "user");

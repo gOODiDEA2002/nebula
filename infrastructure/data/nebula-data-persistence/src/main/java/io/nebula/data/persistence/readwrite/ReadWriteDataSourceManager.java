@@ -1,11 +1,13 @@
 package io.nebula.data.persistence.readwrite;
 
+import com.zaxxer.hikari.HikariDataSource;
 import io.nebula.data.persistence.datasource.DataSourceManager;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import javax.sql.DataSource;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -24,7 +26,7 @@ public class ReadWriteDataSourceManager {
     private final Map<String, ReadWriteClusterConfig> clusters = new HashMap<>();
     
     // 负载均衡策略
-    private final Map<String, AtomicInteger> roundRobinCounters = new HashMap<>();
+    private final Map<String, AtomicInteger> roundRobinCounters = new ConcurrentHashMap<>();
     
     public ReadWriteDataSourceManager(DataSourceManager dataSourceManager) {
         this.dataSourceManager = dataSourceManager;
@@ -41,28 +43,29 @@ public class ReadWriteDataSourceManager {
      * 获取指定集群的写数据源
      */
     public DataSource getWriteDataSource(String clusterName) {
+        if (clusters.isEmpty() && "default".equals(clusterName)) {
+            return dataSourceManager.getPrimaryDataSource();
+        }
         ReadWriteClusterConfig cluster = clusters.get(clusterName);
-        if (cluster == null) {
-            log.warn("No read-write cluster config found for: {}, using default", clusterName);
-            return dataSourceManager.getPrimaryDataSource();
+        if (cluster == null || !cluster.isEnabled()) {
+            throw new IllegalStateException("读写集群不存在或已禁用: " + clusterName);
         }
-        
-        String masterName = cluster.getMaster();
-        if (masterName == null) {
-            log.warn("No master configured for cluster: {}, using primary", clusterName);
-            return dataSourceManager.getPrimaryDataSource();
+        String master = cluster.getMaster();
+        DataSource source = registeredSource(master);
+        if (source == null) {
+            throw new IllegalStateException("读写集群 " + clusterName + " 的主库无效: " + master);
         }
-        
-        DataSource masterDataSource = dataSourceManager.getDataSource(masterName);
-        if (masterDataSource == null) {
-            log.error("Master data source not found: {}, using primary", masterName);
-            return dataSourceManager.getPrimaryDataSource();
-        }
-        
-        log.debug("Using write data source: {} for cluster: {}", masterName, clusterName);
-        return masterDataSource;
+        return source;
     }
-    
+
+    private DataSource registeredSource(String name) {
+        if (name == null || name.isBlank() || !dataSourceManager.containsDataSource(name)) {
+            return null;
+        }
+        DataSource source = dataSourceManager.getDataSource(name);
+        return source instanceof HikariDataSource pool && pool.isClosed() ? null : source;
+    }
+
     /**
      * 获取读数据源（从库）
      */
@@ -74,31 +77,29 @@ public class ReadWriteDataSourceManager {
      * 获取指定集群的读数据源
      */
     public DataSource getReadDataSource(String clusterName) {
-        ReadWriteClusterConfig cluster = clusters.get(clusterName);
-        if (cluster == null) {
-            log.warn("No read-write cluster config found for: {}, using write source", clusterName);
-            return getWriteDataSource(clusterName);
-        }
-        
-        List<String> slaves = cluster.getSlaves();
-        if (slaves == null || slaves.isEmpty()) {
-            log.debug("No slaves configured for cluster: {}, using master", clusterName);
-            return getWriteDataSource(clusterName);
-        }
-        
-        // 根据负载均衡策略选择从库
-        String selectedSlave = selectSlave(clusterName, slaves, cluster.getLoadBalanceStrategy());
-        DataSource slaveDataSource = dataSourceManager.getDataSource(selectedSlave);
-        
-        if (slaveDataSource == null) {
-            log.warn("Selected slave data source not found: {}, using master", selectedSlave);
-            return getWriteDataSource(clusterName);
-        }
-        
-        log.debug("Using read data source: {} for cluster: {}", selectedSlave, clusterName);
-        return slaveDataSource;
+        return resolve(clusterName, DataSourceType.READ).dataSource();
     }
-    
+
+    record Target(DataSource dataSource, DataSourceType role) {
+    }
+
+    // 用实际选中的角色标记连接，读请求回退到本集群主库后仍可参与写事务。
+    Target resolve(String clusterName, DataSourceType type) {
+        DataSource master = getWriteDataSource(clusterName);
+        ReadWriteClusterConfig cluster = clusters.get(clusterName);
+        if (type == DataSourceType.READ && cluster != null && cluster.getSlaves() != null) {
+            List<String> available = cluster.getSlaves().stream()
+                    .filter(name -> registeredSource(name) != null)
+                    .toList();
+            if (!available.isEmpty()) {
+                String name = selectSlave(clusterName, available, cluster.getLoadBalanceStrategy());
+                DataSource selected = dataSourceManager.getDataSource(name);
+                return new Target(selected, selected == master ? DataSourceType.WRITE : DataSourceType.READ);
+            }
+        }
+        return new Target(master, DataSourceType.WRITE);
+    }
+
     /**
      * 根据负载均衡策略选择从库
      */
@@ -124,7 +125,7 @@ public class ReadWriteDataSourceManager {
      */
     private String selectByRoundRobin(String clusterName, List<String> slaves) {
         AtomicInteger counter = roundRobinCounters.computeIfAbsent(clusterName, k -> new AtomicInteger(0));
-        int index = counter.getAndIncrement() % slaves.size();
+        int index = Math.floorMod(counter.getAndIncrement(), slaves.size());
         return slaves.get(index);
     }
     

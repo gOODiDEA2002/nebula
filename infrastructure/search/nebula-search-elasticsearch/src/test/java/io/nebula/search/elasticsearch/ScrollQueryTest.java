@@ -82,7 +82,6 @@ class ScrollQueryTest {
         ScrollResult<Map> result = searchService.scrollSearch(query, Map.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getScrollId()).isEqualTo("scroll_id_123");
         
         verify(elasticsearchClient).search(any(Function.class), eq(Map.class));
@@ -108,7 +107,6 @@ class ScrollQueryTest {
         ScrollResult<Map> result = searchService.scroll(scrollId, Map.class);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getScrollId()).isEqualTo(scrollId);
         
         verify(elasticsearchClient).scroll(any(Function.class), eq(Map.class));
@@ -129,7 +127,6 @@ class ScrollQueryTest {
     @Test
     void testScrollTimeout() {
         // 测试滚动超时（简化测试 - 验证属性设置）
-        assertThat(properties.getScrollTimeout()).isNotNull();
         assertThat(properties.getScrollTimeout().toMillis()).isGreaterThan(0);
     }
 }

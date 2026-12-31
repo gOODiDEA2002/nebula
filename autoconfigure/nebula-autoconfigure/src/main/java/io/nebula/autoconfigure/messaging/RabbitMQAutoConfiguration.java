@@ -107,7 +107,7 @@ public class RabbitMQAutoConfiguration {
             Connection connection,
             MessageSerializer messageSerializer,
             @Lazy DelayMessageProducer delayMessageProducer) {
-        return new RabbitMQMessageProducer(connection, messageSerializer, delayMessageProducer);
+        return new RabbitMQMessageProducer(connection, messageSerializer, delayMessageProducer, properties.getProducer());
     }
 
     @Bean

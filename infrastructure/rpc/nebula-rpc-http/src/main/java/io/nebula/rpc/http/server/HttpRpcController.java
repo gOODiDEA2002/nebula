@@ -5,13 +5,21 @@ import tools.jackson.databind.ObjectMapper;
 import io.nebula.rpc.core.message.RpcRequest;
 import io.nebula.rpc.core.message.RpcResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.aop.support.AopUtils;
+import org.springframework.core.BridgeMethodResolver;
+import org.springframework.core.ResolvableType;
+import org.springframework.util.ClassUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.GenericArrayType;
+import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 
 /**
  * HTTP RPC 控制器
@@ -73,14 +81,28 @@ public class HttpRpcController {
             }
 
             // 通过反射调用方法（支持接口/实现类参数类型兼容匹配）
-            Method method = findMethod(serviceImpl.getClass(), request.getMethodName(), request.getParameterTypes());
+            int arity = request.getParameters() == null ? 0 : request.getParameters().length;
+            if (request.getParameterTypes() != null && request.getParameterTypes().length != arity) {
+                return ResponseEntity.badRequest()
+                        .body(RpcResponse.error(request.getRequestId(), "参数数量与签名不符"));
+            }
+            Class<?> target = AopUtils.getTargetClass(serviceImpl);
+            Method method = findMethod(serviceImpl.getClass(), target, request.getMethodName(),
+                    request.getParameterTypes(), arity);
             if (method == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(RpcResponse.error(request.getRequestId(), "方法未找到: " + request.getMethodName()));
             }
 
             // 使用方法的泛型参数类型做深度转换（处理 List<Dto> 等嵌套泛型场景）
-            Object[] convertedParams = convertParameters(request.getParameters(), method);
+            Object[] convertedParams;
+            try {
+                convertedParams = convertParameters(request.getParameters(), businessMethod(method, target), target);
+            } catch (RuntimeException invalid) {
+                log.warn("RPC 参数转换失败: method={}, error={}", method, invalid.getMessage());
+                return ResponseEntity.badRequest()
+                        .body(RpcResponse.error(request.getRequestId(), "参数与业务方法声明不符"));
+            }
 
             // 执行方法
             Object result = method.invoke(serviceImpl, convertedParams);
@@ -107,7 +129,10 @@ public class HttpRpcController {
      * 2. 名称 + 参数数量匹配（类型名对不上或缺失时兜底）。
      */
     Method findMethod(Class<?> clazz, String methodName, String[] parameterTypes) {
-        int paramCount = parameterTypes != null ? parameterTypes.length : -1;
+        return findMethod(clazz, clazz, methodName, parameterTypes, parameterTypes == null ? -1 : parameterTypes.length);
+    }
+
+    private Method findMethod(Class<?> clazz, Class<?> target, String methodName, String[] parameterTypes, int paramCount) {
 
         // 策略1: 方法名 + 参数数量 + 声明参数类型名逐一精确匹配（仅按名字比对，不加载类）
         if (parameterTypes != null) {
@@ -130,75 +155,86 @@ public class HttpRpcController {
             }
         }
 
-        // 策略2: 名称 + 参数数量匹配（类型名对不上，如客户端发送运行时具体类型 ArrayList 而声明为 List，或类型名缺失）
+        // JDK 代理可能只暴露擦除签名。按目标类绑定后的参数类型区分重载，
+        // 仅返回原代理可见的方法；没有具体签名时仍要求业务方法唯一。
         Method candidate = null;
-        int count = 0;
-        for (Method m : clazz.getMethods()) {
-            if (!m.getName().equals(methodName)) continue;
-            if (paramCount >= 0 && m.getParameterCount() != paramCount) continue;
-            candidate = m;
-            count++;
+        Method business = null;
+        boolean ambiguous = false;
+        boolean matched = false;
+        for (Method exposed : clazz.getMethods()) {
+            if (!exposed.getName().equals(methodName)) continue;
+            if (paramCount >= 0 && exposed.getParameterCount() != paramCount) continue;
+            Method actual = businessMethod(exposed, target);
+            boolean exact = parameterTypes != null && matchesBoundSignature(actual, target, parameterTypes);
+            if (matched && !exact) continue;
+            if (exact && !matched) {
+                matched = true;
+                ambiguous = false;
+            } else if (business != null && !business.equals(actual)) {
+                ambiguous = true;
+            }
+            business = actual;
+            candidate = exposed;
         }
-
-        if (count == 1) {
-            log.debug("名称匹配成功: method={}", methodName);
-            return candidate;
-        } else if (count > 1) {
-            log.warn("名称匹配到多个同名方法，返回最后一个: method={}, count={}", methodName, count);
-            return candidate;
+        if (ambiguous) {
+            log.warn("RPC 请求签名无法区分重载: method={}", methodName);
+            return null;
         }
-
-        log.warn("方法未找到: class={}, method={}", clazz.getSimpleName(), methodName);
-        return null;
+        return candidate;
     }
 
-    /**
-     * 转换参数类型（使用方法的泛型参数类型）
-     * <p>
-     * 核心改进: 使用 Method.getGenericParameterTypes() 获取完整泛型信息，
-     * 通过 JavaType 做深度转换，解决 List&lt;LinkedHashMap&gt; -> List&lt;Dto&gt; 的嵌套泛型问题。
-     * <p>
-     * 场景: 客户端发送 indexDocuments(List&lt;IndexRequest&gt;)，
-     * Jackson 将 JSON 反序列化为 ArrayList&lt;LinkedHashMap&gt;，
-     * 虽然 List.isInstance(ArrayList) 为 true，但内部元素类型不对。
-     * 使用 JavaType 可以正确转换嵌套的泛型元素。
-     */
-    private Object[] convertParameters(Object[] parameters, Method method) {
-        if (parameters == null) return parameters;
-
-        Class<?>[] rawTypes = method.getParameterTypes();
-        Type[] genericTypes = method.getGenericParameterTypes();
-
-        if (parameters.length != rawTypes.length) {
-            log.warn("参数数量不匹配: expected={}, actual={}", rawTypes.length, parameters.length);
-            return parameters;
+    private static boolean matchesBoundSignature(Method method, Class<?> target, String[] signature) {
+        if (method.isBridge()) return false;
+        var owner = ResolvableType.forClass(target).as(method.getDeclaringClass());
+        Type[] types = method.getGenericParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            Class<?> resolved = ResolvableType.forType(types[i], owner).resolve();
+            if (resolved == null || !resolved.getName().equals(signature[i])) return false;
         }
+        return true;
+    }
 
+    // 只借用实现类的参数声明，实际调用始终使用原代理上的可见方法。
+    private static Method businessMethod(Method exposed, Class<?> target) {
+        Method method = ClassUtils.getMostSpecificMethod(exposed, target);
+        if (java.lang.reflect.Proxy.isProxyClass(method.getDeclaringClass())) {
+            method = ClassUtils.getInterfaceMethodIfPossible(method);
+        }
+        return BridgeMethodResolver.findBridgedMethod(method);
+    }
+
+    private Object[] convertParameters(Object[] parameters, Method method, Class<?> target) {
+        if (parameters == null || parameters.length == 0) return parameters;
+        if (method.isBridge()) throw new IllegalArgumentException("无法解析桥接方法");
+        var factory = objectMapper.getTypeFactory();
+        var owner = factory.constructType(target).findSuperType(method.getDeclaringClass());
+        if (owner == null) throw new IllegalArgumentException("无法确定业务类型");
+        Type[] types = method.getGenericParameterTypes();
         Object[] converted = new Object[parameters.length];
         for (int i = 0; i < parameters.length; i++) {
-            if (parameters[i] == null) {
-                converted[i] = null;
-                continue;
+            requireBound(types[i], target);
+            JavaType type = factory.resolveMemberType(types[i], owner.getBindings());
+            if (parameters[i] == null && type.isPrimitive()) {
+                throw new IllegalArgumentException("基本类型参数不能为空");
             }
-
-            // 基础类型、String、枚举: 直接用 raw class 转换
-            if (rawTypes[i].isPrimitive() || rawTypes[i] == String.class || rawTypes[i].isEnum()) {
-                converted[i] = objectMapper.convertValue(parameters[i], rawTypes[i]);
-                continue;
-            }
-
-            // 复杂类型: 统一用 JavaType（含泛型信息）做深度转换
-            // 即使容器类型匹配（如 ArrayList），内部元素也可能是 LinkedHashMap 需要转换
-            try {
-                JavaType javaType = objectMapper.getTypeFactory().constructType(genericTypes[i]);
-                converted[i] = objectMapper.convertValue(parameters[i], javaType);
-            } catch (Exception e) {
-                log.warn("参数转换失败，使用原始值: index={}, type={}, error={}",
-                        i, rawTypes[i].getSimpleName(), e.getMessage());
-                converted[i] = parameters[i];
-            }
+            converted[i] = parameters[i] == null ? null : objectMapper.convertValue(parameters[i], type);
         }
         return converted;
     }
-}
 
+    // 未绑定的 T 不能按 Object 接收，否则可能把 Map 传入期望业务对象的代码。
+    private static void requireBound(Type type, Class<?> target) {
+        if (type instanceof TypeVariable<?> variable) {
+            if (!(variable.getGenericDeclaration() instanceof Class<?> owner)
+                    || ResolvableType.forType(variable, ResolvableType.forClass(target).as(owner)).resolve() == null) {
+                throw new IllegalArgumentException("泛型参数未绑定: " + variable);
+            }
+        } else if (type instanceof ParameterizedType parameterized) {
+            for (Type argument : parameterized.getActualTypeArguments()) requireBound(argument, target);
+        } else if (type instanceof GenericArrayType array) {
+            requireBound(array.getGenericComponentType(), target);
+        } else if (type instanceof WildcardType wildcard) {
+            for (Type bound : wildcard.getUpperBounds()) requireBound(bound, target);
+        }
+    }
+}

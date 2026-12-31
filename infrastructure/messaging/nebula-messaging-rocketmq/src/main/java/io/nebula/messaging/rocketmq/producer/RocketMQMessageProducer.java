@@ -6,9 +6,9 @@ import io.nebula.messaging.core.serializer.MessageSerializer;
 import io.nebula.messaging.rocketmq.config.RocketMQProperties;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.LocalTransactionState;
-import org.apache.rocketmq.client.producer.TransactionListener;
+import org.apache.rocketmq.acl.common.AclClientRPCHook;
+import org.apache.rocketmq.acl.common.SessionCredentials;
 import org.apache.rocketmq.client.producer.TransactionMQProducer;
-import org.apache.rocketmq.common.message.MessageExt;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -51,15 +50,9 @@ public class RocketMQMessageProducer<T> implements MessageProducer<T> {
     private final MessageSerializer messageSerializer;
     private final RocketMQProperties properties;
 
-    /**
-     * 事务生产者（懒加载，仅在发送事务消息时创建）
-     */
-    private volatile TransactionMQProducer transactionProducer;
-
-    /**
-     * 事务回调登记表：transactionId → 本地事务执行结果（供回查使用）
-     */
-    private final ConcurrentHashMap<String, LocalTransactionState> transactionStates = new ConcurrentHashMap<>();
+    private final RocketMQTransactionChecker checker;
+    private TransactionMQProducer transactionProducer;
+    private RocketMQTransactionListener listener;
 
     private Duration timeout = Duration.ofSeconds(10);
     private volatile boolean started = false;
@@ -69,6 +62,12 @@ public class RocketMQMessageProducer<T> implements MessageProducer<T> {
     public RocketMQMessageProducer(DefaultMQProducer producer,
                                    MessageSerializer messageSerializer,
                                    RocketMQProperties properties) {
+        this(producer, messageSerializer, properties, null);
+    }
+
+    public RocketMQMessageProducer(DefaultMQProducer producer, MessageSerializer messageSerializer,
+                                   RocketMQProperties properties, RocketMQTransactionChecker checker) {
+        this.checker = checker;
         this.producer = producer;
         this.messageSerializer = messageSerializer;
         this.properties = properties;
@@ -188,13 +187,14 @@ public class RocketMQMessageProducer<T> implements MessageProducer<T> {
 
             Message<T> coreMessage = Message.of(topic, payload);
             org.apache.rocketmq.client.producer.TransactionSendResult result =
-                    txProducer.sendMessageInTransaction(mqMessage, new TransactionInvocation(callback, coreMessage));
+                    txProducer.sendMessageInTransaction(mqMessage, new RocketMQTransactionListener.Invocation(callback, coreMessage));
 
             boolean success = result.getLocalTransactionState() == LocalTransactionState.COMMIT_MESSAGE;
             long elapsed = System.currentTimeMillis() - startTime;
             stats.record(success, elapsed);
             return new RocketMQSendResult(success, result.getMsgId(), topic, null, startTime, elapsed,
-                    success ? null : "本地事务未提交: " + result.getLocalTransactionState(), null);
+                    success ? null : result.getLocalTransactionState() == LocalTransactionState.ROLLBACK_MESSAGE
+                            ? "本地事务未提交: ROLLBACK_MESSAGE" : "事务结果待确认，transactionId=" + coreMessage.getId(), null);
         } catch (Exception e) {
             long elapsed = System.currentTimeMillis() - startTime;
             stats.record(false, elapsed);
@@ -270,17 +270,27 @@ public class RocketMQMessageProducer<T> implements MessageProducer<T> {
     }
 
     @Override
-    public void start() {
-        // DefaultMQProducer 由自动配置负责 start，这里仅维护状态位
+    public synchronized void start() {
         started = true;
+        if (checker != null) {
+            try {
+                getOrCreateTransactionProducer();
+            } catch (Exception failure) {
+                started = false;
+                throw new IllegalStateException("注册 RocketMQ 事务生产者失败", failure);
+            }
+        }
     }
 
     @Override
-    public void stop() {
+    public synchronized void stop() {
         started = false;
         if (transactionProducer != null) {
-            transactionProducer.shutdown();
+            listener.close();
+            listener = null;
+            var current = transactionProducer;
             transactionProducer = null;
+            current.shutdown();
         }
     }
 
@@ -355,63 +365,36 @@ public class RocketMQMessageProducer<T> implements MessageProducer<T> {
         return DELAY_LEVEL_SECONDS.length;
     }
 
-    /**
-     * 懒加载事务生产者
-     */
-    private TransactionMQProducer getOrCreateTransactionProducer() throws Exception {
-        if (transactionProducer == null) {
-            synchronized (this) {
-                if (transactionProducer == null) {
-                    TransactionMQProducer txProducer =
-                            new TransactionMQProducer(properties.getProducer().getGroup() + "-tx");
-                    txProducer.setNamesrvAddr(properties.getNameServer());
-                    txProducer.setSendMsgTimeout(properties.getProducer().getSendTimeout());
-                    txProducer.setTransactionListener(new DelegatingTransactionListener());
-                    txProducer.start();
-                    transactionProducer = txProducer;
-                }
-            }
-        }
-        return transactionProducer;
-    }
-
-    /**
-     * 事务调用上下文：携带回调与核心消息对象
-     */
-    private record TransactionInvocation(TransactionCallback callback, Message<?> message) {
-    }
-
-    /**
-     * 事务监听器：执行阶段委托给调用方回调，回查阶段返回登记的执行结果
-     */
-    private class DelegatingTransactionListener implements TransactionListener {
-
-        @Override
-        public LocalTransactionState executeLocalTransaction(
-                org.apache.rocketmq.common.message.Message msg, Object arg) {
-            TransactionInvocation invocation = (TransactionInvocation) arg;
-            LocalTransactionState state;
-            try {
-                TransactionResult result = invocation.callback().executeLocalTransaction(invocation.message());
-                state = switch (result) {
-                    case COMMIT -> LocalTransactionState.COMMIT_MESSAGE;
-                    case ROLLBACK -> LocalTransactionState.ROLLBACK_MESSAGE;
-                    case UNKNOWN -> LocalTransactionState.UNKNOW;
-                };
-            } catch (Exception e) {
-                logger.error("本地事务执行异常，回滚事务消息: topic={}", msg.getTopic(), e);
-                state = LocalTransactionState.ROLLBACK_MESSAGE;
-            }
-            if (msg.getTransactionId() != null) {
-                transactionStates.put(msg.getTransactionId(), state);
-            }
-            return state;
-        }
-
-        @Override
-        public LocalTransactionState checkLocalTransaction(MessageExt msg) {
-            LocalTransactionState state = transactionStates.get(msg.getTransactionId());
-            return state != null ? state : LocalTransactionState.UNKNOW;
+    private synchronized TransactionMQProducer getOrCreateTransactionProducer() throws Exception {
+        if (!started) throw new IllegalStateException("RocketMQ 事务生产者已停止");
+        if (transactionProducer != null) return transactionProducer;
+        var settings = properties.getProducer();
+        String group = settings.getGroup() + "-tx";
+        String access = properties.getAccessKey();
+        String secret = properties.getSecretKey();
+        var tx = access != null && !access.isBlank() && secret != null && !secret.isBlank()
+                ? new TransactionMQProducer(group, new AclClientRPCHook(new SessionCredentials(access, secret)))
+                : new TransactionMQProducer(group);
+        tx.resetClientConfig(producer);
+        // 只处理回查的实例没有发送流量，启动时也需获取 Broker 路由并注册心跳。
+        if (checker != null) tx.setTopics(List.of(org.apache.rocketmq.common.topic.TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC));
+        tx.setNamesrvAddr(properties.getNameServer());
+        tx.setSendMsgTimeout(settings.getSendTimeout());
+        tx.setMaxMessageSize(settings.getMaxMessageSize());
+        tx.setRetryTimesWhenSendFailed(settings.getRetryTimesWhenSendFailed());
+        tx.setRetryTimesWhenSendAsyncFailed(settings.getRetryTimesWhenSendAsyncFailed());
+        var next = new RocketMQTransactionListener(group, checker, settings.getTransactionCacheCapacity(),
+                settings.getTransactionCacheTtl(), System::nanoTime);
+        tx.setTransactionListener(next);
+        try {
+            tx.start();
+            listener = next;
+            transactionProducer = tx;
+            return tx;
+        } catch (Exception failure) {
+            next.close();
+            tx.shutdown();
+            throw failure;
         }
     }
 

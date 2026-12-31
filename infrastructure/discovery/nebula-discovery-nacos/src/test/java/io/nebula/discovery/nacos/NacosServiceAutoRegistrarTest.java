@@ -178,6 +178,7 @@ class NacosServiceAutoRegistrarTest {
         
         // 验证服务注销被调用
         verify(serviceDiscovery).deregister(eq("test-service"), anyString());
+        verifyNoMoreInteractions(serviceDiscovery);
     }
     
     @Test
@@ -209,27 +210,7 @@ class NacosServiceAutoRegistrarTest {
         // 验证使用了deregisterInstance方法（NacosServiceDiscovery特有的方法）
         verify(nacosServiceDiscovery).deregisterInstance(eq("test-service"), anyString(), eq(8080));
     }
-    
-    @Test
-    void testPreDestroyDeregistration() throws Exception {
-        // 先调用注册
-        java.lang.reflect.Method registerMethod = NacosServiceAutoRegistrar.class.getDeclaredMethod("registerService", int.class);
-        registerMethod.setAccessible(true);
-        registerMethod.invoke(autoRegistrar, 8080);
-        
-        // 验证注册成功
-        verify(serviceDiscovery).register(any());
-        
-        // 重置mock
-        reset(serviceDiscovery);
-        
-        // 调用@PreDestroy方法
-        autoRegistrar.deregisterService();
-        
-        // 验证服务注销被调用
-        verify(serviceDiscovery).deregister(anyString(), anyString());
-    }
-    
+
     @Test
     void testRegistrationException() throws Exception {
         // 模拟注册抛出异常

@@ -4,6 +4,7 @@ import io.minio.MinioClient;
 import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
 import io.nebula.storage.core.model.ObjectMetadata;
+import okhttp3.Headers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,7 +13,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.ZonedDateTime;
 import java.util.HashMap;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -42,26 +42,23 @@ class FileMetadataTest {
         String bucket = "test-bucket";
         String key = "test-file.txt";
         
-        // 模拟StatObjectResponse
-        when(minioClient.statObject(any(StatObjectArgs.class))).thenReturn(statObjectResponse);
-        when(statObjectResponse.size()).thenReturn(1024L);
-        when(statObjectResponse.contentType()).thenReturn("text/plain");
-        when(statObjectResponse.etag()).thenReturn("abc123");
-        when(statObjectResponse.lastModified()).thenReturn(ZonedDateTime.now());
-        
-        Map<String, String> userMetadata = new HashMap<>();
-        userMetadata.put("x-amz-meta-author", "test-user");
-        when(statObjectResponse.userMetadata()).thenReturn(userMetadata);
-        
+        Headers headers = Headers.of(
+                "Content-Type", "text/plain", "Content-Length", "1024", "ETag", "\"abc123\"",
+                "Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT",
+                "X-Amz-Meta-Author", "test-user", "x-amz-meta-x-amz-meta-key", "value");
+        when(minioClient.statObject(any(StatObjectArgs.class)))
+                .thenReturn(new StatObjectResponse(headers, bucket, "us-east-1", key));
+
         // 获取元数据
         ObjectMetadata metadata = storageService.getObjectMetadata(bucket, key);
         
         // 验证元数据
-        assertThat(metadata).isNotNull();
         assertThat(metadata.getContentLength()).isEqualTo(1024L);
         assertThat(metadata.getContentType()).isEqualTo("text/plain");
         assertThat(metadata.getEtag()).isEqualTo("abc123");
-        assertThat(metadata.getUserMetadata()).containsEntry("author", "test-user");
+        assertThat(metadata.getUserMetadata()).containsEntry("author", "test-user")
+                .containsEntry("x-amz-meta-key", "value")
+                .hasSize(2);
         
         verify(minioClient).statObject(argThat(args -> 
             args.bucket().equals(bucket) && args.object().equals(key)
@@ -81,7 +78,6 @@ class FileMetadataTest {
         
         ObjectMetadata metadata = storageService.getObjectMetadata(bucket, key);
         
-        assertThat(metadata).isNotNull();
         assertThat(metadata.getContentLength()).isEqualTo(2048L);
         assertThat(metadata.getUserMetadata()).isNotNull(); // 应该返回空Map而不是null
     }

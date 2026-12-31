@@ -8,11 +8,15 @@ import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.ObjectFactory;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.core.annotation.AnnotationUtils;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.ReflectionUtils;
 import org.springframework.util.StringUtils;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 
 /**
  * RedisMessageHandler 注解处理器
@@ -89,6 +93,26 @@ public class RedisMessageHandlerProcessor implements BeanPostProcessor {
         }
     }
 
+    private static Class<?> resolvePayloadType(Method method, Class<?> explicit) {
+        if (method.getParameterCount() == 0) {
+            return explicit;
+        }
+        Type payload = method.getGenericParameterTypes()[0];
+        if (Message.class.isAssignableFrom(method.getParameterTypes()[0])) {
+            payload = payload instanceof ParameterizedType wrapper && wrapper.getRawType() == Message.class
+                    ? wrapper.getActualTypeArguments()[0] : Object.class;
+        }
+        // 嵌套泛型无法由 Class 表示，保留无类型读取，只在显式声明时校验外层类型。
+        if (explicit == Object.class) {
+            return payload instanceof Class<?> type ? type : Object.class;
+        }
+        Type expected = payload instanceof ParameterizedType nested ? nested.getRawType() : payload;
+        if (expected instanceof Class<?> type && !ClassUtils.isAssignable(type, explicit)) {
+            throw new IllegalArgumentException("Redis 消息载荷类型 " + explicit.getName() + " 与方法参数不兼容: " + method);
+        }
+        return explicit;
+    }
+
     /**
      * 创建消息处理器
      */
@@ -97,26 +121,13 @@ public class RedisMessageHandlerProcessor implements BeanPostProcessor {
                                                 Executor asyncExecutor) {
         boolean async = annotation.async();
         boolean throwOnError = annotation.throwOnError();
-        Class<?> payloadType = annotation.payloadType();
+        Class<?> payloadType = resolvePayloadType(method, annotation.payloadType());
 
-        // 如果没有指定载荷类型，从方法参数推断
-        if (payloadType == Object.class && method.getParameterCount() > 0) {
-            Class<?> paramType = method.getParameterTypes()[0];
-            if (Message.class.isAssignableFrom(paramType)) {
-                // 如果参数是 Message 类型，尝试从泛型获取载荷类型
-                // 这里简化处理，使用 Object
-                payloadType = Object.class;
-            } else {
-                payloadType = paramType;
-            }
-        }
-
-        final Class<?> finalPayloadType = payloadType;
-
-        return new MessageHandler<T>() {
+        return new RedisMessageConsumer.ScopedHandler<T>() {
             @Override
-            public void handle(Message<T> message) {
+            public void handle(Message<T> message, BooleanSupplier active) {
                 Runnable task = () -> {
+                    if (!active.getAsBoolean()) return;
                     try {
                         method.setAccessible(true);
                         
@@ -154,7 +165,7 @@ public class RedisMessageHandlerProcessor implements BeanPostProcessor {
             @Override
             @SuppressWarnings("unchecked")
             public Class<T> getMessageType() {
-                return (Class<T>) finalPayloadType;
+                return (Class<T>) payloadType;
             }
         };
     }

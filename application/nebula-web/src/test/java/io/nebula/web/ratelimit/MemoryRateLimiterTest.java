@@ -19,31 +19,7 @@ class MemoryRateLimiterTest {
         // 10次请求/1秒的限流配置
         rateLimiter = new MemoryRateLimiter(10, 1000);
     }
-    
-    @Test
-    void testAllowRequest() {
-        String key = "user:123";
-        
-        boolean allowed = rateLimiter.tryAcquire(key, 1);
-        
-        assertThat(allowed).isTrue();
-    }
-    
-    @Test
-    void testBlockRequestWhenExceedLimit() {
-        String key = "user:456";
-        
-        // 发送10次请求（达到限制）
-        for (int i = 0; i < 10; i++) {
-            boolean allowed = rateLimiter.tryAcquire(key, 1);
-            assertThat(allowed).isTrue();
-        }
-        
-        // 第11次请求应该被拒绝
-        boolean blocked = rateLimiter.tryAcquire(key, 1);
-        assertThat(blocked).isFalse();
-    }
-    
+
     @Test
     void testWindowReset() throws InterruptedException {
         String key = "user:789";
@@ -80,13 +56,13 @@ class MemoryRateLimiterTest {
     }
     
     @Test
-    void testMultipleKeys() {
+    void testLimitOnlyBlocksExhaustedKey() {
         String key1 = "user:1";
         String key2 = "user:2";
         
         // key1达到限制
         for (int i = 0; i < 10; i++) {
-            rateLimiter.tryAcquire(key1, 1);
+            assertThat(rateLimiter.tryAcquire(key1, 1)).isTrue();
         }
         
         // key1被拒绝

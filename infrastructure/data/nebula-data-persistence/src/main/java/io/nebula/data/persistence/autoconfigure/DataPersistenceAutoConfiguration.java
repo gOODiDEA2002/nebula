@@ -8,6 +8,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.ibatis.session.SqlSessionFactory;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
+import com.baomidou.mybatisplus.core.injector.ISqlInjector;
+import io.nebula.data.persistence.mapper.PhysicalDeleteSqlInjector;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.mybatis.spring.annotation.MapperScan;
@@ -47,6 +49,9 @@ public class DataPersistenceAutoConfiguration {
     
     @Autowired(required = false)
     private DataSourceManager dataSourceManager;
+
+    @Autowired(required = false)
+    private ISqlInjector sqlInjector;
     
     /**
      * 将 DataSourceManager 的主数据源注册为 Spring 的 DataSource Bean (for MyBatis-Plus)
@@ -96,6 +101,7 @@ public class DataPersistenceAutoConfiguration {
         // 设置 MyBatis-Plus 全局配置
         GlobalConfig globalConfig = new GlobalConfig();
         globalConfig.setMetaObjectHandler(metaObjectHandler);
+        PhysicalDeleteSqlInjector.configure(globalConfig, sqlInjector);
         factoryBean.setGlobalConfig(globalConfig);
         
         // 设置插件

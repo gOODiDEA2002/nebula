@@ -10,6 +10,8 @@ import io.nebula.messaging.rocketmq.config.RocketMQProperties;
 import io.nebula.messaging.rocketmq.consumer.RocketMQMessageConsumer;
 import io.nebula.messaging.rocketmq.manager.RocketMQMessageManager;
 import io.nebula.messaging.rocketmq.producer.RocketMQMessageProducer;
+import io.nebula.messaging.rocketmq.producer.RocketMQTransactionChecker;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.apache.rocketmq.acl.common.AclClientRPCHook;
 import org.apache.rocketmq.acl.common.SessionCredentials;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
@@ -31,6 +33,8 @@ import org.springframework.util.StringUtils;
 public class RocketMQAutoConfiguration {
 
     private final RocketMQProperties properties;
+    @Autowired(required = false)
+    private RocketMQTransactionChecker transactionChecker;
 
     public RocketMQAutoConfiguration(RocketMQProperties properties) {
         this.properties = properties;
@@ -67,11 +71,11 @@ public class RocketMQAutoConfiguration {
         return new DefaultMessageRouter();
     }
 
-    @Bean
+    @Bean(initMethod = "start", destroyMethod = "stop")
     @ConditionalOnMissingBean
     public RocketMQMessageProducer<?> rocketMQMessageProducer(DefaultMQProducer rocketMQNativeProducer,
             MessageSerializer messageSerializer) {
-        return new RocketMQMessageProducer<>(rocketMQNativeProducer, messageSerializer, properties);
+        return new RocketMQMessageProducer<>(rocketMQNativeProducer, messageSerializer, properties, transactionChecker);
     }
 
     @Bean

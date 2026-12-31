@@ -2,6 +2,7 @@ package io.nebula.data.cache.manager.impl;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import io.nebula.data.cache.manager.AsyncTtlCache;
 import io.nebula.data.cache.manager.CacheManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -10,6 +11,8 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.serializer.RedisSerializer;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 import java.time.Duration;
@@ -25,7 +28,7 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @RequiredArgsConstructor
-public class DefaultCacheManager implements CacheManager {
+public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     
     private final RedisTemplate<String, Object> redisTemplate;
     private static final String CACHE_NAME = "DefaultCache";
@@ -39,7 +42,7 @@ public class DefaultCacheManager implements CacheManager {
      * 缓存 key 前缀(命名空间)。所有 key 统一加此前缀存储，使 clear()/getSize() 能按前缀圈定范围，
      * 避免 KEYS "*" 误删/统计同库其他业务数据。由 CacheProperties.redis.keyPrefix 注入。
      */
-    private String keyPrefix = "nebula:cache:";
+    private volatile String keyPrefix = "nebula:cache:";
     private static final long SCAN_COUNT = 500;
 
     public void setKeyPrefix(String keyPrefix) {
@@ -55,19 +58,31 @@ public class DefaultCacheManager implements CacheManager {
     /**
      * 用 SCAN 游标(非阻塞)收集匹配 pattern 的 key，替代阻塞且危险的 KEYS。
      */
-    private Set<String> scanKeys(String pattern) {
+    private Set<String> scanKeys(String prefix, String pattern, boolean strict) {
+        StringBuilder match = new StringBuilder();
+        for (int i = 0; i < prefix.length(); i++) {
+            char ch = prefix.charAt(i);
+            if ("\\*?[]".indexOf(ch) >= 0) match.append('\\');
+            match.append(ch);
+        }
         Set<String> result = new HashSet<>();
-        ScanOptions options = ScanOptions.scanOptions().match(pattern).count(SCAN_COUNT).build();
+        ScanOptions options = ScanOptions.scanOptions().match(match.append(pattern).toString()).count(SCAN_COUNT).build();
         try (Cursor<String> cursor = redisTemplate.scan(options)) {
             while (cursor.hasNext()) {
-                result.add(cursor.next());
+                String key = cursor.next();
+                if (key.startsWith(prefix)) {
+                    result.add(key);
+                } else if (strict) {
+                    throw new IllegalStateException("Redis SCAN 返回了缓存前缀以外的键");
+                }
             }
-        } catch (Exception e) {
-            log.error("SCAN 失败: pattern={}", pattern, e);
+        } catch (RuntimeException e) {
+            if (strict) throw e;
+            log.error("SCAN 失败: pattern={}", match, e);
         }
         return result;
     }
-    
+
     @Override
     public void set(String key, Object value) {
         try {
@@ -97,35 +112,109 @@ public class DefaultCacheManager implements CacheManager {
         }
     }
     
-    @Override
-    @SuppressWarnings("unchecked")
-    public <T> Optional<T> get(String key, Class<T> type) {
+    private static final DefaultRedisScript<List> VALUE_AND_TTL = new DefaultRedisScript<>("""
+            local value = redis.call('GET', KEYS[1])
+            if not value then return {} end
+            return {value, redis.call('PTTL', KEYS[1])}
+            """, List.class);
+
+    /** PTTL 为 -1 表示永久，其他非正值都不能用于回填。 */
+    public record Snapshot<T>(Optional<T> value, long ttlMillis) {}
+
+    public <T> Snapshot<T> getWithTtl(String key, Class<T> type) {
         try {
-            Object value = redisTemplate.opsForValue().get(buildKey(key));
-            if (value != null) {
-                hitCount.increment();
-                log.debug("缓存命中: key={}", key);
-                if (type.isInstance(value)) {
-                    return Optional.of((T) value);
-                } else {
-                    try {
-                        if (value instanceof Map) {
-                            T converted = objectMapper.convertValue(value, type);
-                            return Optional.of(converted);
-                        }
-                    } catch (IllegalArgumentException ex) {
-                        log.warn("缓存值转换失败: key={}, expected={}, actual={}",
-                                key, type.getSimpleName(), value.getClass().getSimpleName());
-                    }
-                    log.warn("缓存值类型不匹配: key={}, expected={}, actual={}",
-                            key, type.getSimpleName(), value.getClass().getSimpleName());
-                    return Optional.empty();
+            return readSnapshot(key, type, false);
+        } catch (Exception e) {
+            log.debug("无法原子读取缓存期限，仅返回普通读取结果: key={}", key, e);
+            return new Snapshot<>(get(key, type), -2);
+        }
+    }
+
+    /** 仅供回源失败后的复查使用，只有明确不存在的键才能返回空值。 */
+    public <T> Snapshot<T> getWithTtlConfirmed(String key, Class<T> type) {
+        return readSnapshot(key, type, true);
+    }
+
+    private <T> Snapshot<T> readSnapshot(String key, Class<T> type, boolean strict) {
+        List<?> result;
+        try {
+            result = redisTemplate.execute(VALUE_AND_TTL, List.of(buildKey(key)));
+        } catch (RuntimeException failure) {
+            if (!strict || failure instanceof SerializationException) {
+                throw failure;
+            }
+            // 允许不支持脚本的后端直接 GET。没有可靠期限时只返回结果，不回填本地。
+            try {
+                return new Snapshot<>(readConfirmed(key, type), -2);
+            } catch (RuntimeException fallback) {
+                if (failure != fallback) {
+                    fallback.addSuppressed(failure);
                 }
-            } else {
+                throw fallback;
+            }
+        }
+        if (result != null && result.isEmpty()) {
+            missCount.increment();
+            return new Snapshot<>(Optional.empty(), -2);
+        }
+        if (result == null || result.size() != 2 || !(result.get(1) instanceof Long ttl) || ttl < -1) {
+            throw new IllegalStateException("Redis 未确认缓存值及期限");
+        }
+        Optional<T> value = convert(key, result.get(0), type);
+        if (strict && value.isEmpty()) {
+            throw new IllegalStateException("Redis 缓存值无法转换为目标类型");
+        }
+        return new Snapshot<>(value, ttl);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> Optional<T> readConfirmed(String key, Class<T> type) {
+        var serializer = (RedisSerializer<String>) redisTemplate.getKeySerializer();
+        byte[] rawKey = serializer.serialize(buildKey(key));
+        // 必须区分 Redis 返回空字节指针与反序列化为 null，排队中的命令也不能作为未命中。
+        Optional<T> result = redisTemplate.execute((RedisCallback<Optional<T>>) connection -> {
+            if (connection.isPipelined() || connection.isQueueing()) {
+                throw new IllegalStateException("Redis 未确认读取结果");
+            }
+            byte[] raw = connection.stringCommands().get(rawKey);
+            if (raw == null) {
                 missCount.increment();
-                log.debug("缓存未命中: key={}", key);
                 return Optional.empty();
             }
+            Object value = redisTemplate.getValueSerializer().deserialize(raw);
+            return Optional.of(convert(key, value, type)
+                    .orElseThrow(() -> new IllegalStateException("Redis 缓存值无法转换为目标类型")));
+        });
+        return Objects.requireNonNull(result, "Redis 未确认读取结果");
+    }
+
+    private <T> Optional<T> convert(String key, Object value, Class<T> type) {
+        if (value == null) {
+            missCount.increment();
+            return Optional.empty();
+        }
+        hitCount.increment();
+        if (type.isInstance(value)) {
+            return Optional.of(type.cast(value));
+        }
+        if (value instanceof Map) {
+            try {
+                return Optional.ofNullable(objectMapper.convertValue(value, type));
+            } catch (IllegalArgumentException ex) {
+                log.warn("缓存值转换失败: key={}, expected={}, actual={}",
+                        key, type.getSimpleName(), value.getClass().getSimpleName());
+                return Optional.empty();
+            }
+        }
+        log.warn("缓存值类型不匹配: key={}, expected={}, actual={}",
+                key, type.getSimpleName(), value.getClass().getSimpleName());
+        return Optional.empty();
+    }
+
+    @Override
+    public <T> Optional<T> get(String key, Class<T> type) {
+        try {
+            return convert(key, redisTemplate.opsForValue().get(buildKey(key)), type);
         } catch (Exception e) {
             missCount.increment();
             try {
@@ -151,54 +240,72 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public <T> T getOrSet(String key, Class<T> type, Supplier<T> supplier) {
-        Optional<T> cached = get(key, type);
-        if (cached.isPresent()) {
-            return cached.get();
-        }
-        
-        T value = supplier.get();
-        if (value != null) {
-            set(key, value);
-        }
-        return value;
+        return loadIfAbsent(key, type, supplier, null);
     }
-    
+
     @Override
     public <T> T getOrSet(String key, Class<T> type, Supplier<T> supplier, Duration duration) {
+        return loadIfAbsent(key, type, supplier, duration);
+    }
+
+    private <T> T loadIfAbsent(String key, Class<T> type, Supplier<T> supplier, Duration duration) {
         Optional<T> cached = get(key, type);
         if (cached.isPresent()) {
             return cached.get();
         }
-        
         T value = supplier.get();
-        if (value != null) {
-            set(key, value, duration);
+        if (value != null && RedisCacheMethods.of(this).conditionalFill) {
+            try {
+                fillIfAbsent(key, value, duration);
+            } catch (RuntimeException failure) {
+                log.warn("回源结果未写入缓存: key={}", key, failure);
+            }
         }
         return value;
     }
-    
+
     @Override
     public boolean delete(String key) {
         try {
-            Boolean result = redisTemplate.delete(buildKey(key));
-            boolean deleted = Boolean.TRUE.equals(result);
-            if (deleted) {
-                evictionCount.increment();
-                log.debug("删除缓存: key={}", key);
-            }
-            return deleted;
+            return deleteConfirmed(key);
         } catch (Exception e) {
             log.error("删除缓存失败: key={}", key, e);
             return false;
         }
     }
     
+    public boolean deleteConfirmed(String key) {
+        Boolean deleted = redisTemplate.delete(buildKey(key));
+        if (deleted == null) {
+            throw new IllegalStateException("Redis 未确认删除结果");
+        }
+        if (deleted) {
+            evictionCount.increment();
+            log.debug("删除缓存: key={}", key);
+        }
+        return deleted;
+    }
+
     @Override
     public long delete(Collection<String> keys) {
         if (keys == null || keys.isEmpty()) {
             return 0;
         }
         
+        RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (methods.customDelete) {
+            long count = 0;
+            for (String key : new LinkedHashSet<>(keys)) {
+                try {
+                    if (methods.confirmedDelete ? deleteConfirmed(key) : delete(key)) {
+                        count++;
+                    }
+                } catch (RuntimeException failure) {
+                    log.error("批量删除缓存时单键失败: key={}", key, failure);
+                }
+            }
+            return count;
+        }
         try {
             List<String> prefixed = keys.stream().map(this::buildKey).collect(Collectors.toList());
             Long result = redisTemplate.delete(prefixed);
@@ -640,11 +747,12 @@ public class DefaultCacheManager implements CacheManager {
     @Override
     public Set<String> keys(String pattern) {
         // 用 SCAN 游标替代阻塞的 KEYS；在缓存前缀命名空间内匹配调用方 pattern
-        Set<String> raw = scanKeys(buildKey(pattern));
+        String prefix = keyPrefix;
+        Set<String> raw = scanKeys(prefix, pattern, false);
         // 返回给调用方时剥去前缀，保持对外 key 视图一致
         Set<String> result = new HashSet<>(raw.size());
         for (String k : raw) {
-            result.add(k.startsWith(keyPrefix) ? k.substring(keyPrefix.length()) : k);
+            result.add(k.substring(prefix.length()));
         }
         return result;
     }
@@ -656,9 +764,54 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
-        return CompletableFuture.runAsync(() -> set(key, value));
+        RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (methods.plainOverride && !methods.customAsyncTtl) {
+            return CompletableFuture.runAsync(() -> set(key, value));
+        }
+        return setAsync(key, value, null);
     }
-    
+
+    @Override
+    public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
+        RedisCacheMethods methods = RedisCacheMethods.of(this);
+        if (ttl == null && methods.plainOverride) {
+            return CompletableFuture.runAsync(() -> set(key, value));
+        }
+        if (methods.timedOverride) {
+            if (ttl == null) {
+                return CompletableFuture.failedFuture(new UnsupportedOperationException("旧缓存扩展不支持无期限写入"));
+            }
+            return CompletableFuture.runAsync(() -> set(key, value, ttl));
+        }
+        if (methods.plainOverride) {
+            return CompletableFuture.failedFuture(new UnsupportedOperationException("旧缓存扩展不支持指定写入期限"));
+        }
+        return CompletableFuture.runAsync(() -> setConfirmed(key, value, ttl));
+    }
+
+    /** 仅用于未命中后的自动回填，不能覆盖期间出现的其他值或结构化数据。 */
+    public boolean fillIfAbsent(String key, Object value, Duration ttl) {
+        String physical = buildKey(key);
+        var ops = redisTemplate.opsForValue();
+        Boolean result = ttl == null ? ops.setIfAbsent(physical, value) : ops.setIfAbsent(physical, value, ttl);
+        if (result == null) throw new IllegalStateException("Redis 未确认缓存回填结果");
+        return result;
+    }
+
+    /** 多级缓存和异步写入需要明确的 SET 结果，普通同步入口仍保留原有容错行为。 */
+    public void setConfirmed(String key, Object value, Duration ttl) {
+        Boolean written = redisTemplate.opsForValue().set(buildKey(key), value,
+                spec -> {
+                    spec.always();
+                    if (ttl != null) {
+                        spec.expire(ttl);
+                    }
+                });
+        if (!Boolean.TRUE.equals(written)) {
+            throw new IllegalStateException("Redis 未确认写入结果");
+        }
+    }
+
     @Override
     public <T> CompletableFuture<Optional<T>> getAsync(String key, Class<T> type) {
         return CompletableFuture.supplyAsync(() -> get(key, type));
@@ -666,29 +819,26 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Boolean> deleteAsync(String key) {
-        return CompletableFuture.supplyAsync(() -> delete(key));
+        return CompletableFuture.supplyAsync(() ->
+                RedisCacheMethods.of(this).confirmedDelete ? deleteConfirmed(key) : delete(key));
     }
     
     @Override
     public void clear() {
-        if (keyPrefix == null || keyPrefix.isBlank()) {
-            // 无前缀无法安全区分缓存 key 与业务 key，拒绝执行以免误删同库数据
+        String prefix = keyPrefix;
+        if (prefix.isBlank()) {
             log.error("未配置缓存 key 前缀，clear() 拒绝执行以避免误删同库其他业务数据");
             return;
         }
-        try {
-            // 仅 SCAN + 删除本前缀命名空间下的 key，绝不 KEYS "*" 清全库
-            Set<String> keys = scanKeys(keyPrefix + "*");
-            if (!keys.isEmpty()) {
-                redisTemplate.delete(keys);
-                evictionCount.add(keys.size());
-                log.info("清空缓存(前缀 {}): count={}", keyPrefix, keys.size());
-            }
-        } catch (Exception e) {
-            log.error("清空缓存失败", e);
-        }
+        // 严格扫描完成后才允许删除，避免把部分结果当作清空成功。
+        Set<String> keys = scanKeys(prefix, "*", true);
+        if (keys.isEmpty()) return;
+        Long deleted = redisTemplate.delete(keys);
+        if (deleted == null) throw new IllegalStateException("Redis 未确认清空结果");
+        evictionCount.add(deleted);
+        log.info("清空缓存(前缀 {}): count={}", prefix, deleted);
     }
-    
+
     @Override
     public CacheStats getStats() {
         return new DefaultCacheStats();
@@ -702,8 +852,8 @@ public class DefaultCacheManager implements CacheManager {
     @Override
     public boolean isAvailable() {
         try {
-            redisTemplate.opsForValue().set(keyPrefix + "health:check", "ok", Duration.ofSeconds(1));
-            return true;
+            String probe = buildKey("health:check:" + UUID.randomUUID());
+            return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(probe, "ok", Duration.ofSeconds(1)));
         } catch (Exception e) {
             log.error("缓存不可用", e);
             return false;
@@ -736,7 +886,7 @@ public class DefaultCacheManager implements CacheManager {
         public long getSize() {
             try {
                 // 仅统计本缓存前缀命名空间, 用 SCAN 而非阻塞 KEYS
-                return scanKeys(keyPrefix + "*").size();
+                return scanKeys(keyPrefix, "*", false).size();
             } catch (Exception e) {
                 log.error("获取缓存大小失败", e);
                 return 0;

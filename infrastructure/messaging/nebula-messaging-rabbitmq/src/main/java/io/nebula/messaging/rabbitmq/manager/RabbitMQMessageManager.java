@@ -47,6 +47,7 @@ public class RabbitMQMessageManager implements MessageManager {
     public void start() throws Exception {
         if (!running) {
             consumer.start();
+            producer.start();
             running = true;
             log.info("RabbitMQ消息管理器启动成功");
         }

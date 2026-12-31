@@ -2,22 +2,28 @@ package io.nebula.rpc.http.client;
 
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
-import io.nebula.rpc.core.client.RpcClient;
+import io.nebula.rpc.core.client.RpcNotDispatchedException;
+import io.nebula.rpc.core.context.RpcContextHolder;
 import io.nebula.rpc.core.discovery.ServiceDiscoveryRpcClient;
 import io.nebula.rpc.core.message.RpcRequest;
 import io.nebula.rpc.core.message.RpcResponse;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.*;
+import org.apache.hc.client5.http.HttpHostConnectException;
+import org.springframework.http.MediaType;
+import org.springframework.util.ClassUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;
-import java.util.Objects;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * HTTP RPC 客户端实现
@@ -38,7 +44,7 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
     /** 本次请求的目标地址覆盖(per-thread)，避免并发调不同实例时改写共享 baseUrl 造成串地址。 */
     private final ThreadLocal<String> targetOverride = new ThreadLocal<>();
 
-    private final ConcurrentHashMap<MethodCacheKey, Method> methodCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<MethodCacheKey, List<Method>> methodCache = new ConcurrentHashMap<>();
 
     public HttpRpcClient(RestClient restClient, String baseUrl, Executor executor, ObjectMapper objectMapper) {
         this(restClient, baseUrl, executor, objectMapper, "");
@@ -75,53 +81,33 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
     }
     
     @Override
-    public <T> T call(Class<?> serviceClass, String methodName, Object... args) {
-        String serviceName = serviceClass.getName();
-        
-        try {
-            // 从服务接口解析方法声明，获取准确的参数类型和泛型返回类型
-            Method serviceMethod = resolveMethod(serviceClass, methodName, args);
-            
-            // 使用方法声明的参数类型构建请求（避免 ArrayList vs List 不匹配）
-            RpcRequest request;
-            if (serviceMethod != null) {
-                request = buildRequestWithMethodInfo(serviceName, serviceMethod, args);
-            } else {
-                request = buildRequest(serviceName, methodName, args);
-            }
-            
-            RpcResponse response = sendRequest(request);
-            
-            if (response.isSuccess()) {
-                Object result = response.getResult();
-                
-                if (result != null) {
-                    result = convertResult(result, serviceMethod, serviceClass, methodName);
-                }
-                
-                @SuppressWarnings("unchecked")
-                T typedResult = (T) result;
-                return typedResult;
-            } else {
-                String errorMsg = String.format(
-                    "RPC调用失败: 服务=%s, 方法=%s, 错误=%s",
-                    serviceName, methodName, response.getMessage()
-                );
-                log.error(errorMsg);
-                throw new RuntimeException(errorMsg);
-            }
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            String errorMsg = String.format(
-                "RPC调用异常: 服务=%s, 方法=%s, 异常类型=%s, 错误=%s",
-                serviceName, methodName, e.getClass().getSimpleName(), e.getMessage()
-            );
-            log.error(errorMsg, e);
-            throw new RuntimeException(errorMsg, e);
-        }
+    public <T> T callWithTargetAndMethod(String targetAddress, Class<?> serviceClass, Method method, Object... args) {
+        return runWithTarget(targetAddress, () -> callWithMethod(serviceClass, method, args));
     }
-    
+
+    @Override
+    public <T> T call(Class<?> serviceClass, String methodName, Object... args) {
+        return callWithMethod(serviceClass, resolveMethod(serviceClass, methodName, args), args);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T> T callWithMethod(Class<?> serviceClass, Method method, Object... args) {
+        if (!method.getDeclaringClass().isAssignableFrom(serviceClass)
+                || method.getParameterCount() != (args == null ? 0 : args.length)
+                || matchRank(method.getParameterTypes(), args) < 0) {
+            throw new IllegalArgumentException("RPC 服务或实参与方法声明不符: " + method);
+        }
+        RpcRequest request = buildRequestWithMethodInfo(serviceClass.getName(), method, args);
+        RpcResponse response = sendRequest(request);
+        if (!response.isSuccess()) {
+            throw new RuntimeException("RPC调用失败: 服务=" + serviceClass.getName()
+                    + ", 方法=" + method.getName() + ", 错误=" + response.getMessage());
+        }
+        Object result = response.getResult();
+        return result == null ? null : (T) convertResult(result, method, serviceClass, method.getName());
+    }
+
     /**
      * 转换 RPC 响应结果到目标类型
      * <p>
@@ -134,26 +120,13 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
     private Object convertResult(Object result, Method serviceMethod,
                                   Class<?> serviceClass, String methodName) {
         try {
-            if (serviceMethod != null) {
-                // 使用泛型返回类型，确保嵌套泛型正确处理
-                Type genericReturnType = serviceMethod.getGenericReturnType();
-                JavaType javaType = objectMapper.getTypeFactory().constructType(genericReturnType);
-                // 对参数化类型（如 List<Dto>、Map<K,V>）始终执行 convertValue，
-                // 因为 rawClass.isInstance 无法检测泛型元素类型不匹配
-                boolean needsConversion = !javaType.getRawClass().isInstance(result)
-                        || javaType.hasGenericTypes();
-                if (needsConversion) {
-                    result = objectMapper.convertValue(result, javaType);
-                    log.debug("RPC响应类型转换成功: to={}, method={}.{}()",
-                            javaType, serviceClass.getSimpleName(), methodName);
-                }
-                return result;
+            Type genericReturnType = serviceMethod.getGenericReturnType();
+            JavaType javaType = objectMapper.getTypeFactory().constructType(genericReturnType);
+            // List<Dto> 等参数化类型还需要转换集合内元素。
+            if (!javaType.getRawClass().isInstance(result) || javaType.hasGenericTypes()) {
+                return objectMapper.convertValue(result, javaType);
             }
-            
-            // fallback: 方法未解析成功，跳过转换直接返回
-            log.debug("未解析到方法声明，跳过类型转换: {}.{}", serviceClass.getSimpleName(), methodName);
             return result;
-            
         } catch (IllegalArgumentException e) {
             String errorMsg = String.format(
                 "RPC响应类型转换失败: 服务=%s, 方法=%s, 实际类型=%s, 错误=%s",
@@ -164,44 +137,54 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
         }
     }
     
-    /**
-     * 从服务接口解析方法声明（带缓存）
-     * <p>
-     * 先精确匹配（推断的参数类型），再按名称+参数数量做兼容匹配。
-     * 解决客户端参数类型为实现类（ArrayList）而接口声明为接口类型（List）的问题。
-     */
+    /** 旧的按名调用只能依靠本次实参推断签名，缓存中只保存候选方法。 */
     private Method resolveMethod(Class<?> serviceClass, String methodName, Object[] args) {
-        int paramCount = args != null ? args.length : 0;
-        MethodCacheKey cacheKey = new MethodCacheKey(serviceClass, methodName, paramCount);
-        
-        Method cached = methodCache.get(cacheKey);
-        if (cached != null) return cached;
-        
-        // 精确匹配
-        Class<?>[] inferredTypes = getParameterTypes(args);
-        try {
-            Method method = serviceClass.getMethod(methodName, inferredTypes);
-            methodCache.put(cacheKey, method);
-            return method;
-        } catch (NoSuchMethodException ignored) {
-        }
-        
-        // 兼容匹配: 名称 + 参数数量
-        Method candidate = null;
-        for (Method m : serviceClass.getMethods()) {
-            if (m.getName().equals(methodName) && m.getParameterCount() == paramCount) {
-                candidate = m;
+        int arity = args == null ? 0 : args.length;
+        MethodCacheKey key = new MethodCacheKey(serviceClass, methodName, arity);
+        List<Method> candidates = methodCache.computeIfAbsent(key, ignored -> {
+            List<Method> methods = Arrays.stream(serviceClass.getMethods())
+                    .filter(m -> !m.isBridge() && m.getName().equals(methodName) && m.getParameterCount() == arity)
+                    .toList();
+            if (methods.isEmpty()) {
+                throw new IllegalArgumentException("无匹配方法: " + serviceClass.getName() + "." + methodName);
+            }
+            return methods;
+        });
+
+        Method best = null;
+        int bestRank = Integer.MAX_VALUE;
+        boolean ambiguous = false;
+        for (Method candidate : candidates) {
+            int rank = matchRank(candidate.getParameterTypes(), args);
+            if (rank < 0) continue;
+            if (rank < bestRank) {
+                best = candidate;
+                bestRank = rank;
+                ambiguous = false;
+            } else if (rank == bestRank) {
+                ambiguous = true;
             }
         }
-        if (candidate != null) {
-            methodCache.put(cacheKey, candidate);
-        } else {
-            log.warn("无法解析方法: serviceClass={}, methodName={}, paramCount={}",
-                    serviceClass.getName(), methodName, paramCount);
+        if (best == null || ambiguous) {
+            throw new IllegalArgumentException((ambiguous ? "无法区分重载方法" : "无匹配方法")
+                    + ": " + serviceClass.getName() + "." + methodName + "，参数个数=" + arity);
         }
-        return candidate;
+        return best;
     }
-    
+
+    /** 优先级依次为运行时类型完全相同、仅需拆箱、其他可赋值类型。null 不能提供类型信息。 */
+    private static int matchRank(Class<?>[] parameterTypes, Object[] args) {
+        int rank = 0;
+        for (int i = 0; i < parameterTypes.length; i++) {
+            Class<?> parameter = parameterTypes[i];
+            Object value = args[i];
+            if (!ClassUtils.isAssignableValue(parameter, value)) return -1;
+            if (value == null || parameter == value.getClass()) continue;
+            rank = Math.max(rank, parameter.isPrimitive() ? 1 : 2);
+        }
+        return rank;
+    }
+
     @Override
     public <T> CompletableFuture<T> callAsync(Class<?> serviceClass, String methodName, Object... args) {
         return CompletableFuture.supplyAsync(() -> call(serviceClass, methodName, args), executor);
@@ -218,29 +201,7 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                         return method.invoke(this, args);
                     }
                     
-                    RpcRequest request = buildRequestWithMethodInfo(serviceClass.getName(), method, args);
-                    RpcResponse response = sendRequest(request);
-                    
-                    if (response.isSuccess()) {
-                        Object result = response.getResult();
-                        
-                        // 使用泛型返回类型做转换
-                        if (result != null) {
-                            Type genericReturnType = method.getGenericReturnType();
-                            JavaType javaType = objectMapper.getTypeFactory().constructType(genericReturnType);
-                            // 对参数化类型（如 List<Dto>）始终 convertValue，
-                            // rawClass.isInstance 无法检测泛型元素类型不匹配
-                            boolean needsConversion = !javaType.getRawClass().isInstance(result)
-                                    || javaType.hasGenericTypes();
-                            if (needsConversion) {
-                                result = objectMapper.convertValue(result, javaType);
-                            }
-                        }
-                        
-                        return result;
-                    } else {
-                        throw new RuntimeException("RPC调用失败: " + response.getMessage());
-                    }
+                    return callWithMethod(serviceClass, method, args);
                 }
         );
     }
@@ -264,19 +225,6 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
         log.debug("设置目标地址: {}", address);
     }
     
-    private RpcRequest buildRequest(String serviceName, String methodName, Object[] args) {
-        return RpcRequest.builder()
-                .requestId(UUID.randomUUID().toString())
-                .serviceName(serviceName)
-                .methodName(methodName)
-                .parameters(args)
-                .parameterTypes(toTypeNames(getParameterTypes(args)))
-                .timestamp(System.currentTimeMillis())
-                .timeout(30000)
-                .version("1.0")
-                .build();
-    }
-    
     /**
      * 使用方法声明信息构建 RPC 请求
      * 直接使用方法声明的参数类型，避免参数值推断导致的类型不匹配
@@ -289,22 +237,11 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                 .parameters(args)
                 .parameterTypes(toTypeNames(method.getParameterTypes()))
                 .timestamp(System.currentTimeMillis())
-                .timeout(30000)
+                .timeout(Math.min(30000, Math.max(1, TimeUnit.NANOSECONDS.toMillis(RpcContextHolder.remainingNanos()))))
                 .version("1.0")
                 .build();
     }
     
-    private Class<?>[] getParameterTypes(Object[] args) {
-        if (args == null || args.length == 0) {
-            return new Class<?>[0];
-        }
-        Class<?>[] types = new Class<?>[args.length];
-        for (int i = 0; i < args.length; i++) {
-            types[i] = args[i] != null ? args[i].getClass() : Object.class;
-        }
-        return types;
-    }
-
     private String[] toTypeNames(Class<?>[] types) {
         if (types == null) {
             return new String[0];
@@ -336,40 +273,14 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                     .retrieve()
                     .body(RpcResponse.class);
         } catch (Exception e) {
+            if (e instanceof ResourceAccessException && (e.getCause() instanceof HttpHostConnectException
+                    || RpcNotDispatchedException.isConnectionRefused(e.getCause()))) {
+                throw new RpcNotDispatchedException("HTTP RPC 建立连接失败", e);
+            }
             log.error("发送RPC请求失败: requestId={}", request.getRequestId(), e);
             return RpcResponse.exception(request.getRequestId(), e);
         }
     }
     
-    /**
-     * 方法缓存 Key（serviceClass + methodName + paramCount）
-     */
-    private static class MethodCacheKey {
-        private final Class<?> serviceClass;
-        private final String methodName;
-        private final int paramCount;
-        private final int hashCode;
-        
-        public MethodCacheKey(Class<?> serviceClass, String methodName, int paramCount) {
-            this.serviceClass = serviceClass;
-            this.methodName = methodName;
-            this.paramCount = paramCount;
-            this.hashCode = Objects.hash(serviceClass, methodName, paramCount);
-        }
-        
-        @Override
-        public boolean equals(Object o) {
-            if (this == o) return true;
-            if (o == null || getClass() != o.getClass()) return false;
-            MethodCacheKey that = (MethodCacheKey) o;
-            return paramCount == that.paramCount
-                    && Objects.equals(serviceClass, that.serviceClass)
-                    && Objects.equals(methodName, that.methodName);
-        }
-        
-        @Override
-        public int hashCode() {
-            return hashCode;
-        }
-    }
+    private record MethodCacheKey(Class<?> serviceClass, String methodName, int paramCount) {}
 }

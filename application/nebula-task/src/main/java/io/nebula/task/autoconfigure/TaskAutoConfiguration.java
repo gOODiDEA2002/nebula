@@ -52,7 +52,7 @@ public class TaskAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public TaskEngine taskEngine() {
-        return new TaskEngine();
+        return new TaskEngine(taskProperties);
     }
 
     /**

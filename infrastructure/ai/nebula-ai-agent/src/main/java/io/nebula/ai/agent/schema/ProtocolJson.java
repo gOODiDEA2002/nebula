@@ -25,6 +25,8 @@ import java.util.stream.Collectors;
 public final class ProtocolJson {
     public static final int MAX_PAYLOAD_BYTES = 1_048_576;
     public static final int MAX_ENVELOPE_BYTES = 4_194_304;
+    private static final int MAX_PAYLOAD_NODES = 65_536;
+    private static final int MAX_SNAPSHOT_NODES = 131_072;
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(40)
                     .maxStringLength(MAX_PAYLOAD_BYTES).maxNumberLength(64).build())
@@ -37,13 +39,13 @@ public final class ProtocolJson {
 
     @SuppressWarnings("unchecked")
     public static Map<String, Object> immutableObject(Map<String, Object> value) {
-        return immutableObject(value, MAX_PAYLOAD_BYTES);
+        return immutableObject(value, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_NODES);
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> immutableObject(Map<String, Object> value, int maximumBytes) {
+    private static Map<String, Object> immutableObject(Map<String, Object> value, int maximumBytes, int maximumNodes) {
         if (value == null) throw invalid("OBJECT_REQUIRED");
-        var frozen = (Map<String, Object>) freeze(value, 0, new int[2], maximumBytes);
+        var frozen = (Map<String, Object>) freeze(value, 0, new int[2], maximumBytes, maximumNodes);
         if (JSON.writeValueAsString(frozen).getBytes(StandardCharsets.UTF_8).length > maximumBytes) throw invalid("BYTE_LIMIT");
         return frozen;
     }
@@ -71,8 +73,16 @@ public final class ProtocolJson {
     }
 
     public static String fingerprint(Map<String, Object> value, int maximumBytes) {
+        return fingerprint(value, maximumBytes, MAX_PAYLOAD_NODES);
+    }
+
+    static String fingerprintSnapshot(Map<String, Object> value) {
+        return fingerprint(value, MAX_ENVELOPE_BYTES, MAX_SNAPSHOT_NODES);
+    }
+
+    private static String fingerprint(Map<String, Object> value, int maximumBytes, int maximumNodes) {
         if (maximumBytes < 1 || maximumBytes > MAX_ENVELOPE_BYTES) throw invalid("BYTE_LIMIT");
-        String canonical = canonical(JSON.valueToTree(immutableObject(value, maximumBytes)));
+        String canonical = canonical(JSON.valueToTree(immutableObject(value, maximumBytes, maximumNodes)));
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(StandardCharsets.UTF_8));
@@ -82,8 +92,8 @@ public final class ProtocolJson {
         }
     }
 
-    private static Object freeze(Object value, int depth, int[] size, int maximumBytes) {
-        if (depth > 32 || ++size[0] > 65_536) throw invalid("JSON_RESOURCE_LIMIT");
+    private static Object freeze(Object value, int depth, int[] size, int maximumBytes, int maximumNodes) {
+        if (depth > 32 || ++size[0] > maximumNodes) throw invalid("JSON_RESOURCE_LIMIT");
         if (value == null || value instanceof Boolean) return value;
         if (value instanceof String text) {
             if (text.length() > MAX_PAYLOAD_BYTES || (size[1] += text.length()) > maximumBytes) {
@@ -96,13 +106,13 @@ public final class ProtocolJson {
             var result = new LinkedHashMap<String, Object>();
             for (var entry : map.entrySet()) {
                 if (!(entry.getKey() instanceof String key) || key.length() > 256) throw invalid("JSON_KEY");
-                result.put((String) freeze(key, depth + 1, size, maximumBytes), freeze(entry.getValue(), depth + 1, size, maximumBytes));
+                result.put((String) freeze(key, depth + 1, size, maximumBytes, maximumNodes), freeze(entry.getValue(), depth + 1, size, maximumBytes, maximumNodes));
             }
             return Collections.unmodifiableMap(result);
         }
         if (value instanceof List<?> items) {
             var result = new ArrayList<>();
-            for (var item : items) result.add(freeze(item, depth + 1, size, maximumBytes));
+            for (var item : items) result.add(freeze(item, depth + 1, size, maximumBytes, maximumNodes));
             return Collections.unmodifiableList(result);
         }
         throw invalid("NON_JSON_VALUE");

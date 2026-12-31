@@ -1,7 +1,9 @@
 package io.nebula.ai.rag.index;
 
 import io.nebula.ai.rag.retriever.RagSearchDocument;
+import io.nebula.search.core.CheckedIndexLookup;
 import io.nebula.search.core.SearchService;
+import io.nebula.search.core.model.IndexResult;
 
 import java.util.List;
 
@@ -53,27 +55,37 @@ public class SearchServiceCollectionSwitcher implements CollectionSwitcher {
     @Override
     public void prepare(String physicalName) {
         requirePhysicalNotAlias(physicalName);
-        if (!searchService.indexExists(physicalName)) {
-            searchService.createIndex(physicalName,
-                    RagSearchDocument.defaultMapping(analyzer, searchAnalyzer));
+        if (!CheckedIndexLookup.exists(searchService, physicalName)) {
+            createExclusive(physicalName);
         }
     }
 
     @Override
+    public void createExclusive(String physicalName) {
+        requirePhysicalNotAlias(physicalName);
+        requireSuccess(searchService.createIndex(physicalName,
+                RagSearchDocument.defaultMapping(analyzer, searchAnalyzer)), physicalName);
+    }
+
+    @Override
     public boolean exists(String physicalName) {
-        return searchService.indexExists(physicalName);
+        return CheckedIndexLookup.exists(searchService, physicalName);
     }
 
     @Override
     public void switchTo(String logicalName, String physicalName) {
         requirePhysicalNotAlias(physicalName);
-        searchService.switchAlias(logicalName, physicalName);
+        requireSuccess(searchService.switchAlias(logicalName, physicalName), logicalName);
     }
 
     @Override
     public String resolveCurrent(String logicalName) {
-        List<String> targets = searchService.resolveAlias(logicalName);
-        return targets == null || targets.isEmpty() ? null : targets.get(0);
+        List<String> targets = CheckedIndexLookup.aliases(searchService, logicalName);
+        if (targets == null || targets.size() > 1
+                || (!targets.isEmpty() && (targets.getFirst() == null || targets.getFirst().isBlank()))) {
+            throw new IllegalStateException("无法确定唯一索引，别名 " + logicalName + " 对应 " + targets);
+        }
+        return targets.isEmpty() ? null : targets.getFirst();
     }
 
     @Override
@@ -83,14 +95,19 @@ public class SearchServiceCollectionSwitcher implements CollectionSwitcher {
             throw new IllegalStateException(
                     "拒绝删除 BM25 索引 " + physicalName + ": 别名 " + aliasName + " 仍指向它");
         }
-        if (searchService.indexExists(physicalName)) {
-            searchService.deleteIndex(physicalName);
+        if (CheckedIndexLookup.exists(searchService, physicalName)) {
+            requireSuccess(searchService.deleteIndex(physicalName), physicalName);
         }
     }
 
-    /**
-     * 别名与物理名相同会让 ES 拒绝（别名不能与索引同名），启用时应先改名迁移
-     */
+    private static void requireSuccess(IndexResult result, String name) {
+        if (result == null || !result.isSuccess() || !result.isAcknowledged()) {
+            throw new IllegalStateException("索引操作未确认 " + name + "，原因: "
+                    + (result == null ? "结果为空" : result.getErrorMessage()));
+        }
+    }
+
+    /** 别名与索引不能同名，启用前需先改名迁移。 */
     private void requirePhysicalNotAlias(String physicalName) {
         if (aliasName.equals(physicalName)) {
             throw new IllegalArgumentException(

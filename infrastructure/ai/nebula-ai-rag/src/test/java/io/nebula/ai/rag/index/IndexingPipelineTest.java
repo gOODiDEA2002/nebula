@@ -2,7 +2,9 @@ package io.nebula.ai.rag.index;
 
 import io.nebula.ai.rag.chunking.DocumentChunk;
 import io.nebula.ai.rag.chunking.pack.PackOptions;
+import io.nebula.ai.rag.chunking.parse.DocElement;
 import io.nebula.ai.rag.chunking.parse.MarkdownStructureParser;
+import io.nebula.ai.rag.chunking.parse.ParseOptions;
 
 import org.junit.jupiter.api.Test;
 
@@ -27,13 +29,27 @@ class IndexingPipelineTest {
         InMemoryIndexStateRepository repo = new InMemoryIndexStateRepository();
         IndexingPipeline pipeline = pipeline(List.of(sink), repo);
 
-        // d2 的格式没有对应解析器 → 解析阶段失败，但 d1/d3 照常
+        // 缺少解析器是整份快照的配置错误，不能先删掉上次的文档。
         MutableSource source = new MutableSource("src", List.of(
                 doc("d1", "# 标题1\n\n正文一", "markdown"),
                 doc("d2", "正文二", "unknown-format"),
                 doc("d3", "# 标题3\n\n正文三", "markdown")));
 
         IndexRunReport report = pipeline.run(source);
+        assertThat(report.getFailed()).isOne();
+        assertThat(report.getAdded()).isZero();
+        assertThat(sink.upsertedDocIds()).isEmpty();
+        assertThat(repo.load("src")).isEmpty();
+
+        // 已注册解析器处理单篇正文失败时，其他文档仍须完成。
+        var parser = new MarkdownStructureParser() {
+            @Override public List<DocElement> parse(String content, ParseOptions options) {
+                if ("正文二".equals(content)) throw new IllegalArgumentException("正文无效");
+                return super.parse(content, options);
+            }
+        };
+        source.snapshot().get(1).setFormat("markdown");
+        report = new IndexingPipeline(List.of(parser), null, List.of(sink), repo, new IndexPlanner()).run(source);
 
         assertThat(report.getAdded()).isEqualTo(2);
         assertThat(report.getFailed()).isEqualTo(1);
@@ -49,9 +65,9 @@ class IndexingPipelineTest {
         pipeline.run(new MutableSource("src", List.of(
                 doc("d1", "# 标题\n\n正文", "markdown"))));
 
-        // 强制确定性 ID：<docId>#<index>
+        // 独立计算的 SHA-256 测试向量，来源 src，文档 d1。
         assertThat(sink.chunksFor("d1")).extracting(DocumentChunk::getId)
-                .allSatisfy(id -> assertThat(id).startsWith("d1#"));
+                .containsExactly("v2-5da3b2f87ba42c4c5ef5c457e7b570f24ce70ecd2c60a8816e4f48b9c58b1f31-0");
     }
 
     @Test

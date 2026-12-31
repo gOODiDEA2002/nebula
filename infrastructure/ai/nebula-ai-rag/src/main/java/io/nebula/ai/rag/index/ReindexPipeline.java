@@ -2,31 +2,21 @@ package io.nebula.ai.rag.index;
 
 import io.nebula.ai.rag.chunking.pack.PackOptions;
 import io.nebula.ai.rag.chunking.parse.StructureParser;
+import io.nebula.ai.rag.index.IndexGenerationHistory.Phase;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * 版本化重灌与蓝绿切换管线（R3 §3.3、§4.3）
  * <p>
- * 六步执行（每步失败即停并进入回滚判定）：
- * <ol>
- *   <li>读代际状态，{@code toGeneration = max(active, building) + 1}；{@code building != 0}
- *       说明上次重灌未完成，<b>沿用该代际续跑</b>（可重入）；</li>
- *   <li>逐 switcher {@code prepare(physicalName)}，写 {@code buildingGeneration}；</li>
- *   <li>用 {@link IndexTargetFactory} 产出的 sink 组一条临时 {@link IndexingPipeline}，以分区键
- *       {@code <source>@g<代际>} 跑全量（复用 R2 全部差分/续跑/幂等逻辑，不复制实现）；</li>
- *   <li>灌入零失败才切换；有失败则停在 building 态，下次重跑续跑；</li>
- *   <li>按 {@code switch-order} 顺序逐 switcher {@code switchTo}；任一失败即逆序回滚已切换的后端，
- *       {@code activeGeneration} 不推进（§4.3）；</li>
- *   <li>全切成功 → 推进 {@code activeGeneration}、清零 {@code buildingGeneration}；按
- *       {@code keep-generations} 清理更旧代际（{@code drop} 前用 {@code resolveCurrent} 校验未被指向）。</li>
- * </ol>
+ * 先核对状态和实际别名，保存并回读在建代及物理目标，有未完成的代际时沿用该代。
+ * 灌入 {@code <source>@g<代际>} 后先保存切换进度，再逐个切换和回读别名。
+ * 切换失败时按实际指向逆序回退。确认活动代和所有别名均已提交后才清理旧代。
  * <b>跨后端不可原子（J9 的诚实结论）：</b>向量集合与 BM25 索引分属两个独立后端，只能各自原子 +
  * 顺序执行 + 失败回滚。两次切换之间存在毫秒级「跨代际混读」窗口，无法消除，只能缩短（§4.3）。
  * <p>
@@ -48,10 +38,13 @@ public class ReindexPipeline {
     private final DocumentSource source;
     private final List<ReindexTarget> targets;
     private final IndexStateRepository stateRepository;
+    private final IndexStateFormat stateFormat;
     private final IndexPlanner planner;
     private final List<StructureParser> parsers;
     private final PackOptions packOptions;
     private final int keepGenerations;
+    private final boolean autoCleanup;
+    private final IndexTargetPolicy policy;
 
     /**
      * @param source          文档源（全量快照）
@@ -66,6 +59,23 @@ public class ReindexPipeline {
                            IndexStateRepository stateRepository, IndexPlanner planner,
                            List<StructureParser> parsers, PackOptions packOptions,
                            int keepGenerations) {
+        this(source, targets, stateRepository, planner, parsers, packOptions, keepGenerations, true);
+    }
+
+    /** 若无法保证各物理名从创建到清理都由本源独占，须将 autoCleanup 设为 false。 */
+    public ReindexPipeline(DocumentSource source, List<ReindexTarget> targets,
+                           IndexStateRepository stateRepository, IndexPlanner planner,
+                           List<StructureParser> parsers, PackOptions packOptions,
+                           int keepGenerations, boolean autoCleanup) {
+        this(source, targets, stateRepository, planner, parsers, packOptions, keepGenerations, autoCleanup,
+                IndexTargetPolicy.shared());
+    }
+
+    public ReindexPipeline(DocumentSource source, List<ReindexTarget> targets,
+                           IndexStateRepository stateRepository, IndexPlanner planner,
+                           List<StructureParser> parsers, PackOptions packOptions,
+                           int keepGenerations, boolean autoCleanup, IndexTargetPolicy policy) {
+        this.policy = java.util.Objects.requireNonNull(policy);
         if (source == null) {
             throw new IllegalArgumentException("DocumentSource 不能为空");
         }
@@ -84,163 +94,312 @@ public class ReindexPipeline {
         this.source = source;
         this.targets = List.copyOf(targets);
         this.stateRepository = stateRepository;
+        this.stateFormat = new IndexStateFormat(stateRepository, policy);
         this.planner = planner;
         this.parsers = List.copyOf(parsers);
         this.packOptions = packOptions;
         this.keepGenerations = Math.max(0, keepGenerations);
+        this.autoCleanup = autoCleanup;
     }
 
     /**
      * 跑一次版本化重灌
      */
     public ReindexReport reindex() {
-        IndexGenerationState state = loadGenerationState(source.name());
-        long from = state.getActiveGeneration();
-        long to = state.getBuildingGeneration() != 0
-                ? state.getBuildingGeneration()               // 续跑上次未完成的代际
-                : Math.max(state.getActiveGeneration(), state.getBuildingGeneration()) + 1;
-
-        ReindexPlan plan = buildPlan(from, to);
-        ReindexReport report = new ReindexReport(to);
-
-        // 尽早持久化 building：即便后续崩溃, 重入也沿用同一代际(prepare 幂等), 不新开代际
-        state.setBuildingGeneration(to);
-        saveGenerationState(state);
-
-        // Step 2: 逐 switcher 幂等准备物理目标
+        String sourceName;
         try {
-            for (ReindexTarget target : targets) {
-                target.getSwitcher().prepare(plan.getTargets().get(target.name()));
+            sourceName = GenerationRouting.sourceName(source);
+            policy.requireSource(sourceName, true);
+        } catch (RuntimeException e) {
+            return fail(new ReindexReport(0), ReindexReport.STAGE_PREPARE, e);
+        }
+        IndexGenerationState state = loadGenerationState(sourceName);
+        long to = state.getBuildingGeneration() == 0
+                ? Math.incrementExact(state.getActiveGeneration()) : state.getBuildingGeneration();
+        ReindexReport report = new ReindexReport(to);
+        IndexGenerationBinding binding;
+        List<SourceDocument> snapshot;
+        Map<String, StructureParser> table;
+        try {
+            if (state.recorded) {
+                policy.requireFormat(sourceName, state.getChunkIdFormat());
+            }
+            policy.verifyPartition(sourceName, stateRepository.load(
+                    GenerationRouting.partition(sourceName, state.getActiveGeneration())));
+            snapshot = IndexPlanner.readSnapshot(source, state.getSourceName());
+            table = IndexingPipeline.parserTable(parsers);
+            var preflight = IndexingPipeline.validateFormats(sourceName, snapshot, table);
+            if (preflight.getFailed() != 0) {
+                report.setIndexRun(preflight);
+                return fail(report, ReindexReport.STAGE_PREPARE, new IllegalArgumentException(preflight.toComparableSummary()));
+            }
+            binding = prepareGeneration(state, to);
+        } catch (Exception e) {
+            return fail(report, ReindexReport.STAGE_PREPARE, e);
+        }
+
+        try {
+            List<IndexSink> sinks = GenerationRouting.bind(targets, binding, true);
+            var pipeline = new IndexingPipeline(packOptions, sinks, stateRepository, planner, List.of(), table, policy);
+            var indexRun = pipeline.runPartition(state.getSourceName(), snapshot,
+                    GenerationRouting.partition(state.getSourceName(), to),
+                    sinks, stateFormat);
+            report.setIndexRun(indexRun);
+            if (indexRun.getFailed() != 0) {
+                report.setFailureStage(ReindexReport.STAGE_INDEX);
+                return report;
             }
         } catch (Exception e) {
-            report.setFailureStage(ReindexReport.STAGE_PREPARE);
-            log.error("重灌 prepare 阶段失败(代际 g{}): {}", to, e.getMessage(), e);
-            return report;
+            return fail(report, ReindexReport.STAGE_INDEX, e);
         }
 
-        // Step 3: 以 <source>@g<代际> 分区跑全量灌入(复用 R2 的 IndexingPipeline)
-        IndexRunReport indexRun = runIngest(plan);
-        report.setIndexRun(indexRun);
-
-        // Step 4: 灌入零失败才进入切换
-        if (indexRun.getFailed() != 0) {
-            report.setFailureStage(ReindexReport.STAGE_INDEX);
-            log.warn("重灌灌入阶段有失败(代际 g{}, failed={}), 停在 building 态, 下次重跑续跑",
-                    to, indexRun.getFailed());
-            return report;
+        IndexGenerationHistory nextHistory;
+        try {
+            GenerationRouting.inspect(state, targets, to);
+            requireCreatedTargets(binding);
+            nextHistory = state.getGenerationHistory().activate(to, binding);
+            nextHistory.validate(to, 0, binding.activate());
+            state.setBinding(new IndexGenerationBinding(true, binding.targets(), binding.created()));
+            GenerationRouting.checkpoint(stateRepository, state);
+        } catch (Exception e) {
+            return fail(report, ReindexReport.STAGE_SWITCH, e);
         }
 
-        // Step 5: 按 switch-order 逐后端切换; 记录旧物理名以备回滚
-        List<ReindexTarget> switched = new ArrayList<>();
-        Map<ReindexTarget, String> oldTargets = new LinkedHashMap<>();
+        List<ReindexTarget> attempted = new ArrayList<>();
         try {
             for (ReindexTarget target : targets) {
-                String physical = plan.getTargets().get(target.name());
-                oldTargets.put(target, target.getSwitcher().resolveCurrent(target.getLogicalName()));
-                target.getSwitcher().switchTo(target.getLogicalName(), physical);
-                switched.add(target);
+                var dest = binding.targets().get(target.name());
+                attempted.add(target);
+                target.getSwitcher().switchTo(dest.alias(), dest.building());
+                requireCurrent(target, dest.building());
                 report.addSwitched(target.name());
             }
         } catch (Exception e) {
+            log.error("代际 g{} 切换失败，核对实际指向并逆序回退", to, e);
             report.setFailureStage(ReindexReport.STAGE_SWITCH);
-            log.error("重灌切换阶段失败(代际 g{}): {}; 开始回滚已切换的 {} 个后端",
-                    to, e.getMessage(), switched.stream().map(ReindexTarget::name).toList(), e);
-            rollback(switched, oldTargets, to, report);
-            return report;   // activeGeneration 不推进
+            rollback(attempted, binding, report);
+            return report;
         }
 
-        // Step 6: 全切成功 → 推进活动代际、清零 building、按保留策略清理
+        state.setGenerationHistory(nextHistory);
         state.setActiveGeneration(to);
         state.setBuildingGeneration(0);
-        saveGenerationState(state);
-        cleanupOldGenerations(to, report);
-
-        log.info("重灌完成: {}", report.toComparableSummary());
+        state.setBinding(binding.activate());
+        try {
+            saveGenerationState(state);
+        } catch (Exception e) {
+            // 响应丢失不代表持久化失败。以下回读同时覆盖保存前失败与保存后丢响应。
+            log.warn("代际 g{} 保存结果未知，正在核对状态和别名", to, e);
+        }
+        try {
+            IndexGenerationState actual = loadGenerationState(state.getSourceName());
+            GenerationRouting.inspect(actual, targets, actual.getBuildingGeneration());
+            if (!policy.chunkIdFormat().equals(actual.getChunkIdFormat())
+                    || actual.getSchemaVersion() != 4 || actual.getActiveGeneration() != to || actual.getBuildingGeneration() != 0
+                    || !state.getGenerationHistory().equals(actual.getGenerationHistory())
+                    || !state.getBinding().equals(actual.getBinding())) {
+                throw new IllegalStateException("代际提交未确认，实际活动代 " + actual.getActiveGeneration()
+                        + "，预期 " + to + "，切换目标 " + binding.targets());
+            }
+        } catch (Exception e) {
+            return fail(report, ReindexReport.STAGE_SWITCH, e);
+        }
+        cleanupOldGenerations(state, report);
         return report;
     }
 
-    // ------------------------------------------------------------------
-    // 计划与灌入
-    // ------------------------------------------------------------------
-
-    private ReindexPlan buildPlan(long from, long to) {
-        Map<String, String> physicalTargets = new LinkedHashMap<>();
-        for (ReindexTarget target : targets) {
-            physicalTargets.put(target.name(),
-                    target.getSwitcher().physicalName(target.getLogicalName(), to));
-        }
-        return new ReindexPlan(from, to, physicalTargets);
-    }
-
-    /**
-     * 组一条临时 {@link IndexingPipeline}，写目标全部指向新代际的物理名，分区键
-     * {@code <source>@g<代际>} —— 与活动代际的差分基线天然隔离，重灌失败不污染活动代际。
-     */
-    private IndexRunReport runIngest(ReindexPlan plan) {
-        List<IndexSink> sinks = new ArrayList<>(targets.size());
-        for (ReindexTarget target : targets) {
-            sinks.add(target.getFactory().sinkFor(plan.getTargets().get(target.name())));
-        }
-        DocumentSource generationSource = new GenerationScopedSource(source, plan.getToGeneration());
-        IndexingPipeline pipeline = new IndexingPipeline(parsers, packOptions, sinks,
-                stateRepository, planner);
-        return pipeline.run(generationSource);
-    }
-
-    // ------------------------------------------------------------------
-    // 回滚与清理
-    // ------------------------------------------------------------------
-
-    /**
-     * 逆序回滚已切换的后端；回滚亦失败时给出人工干预指引并 error 级日志（不再自动重试）
-     */
-    private void rollback(List<ReindexTarget> switched, Map<ReindexTarget, String> oldTargets,
-                          long to, ReindexReport report) {
-        for (int i = switched.size() - 1; i >= 0; i--) {
-            ReindexTarget target = switched.get(i);
-            String old = oldTargets.get(target);
-            String logical = target.getLogicalName();
-            if (old == null) {
-                // 首次重灌无旧物理名可回退: 别名现指向新代际, 无法还原到「先前无别名」的状态
-                report.appendManualInterventionHint("后端 " + target.name() + " 别名 " + logical
-                        + " 现指向 g" + to + ", 但首次重灌无旧物理名可回退, 需人工确认是否保留或删除");
-                log.error("回滚: 后端 {} 别名 {} 无旧物理名可回退(首次重灌)", target.name(), logical);
-                continue;
+    private IndexGenerationBinding prepareGeneration(IndexGenerationState state, long generation) {
+        var binding = GenerationRouting.inspect(state, targets, generation);
+        String partition = GenerationRouting.partition(state.getSourceName(), generation);
+        GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
+        var progress = stateRepository.load(partition);
+        policy.verifyPartition(state.getSourceName(), progress);
+        boolean hasProgress = !progress.isEmpty();
+        // 所有后端都通过预检之后才登记意图。旧版的 building 字段不能证明创建归属。
+        for (var target : targets) {
+            String physical = binding.targets().get(target.name()).building();
+            boolean confirmed = binding.created().containsKey(target.name());
+            if (target.getSwitcher().exists(physical) != confirmed || (!confirmed && hasProgress)) {
+                throw new IllegalStateException("后端 " + target.name() + " 物理目标 " + physical
+                        + " 与创建记录不一致，请核对 " + state.getSourceName() + GENERATION_PARTITION_SUFFIX
+                        + " 和 " + partition);
             }
+        }
+
+        stateFormat.verifyGeneration();
+        if (state.getSchemaVersion() < 4) {
+            state.setGenerationHistory(new IndexGenerationHistory(generation - 1, Map.of()));
+            state.setSchemaVersion(4);
+        }
+        state.getGenerationHistory().validate(state.getActiveGeneration(), generation, binding);
+        state.setChunkIdFormat(policy.chunkIdFormat());
+        state.setBuildingGeneration(generation);
+        state.setBinding(binding);
+        GenerationRouting.checkpoint(stateRepository, state);
+        for (var target : targets) {
+            if (binding.created().containsKey(target.name())) continue;
+            String physical = binding.targets().get(target.name()).building();
             try {
-                target.getSwitcher().switchTo(logical, old);
+                target.getSwitcher().createExclusive(physical);
+                binding = binding.confirm(target.name());
+                state.setBinding(binding);
+                GenerationRouting.checkpoint(stateRepository, state);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("后端 " + target.name() + " 未确认创建或持久化 " + physical
+                        + "，请核对 " + state.getSourceName() + GENERATION_PARTITION_SUFFIX + ": " + e.getMessage(), e);
+            }
+        }
+        // 创建期间若有运维调整别名，重新核验后才允许写入。
+        GenerationRouting.inspect(state, targets, generation);
+        requireCreatedTargets(binding);
+        return binding;
+    }
+
+    private void requireCreatedTargets(IndexGenerationBinding binding) {
+        for (var target : targets) {
+            String physical = binding.created().get(target.name());
+            if (physical == null || !target.getSwitcher().exists(physical)) {
+                throw new IllegalStateException("后端 " + target.name() + " 在建目标已丢失: " + physical);
+            }
+        }
+    }
+
+    private ReindexReport fail(ReindexReport report, String stage, Exception e) {
+        report.setFailureStage(stage);
+        report.appendManualInterventionHint(stage + ": " + e.getMessage());
+        log.error("重建 g{} 在 {} 阶段失败", report.getGeneration(), stage, e);
+        return report;
+    }
+
+    private void requireCurrent(ReindexTarget target, String expected) {
+        String actual = target.getSwitcher().resolveCurrent(target.getLogicalName());
+        if (!expected.equals(actual)) {
+            throw new IllegalStateException("别名 " + target.getLogicalName() + " 实际=" + actual + "，预期=" + expected);
+        }
+    }
+
+    private void rollback(List<ReindexTarget> attempted, IndexGenerationBinding binding, ReindexReport report) {
+        for (ReindexTarget target : attempted.reversed()) {
+            var dest = binding.targets().get(target.name());
+            try {
+                String actual = target.getSwitcher().resolveCurrent(dest.alias());
+                if (java.util.Objects.equals(actual, dest.active())) {
+                    continue;
+                }
+                if (dest.active() == null || !dest.building().equals(actual)) {
+                    throw new IllegalStateException("无法安全回退，实际指向 " + actual);
+                }
+                target.getSwitcher().switchTo(dest.alias(), dest.active());
+                requireCurrent(target, dest.active());
                 report.addRolledBack(target.name());
             } catch (Exception e) {
                 report.setFailureStage(ReindexReport.STAGE_ROLLBACK);
-                report.appendManualInterventionHint("后端 " + target.name() + " 别名 " + logical
-                        + " 现指向 g" + to + ", 应指回 " + old + "; 回滚失败: " + e.getMessage());
-                log.error("回滚失败: 后端 {} 别名 {} 应指回 {}, 但回滚抛出: {}",
-                        target.name(), logical, old, e.getMessage(), e);
+                report.appendManualInterventionHint("后端 " + target.name() + " 别名 " + dest.alias()
+                        + " 应指回 " + dest.active() + "，候选目标 " + dest.building() + "。回滚失败: " + e.getMessage());
             }
         }
     }
 
-    /**
-     * 按 {@code keep-generations} 清理更旧代际：保留 {@code [to-keep, to]}，清理 {@code [1, to-keep-1]}。
-     * {@code drop} 前由切换器自身用 {@code resolveCurrent}/别名反查拒绝删除活动目标；此处清理失败
-     * 不使整次重灌失败（切换已成功），仅记入人工干预提示。
-     */
-    private void cleanupOldGenerations(long to, ReindexReport report) {
-        long dropUpTo = to - keepGenerations - 1;
-        for (long gen = 1; gen <= dropUpTo; gen++) {
-            for (ReindexTarget target : targets) {
-                String physical = target.getSwitcher().physicalName(target.getLogicalName(), gen);
-                try {
-                    if (target.getSwitcher().exists(physical)) {
-                        target.getSwitcher().drop(physical);
-                    }
-                } catch (Exception e) {
-                    report.appendManualInterventionHint("清理旧代际 g" + gen + " 的后端 "
-                            + target.name() + " 物理目标 " + physical + " 失败: " + e.getMessage());
-                    log.warn("清理旧代际失败: 后端 {} 物理目标 {}: {}",
-                            target.name(), physical, e.getMessage());
+    private void cleanupOldGenerations(IndexGenerationState state, ReindexReport report) {
+        var history = state.getGenerationHistory();
+        if (history.legacyThrough() > 0) {
+            report.appendManualInterventionHint("旧版历史 g1 至 g" + history.legacyThrough()
+                    + " 缺少创建记录，已保留，请核对归属");
+        }
+        long active = state.getActiveGeneration();
+        // 只遍历清单中的未完成项。即使代号有空缺也不猜测目标名称。
+        for (long gen : history.managed().keySet().stream().sorted().toList()) {
+            var entry = history.managed().get(gen);
+            boolean expired = gen < active - keepGenerations;
+            if (gen == active || gen == state.getBuildingGeneration()
+                    || (!expired && entry.phase() == Phase.RETAINED)) continue;
+            String partition = GenerationRouting.partition(state.getSourceName(), gen);
+            if (!autoCleanup) {
+                report.appendManualInterventionHint("自动清理已关闭，待核查: " + partition);
+                continue;
+            }
+            try {
+                if (!cleanupGeneration(state, gen, partition, entry, expired, report)) return;
+            } catch (RuntimeException e) {
+                report.appendManualInterventionHint("清理旧代际 " + partition + " 失败: " + e.getMessage());
+                log.warn("清理旧代际 {} 失败", partition, e);
+            }
+        }
+    }
+
+    /** 后端或分区失败保留该代供重试。清理进度无法落盘时返回 false，停止所有后续删除。 */
+    private boolean cleanupGeneration(IndexGenerationState state, long gen, String partition,
+                                      IndexGenerationHistory.Entry entry, boolean expired, ReindexReport report) {
+        GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
+        GenerationRouting.inspect(state, targets, 0);
+        boolean intact = true;
+        for (var target : targets) {
+            var saved = entry.targets().get(target.name());
+            var switcher = target.getSwitcher();
+            if (!saved.alias().equals(target.getLogicalName())
+                    || !saved.physical().equals(switcher.physicalName(saved.alias(), gen))) {
+                throw new IllegalStateException("后端 " + target.name() + " 绑定已变化: " + saved);
+            }
+            boolean exists = switcher.exists(saved.physical());
+            if (exists && entry.removed().contains(target.name())) {
+                throw new IllegalStateException("已删除目标重新出现，请核对归属: " + saved.physical());
+            }
+            intact &= exists;
+        }
+        // 保留数增加时，仍然完整的代可以继续保留；已经部分删除的代必须收尾。
+        if (!expired && intact) {
+            var retained = new IndexGenerationHistory.Entry(entry.targets(), entry.removed(), Phase.RETAINED);
+            return saveCleanup(state, gen, retained, report);
+        }
+        if (entry.phase() == Phase.RETAINED) {
+            entry = new IndexGenerationHistory.Entry(entry.targets(), entry.removed(), Phase.DELETING);
+            if (!saveCleanup(state, gen, entry, report)) return false;
+        }
+        for (var target : targets) {
+            if (entry.removed().contains(target.name())) continue;
+            String physical = entry.targets().get(target.name()).physical();
+            dropAndVerify(target, physical);
+            entry = entry.confirmRemoval(target.name());
+            if (!saveCleanup(state, gen, entry, report)) return false;
+        }
+        for (var target : targets) {
+            String physical = entry.targets().get(target.name()).physical();
+            if (target.getSwitcher().exists(physical)) {
+                throw new IllegalStateException("已删除目标重新出现，请核对归属: " + physical);
+            }
+        }
+        stateRepository.removePartition(partition);
+        if (!stateRepository.load(partition).isEmpty()) {
+            throw new IllegalStateException("文档状态未完全清理");
+        }
+        return saveCleanup(state, gen, null, report);
+    }
+
+    private boolean saveCleanup(IndexGenerationState state, long gen, IndexGenerationHistory.Entry entry,
+                                ReindexReport report) {
+        state.setGenerationHistory(state.getGenerationHistory().update(gen, entry));
+        try {
+            GenerationRouting.checkpoint(stateRepository, state);
+            return true;
+        } catch (RuntimeException e) {
+            report.appendManualInterventionHint("代际 g" + gen + " 清理进度未确认，已停止后续清理: " + e.getMessage());
+            log.warn("代际 g{} 清理进度未确认", gen, e);
+            return false;
+        }
+    }
+
+    private void dropAndVerify(ReindexTarget target, String physical) {
+        var switcher = target.getSwitcher();
+        try {
+            if (switcher.exists(physical)) {
+                switcher.drop(physical);
+                if (switcher.exists(physical)) {
+                    throw new IllegalStateException("删除后仍然存在");
                 }
             }
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("后端 " + target.name() + " 物理目标 " + physical
+                    + ": " + e.getMessage(), e);
         }
     }
 
@@ -249,61 +408,10 @@ public class ReindexPipeline {
     // ------------------------------------------------------------------
 
     IndexGenerationState loadGenerationState(String sourceName) {
-        Map<String, DocIndexState> partition =
-                stateRepository.load(sourceName + GENERATION_PARTITION_SUFFIX);
-        DocIndexState encoded = partition.get(sourceName);
-        if (encoded == null) {
-            return new IndexGenerationState(sourceName);
-        }
-        IndexGenerationState state = new IndexGenerationState(sourceName);
-        state.setActiveGeneration(encoded.getGeneration());
-        // buildingGeneration 编码在 contentHash（避免占用 DocIndexState.generation 的既有语义）
-        state.setBuildingGeneration(parseLong(encoded.getContentHash()));
-        state.setSchemaVersion(encoded.getSchemaVersion());
-        return state;
+        return GenerationRouting.load(stateRepository, sourceName);
     }
 
     void saveGenerationState(IndexGenerationState state) {
-        DocIndexState encoded = new DocIndexState(state.getSourceName());
-        encoded.setGeneration(state.getActiveGeneration());
-        encoded.setContentHash(Long.toString(state.getBuildingGeneration()));
-        encoded.setSchemaVersion(state.getSchemaVersion());
-        stateRepository.save(state.getSourceName() + GENERATION_PARTITION_SUFFIX, encoded);
-    }
-
-    private static long parseLong(String value) {
-        if (value == null || value.isBlank()) {
-            return 0L;
-        }
-        try {
-            return Long.parseLong(value.trim());
-        } catch (NumberFormatException e) {
-            return 0L;
-        }
-    }
-
-    /**
-     * 把源包成「代际作用域」：{@code name()} 变为 {@code <source>@g<代际>}，{@code snapshot()} 透传。
-     * 让 R2 的 {@link IndexingPipeline} 把灌入状态写进隔离分区，不污染活动代际的差分基线。
-     */
-    private static final class GenerationScopedSource implements DocumentSource {
-
-        private final DocumentSource delegate;
-        private final String scopedName;
-
-        GenerationScopedSource(DocumentSource delegate, long generation) {
-            this.delegate = delegate;
-            this.scopedName = delegate.name() + INGEST_PARTITION_INFIX + generation;
-        }
-
-        @Override
-        public String name() {
-            return scopedName;
-        }
-
-        @Override
-        public List<SourceDocument> snapshot() {
-            return delegate.snapshot();
-        }
+        GenerationRouting.save(stateRepository, state);
     }
 }

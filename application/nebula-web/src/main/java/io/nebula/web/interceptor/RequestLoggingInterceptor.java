@@ -1,19 +1,19 @@
 package io.nebula.web.interceptor;
 
 import io.nebula.web.autoconfigure.WebProperties;
+import io.nebula.web.filter.RequestLoggingFilter;
+import io.nebula.web.filter.ResponseCapture;
 import io.nebula.web.util.ClientIpResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.util.AntPathMatcher;
 import org.springframework.util.StringUtils;
-import org.springframework.web.servlet.HandlerInterceptor;
-import org.springframework.web.util.ContentCachingRequestWrapper;
-import org.springframework.web.util.ContentCachingResponseWrapper;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
+import org.springframework.web.util.WebUtils;
 
-import java.io.UnsupportedEncodingException;
-import java.util.Collections;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Map;
@@ -22,11 +22,10 @@ import java.util.Map;
  * 请求日志拦截器
  * 记录 HTTP 请求和响应的详细信息
  */
-public class RequestLoggingInterceptor implements HandlerInterceptor {
+public class RequestLoggingInterceptor implements AsyncHandlerInterceptor {
     
     private static final Logger logger = LoggerFactory.getLogger(RequestLoggingInterceptor.class);
     private static final String START_TIME_ATTRIBUTE = "REQUEST_START_TIME";
-    private static final AntPathMatcher pathMatcher = new AntPathMatcher();
     
     private final WebProperties.RequestLogging config;
     private final ClientIpResolver clientIpResolver;
@@ -38,30 +37,32 @@ public class RequestLoggingInterceptor implements HandlerInterceptor {
     
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        if (!config.isEnabled() || shouldIgnore(request.getRequestURI())) {
+        if (!config.isEnabled() || RequestLoggingFilter.ignored(request.getRequestURI(), config)) {
             return true;
         }
         
-        // 记录开始时间
+        if (config.isIncludeResponseBody() && ResponseCapture.isStreaming(handler)) {
+            ResponseCapture capture = ResponseCapture.find(response);
+            if (capture != null) {
+                capture.discard();
+            }
+        }
         request.setAttribute(START_TIME_ATTRIBUTE, System.currentTimeMillis());
-        
-        // 包装请求以支持多次读取
-        if (!(request instanceof ContentCachingRequestWrapper)) {
-            request = new ContentCachingRequestWrapper(request, config.getMaxRequestBodyLength());
-        }
-        
-        // 包装响应以支持内容缓存
-        if (!(response instanceof ContentCachingResponseWrapper)) {
-            response = new ContentCachingResponseWrapper(response);
-        }
-        
         return true;
     }
-    
+
+    @Override
+    public void afterConcurrentHandlingStarted(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        ResponseCapture capture = ResponseCapture.find(response);
+        if (capture != null) {
+            capture.discard();
+        }
+    }
+
     @Override
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, 
                               Object handler, Exception ex) {
-        if (!config.isEnabled() || shouldIgnore(request.getRequestURI())) {
+        if (!config.isEnabled() || RequestLoggingFilter.ignored(request.getRequestURI(), config)) {
             return;
         }
         
@@ -171,60 +172,30 @@ public class RequestLoggingInterceptor implements HandlerInterceptor {
         return headers;
     }
     
-    /**
-     * 获取请求体内容
-     */
     private String getRequestBody(HttpServletRequest request) {
-        if (request instanceof ContentCachingRequestWrapper) {
-            ContentCachingRequestWrapper wrapper = (ContentCachingRequestWrapper) request;
-            byte[] content = wrapper.getContentAsByteArray();
-            if (content.length > 0) {
-                try {
-                    String body = new String(content, wrapper.getCharacterEncoding());
-                    return truncateContent(body, config.getMaxRequestBodyLength());
-                } catch (UnsupportedEncodingException e) {
-                    return "[Error reading request body: " + e.getMessage() + "]";
-                }
-            }
-        }
-        return null;
+        var wrapper = WebUtils.getNativeRequest(request, RequestLoggingFilter.RequestPreview.class);
+        return wrapper == null ? null : preview(wrapper.getContentAsByteArray(),
+                wrapper.getCharacterEncoding(), config.getMaxRequestBodyLength());
     }
-    
-    /**
-     * 获取响应体内容
-     */
+
     private String getResponseBody(HttpServletResponse response) {
-        if (response instanceof ContentCachingResponseWrapper) {
-            ContentCachingResponseWrapper wrapper = (ContentCachingResponseWrapper) response;
-            byte[] content = wrapper.getContentAsByteArray();
-            if (content.length > 0) {
-                try {
-                    String body = new String(content, wrapper.getCharacterEncoding());
-                    return truncateContent(body, config.getMaxResponseBodyLength());
-                } catch (UnsupportedEncodingException e) {
-                    return "[Error reading response body: " + e.getMessage() + "]";
-                }
-            }
-        }
-        return null;
+        ResponseCapture capture = ResponseCapture.find(response);
+        return capture == null ? null : preview(capture.preview(),
+                response.getCharacterEncoding(), config.getMaxResponseBodyLength());
     }
-    
-    /**
-     * 判断是否应该忽略该路径
-     */
-    private boolean shouldIgnore(String requestURI) {
-        if (config.getIgnorePaths() == null) {
-            return false;
+
+    private String preview(byte[] content, String encoding, int maxLength) {
+        if (content == null || content.length == 0 || maxLength <= 0) {
+            return null;
         }
-        
-        for (String pattern : config.getIgnorePaths()) {
-            if (pathMatcher.match(pattern, requestURI)) {
-                return true;
-            }
+        Charset charset = encoding == null ? StandardCharsets.UTF_8 : Charset.forName(encoding);
+        String body = new String(content, charset);
+        if (body.codePointCount(0, body.length()) <= maxLength) {
+            return body;
         }
-        return false;
+        return body.substring(0, body.offsetByCodePoints(0, maxLength)) + "... [truncated]";
     }
-    
+
     /**
      * 判断是否为敏感请求头
      */
@@ -249,16 +220,5 @@ public class RequestLoggingInterceptor implements HandlerInterceptor {
         }
         
         return value.substring(0, 2) + "****" + value.substring(value.length() - 2);
-    }
-    
-    /**
-     * 截取内容到指定长度
-     */
-    private String truncateContent(String content, int maxLength) {
-        if (content == null || content.length() <= maxLength) {
-            return content;
-        }
-        
-        return content.substring(0, maxLength) + "... [truncated]";
     }
 }

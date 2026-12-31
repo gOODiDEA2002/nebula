@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cloud.gateway.route.RouteDefinition;
 
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -77,5 +76,53 @@ class GatewayRoutesAutoConfigurationTest {
         config.configureRoutes();
 
         assertEquals("lb://custom-svc-name", springProp.getRoutes().get(0).getUri().toString());
+        assertEquals(java.util.Set.of("custom-svc-name"), config.getDiscoveryServiceIds());
+    }
+
+    @Test
+    void disabledDiscoveryRejectsUnresolvedServicesButSkipsDisabledAndShadowedRoutes() {
+        GatewayProperties nebula = new GatewayProperties();
+        var http = nebula.getHttp();
+        http.setUseDiscovery(false);
+        var service = new GatewayProperties.HttpServiceConfig();
+        service.setApiPaths(List.of("/api/**"));
+        service.setAddress("  ");
+        http.getServices().put("orders", service);
+        var spring = new org.springframework.cloud.gateway.config.GatewayProperties();
+        var config = new GatewayRoutesAutoConfiguration(nebula, spring);
+        service.setEnabled(false);
+        config.configureRoutes();
+        assertTrue(spring.getRoutes().isEmpty());
+        service.setEnabled(true);
+        var exception = assertThrows(IllegalStateException.class, config::configureRoutes);
+        assertTrue(exception.getMessage().contains("orders"));
+        assertTrue(exception.getMessage().contains("address"));
+        assertTrue(spring.getRoutes().isEmpty());
+
+        var override = new GatewayProperties.RouteDefinition();
+        override.setId("nebula-http-orders");
+        override.setUri("lb://manual");
+        override.setPaths(List.of("/manual/**"));
+        nebula.getRoutes().getDefinitions().add(override);
+        config.configureRoutes();
+        assertEquals(1, spring.getRoutes().size());
+        assertEquals("lb://manual", spring.getRoutes().getFirst().getUri().toString());
+        assertTrue(config.getDiscoveryServiceIds().isEmpty());
+    }
+
+    @Test
+    void springRouteIdTakesPriorityEvenWhenTheGeneratedTargetWouldBeInvalid() {
+        GatewayProperties nebula = new GatewayProperties();
+        nebula.getHttp().setUseDiscovery(false);
+        var service = new GatewayProperties.HttpServiceConfig();
+        service.setApiPaths(List.of("/gone/**"));
+        nebula.getHttp().getServices().put("users", service);
+        var spring = new org.springframework.cloud.gateway.config.GatewayProperties();
+        var manual = new RouteDefinition();
+        manual.setId("nebula-http-users");
+        manual.setUri(java.net.URI.create("lb://existing"));
+        spring.getRoutes().add(manual);
+        new GatewayRoutesAutoConfiguration(nebula, spring).configureRoutes();
+        assertEquals(List.of(manual), spring.getRoutes());
     }
 }

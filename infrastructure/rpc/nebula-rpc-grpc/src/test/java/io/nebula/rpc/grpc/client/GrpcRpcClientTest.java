@@ -3,6 +3,7 @@ package io.nebula.rpc.grpc.client;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import io.grpc.ManagedChannel;
+import io.nebula.rpc.core.context.RpcContext;
 import io.nebula.rpc.grpc.config.GrpcRpcProperties;
 import io.nebula.rpc.grpc.proto.GenericRpcServiceGrpc;
 import io.nebula.rpc.grpc.proto.RpcRequest;
@@ -12,9 +13,9 @@ import io.nebula.rpc.grpc.test.TestUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
@@ -49,29 +50,63 @@ class GrpcRpcClientTest {
         clientConfig.setRetryCount(0); // 禁用重试以简化测试
         clientConfig.setNegotiationType("plaintext");
         
-        // 创建客户端但不初始化 channel（因为我们会 mock）
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        
-        // 使用反射注入 mock 对象
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
-        
+        // 通过测试工厂注入，避免替换字段时遗留构造器创建的真实通道。
+        var pool = new GrpcChannelPool(clientConfig, System::nanoTime,
+                address -> new GrpcChannelPool.Entry(address, mockChannel, mockStub));
+        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig, pool);
+
         // Mock channel 行为
         lenient().when(mockChannel.isShutdown()).thenReturn(false);
         lenient().when(mockStub.withDeadlineAfter(anyLong(), any())).thenReturn(mockStub);
     }
 
-    /**
-     * 测试创建代理对象
-     */
+    private interface ProfileService {
+        TestUser update(String name, int version, boolean active, TestUser user, String note);
+    }
+
     @Test
-    void testCreateProxy() {
-        // 创建代理
-        TestRpcService proxy = grpcRpcClient.createProxy(TestRpcService.class);
-        
-        // 验证代理对象创建成功
-        assertThat(proxy).isNotNull();
-        assertThat(proxy).isInstanceOf(TestRpcService.class);
+    void proxyPreservesDeclaredTypesAndArgumentOrder() {
+        when(mockStub.call(any())).thenReturn(RpcResponse.newBuilder()
+                .setSuccess(true).setResult("{\"id\":333,\"name\":\"ResultUser\",\"age\":32}").build());
+
+        var user = new TestUser(123L, "ParamUser", 30);
+        TestUser result = grpcRpcClient.createProxy(ProfileService.class)
+                .update("draft", 42, true, user, null);
+
+        var sent = ArgumentCaptor.forClass(RpcRequest.class);
+        verify(mockStub).call(sent.capture());
+        RpcRequest request = sent.getValue();
+        assertThat(request.getRequestId()).isNotBlank();
+        assertThat(request.getTimestamp()).isPositive();
+        assertThat(request.getServiceName()).isEqualTo(ProfileService.class.getName());
+        assertThat(request.getMethodName()).isEqualTo("update");
+        assertThat(request.getParameterTypesList()).containsExactly(
+                "java.lang.String", "int", "boolean", TestUser.class.getName(), "java.lang.String");
+        assertThat(request.getParametersCount()).isEqualTo(5);
+        assertThat(request.getParameterTypesCount()).isEqualTo(5);
+        assertThat(request.getParametersList().subList(0, 3)).containsExactly("\"draft\"", "42", "true");
+        assertThat(objectMapper.readTree(request.getParameters(3)))
+                .isEqualTo(objectMapper.readTree("{\"id\":123,\"name\":\"ParamUser\",\"age\":30}"));
+        assertThat(request.getParameters(4)).isEqualTo("null");
+        assertThat(result).usingRecursiveComparison().isEqualTo(new TestUser(333L, "ResultUser", 32));
+    }
+
+    @Test
+    void proxyPropagatesMetadataAndDecodesNullResult() {
+        when(mockStub.call(any())).thenReturn(RpcResponse.newBuilder().setSuccess(true).setResult("null").build());
+        var previous = RpcContext.getAll();
+        try {
+            RpcContext.set("traceId", "trace-123");
+            RpcContext.set("userId", "user-456");
+            assertThat(grpcRpcClient.createProxy(TestRpcService.class).getUser(123L)).isNull();
+            var sent = ArgumentCaptor.forClass(RpcRequest.class);
+            verify(mockStub).call(sent.capture());
+            assertThat(sent.getValue().getMetadataMap())
+                    .containsEntry("traceId", "trace-123").containsEntry("userId", "user-456");
+        } finally {
+            RpcContext.clear();
+            RpcContext.setAll(previous);
+        }
     }
 
     /**
@@ -124,7 +159,6 @@ class GrpcRpcClientTest {
         TestUser result = proxy.getUser(123L);
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result.getId()).isEqualTo(123L);
         assertThat(result.getName()).isEqualTo("TestUser");
         assertThat(result.getAge()).isEqualTo(30);
@@ -154,17 +188,6 @@ class GrpcRpcClientTest {
     }
 
     /**
-     * 测试调用不存在的方法 - 跳过此测试
-     * 因为Java接口不允许调用不存在的方法
-     */
-    @Test
-    void testCallNonExistentMethod() {
-        // 此测试无法通过接口代理实现，因为编译器会阻止调用不存在的方法
-        // 可以跳过或者测试其他场景
-        assertThat(true).isTrue();
-    }
-
-    /**
      * 测试获取服务地址
      */
     @Test
@@ -178,17 +201,10 @@ class GrpcRpcClientTest {
      * 测试设置目标地址
      */
     @Test
-    void testSetTargetAddress() throws InterruptedException {
-        // Mock shutdown 链式调用
-        when(mockChannel.shutdown()).thenReturn(mockChannel);
-        when(mockChannel.awaitTermination(anyLong(), any())).thenReturn(true);
-        
-        // 注意：实际的 setTargetAddress 会重新初始化 channel
-        // 这里只测试方法调用不抛异常
+    void testSetTargetAddress() {
         grpcRpcClient.setTargetAddress("http://192.168.1.100:9082");
-        
-        // 验证 channel 的 shutdown 被调用（因为要重新创建）
-        verify(mockChannel, timeout(1000).times(1)).shutdown();
+        assertThat(grpcRpcClient.getServiceAddress("test-service")).isEqualTo("192.168.1.100:9082");
+        verify(mockChannel, times(1)).shutdown();
     }
 
     /**
@@ -206,17 +222,6 @@ class GrpcRpcClientTest {
         // 验证 shutdown 被调用
         verify(mockChannel, times(1)).shutdown();
         verify(mockChannel, times(1)).awaitTermination(anyLong(), any());
-    }
-
-    /**
-     * 测试异步调用 - 跳过
-     * 异步调用与同步调用有相同的类型推断问题，且在实际使用中更常用代理方式
-     */
-    @Test
-    void testCallAsync() throws Exception {
-        // 跳过异步调用的直接测试
-        // 在实际使用中，建议使用代理方式进行异步调用
-        assertThat(true).isTrue();
     }
 
     /**
@@ -257,11 +262,6 @@ class GrpcRpcClientTest {
         clientConfig.setRetryCount(2);
         clientConfig.setRetryInterval(100L);
         
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
-        
         // Mock第一次失败，第二次成功
         RpcResponse successResponse = RpcResponse.newBuilder()
                 .setRequestId("test-request-id")
@@ -295,11 +295,6 @@ class GrpcRpcClientTest {
         clientConfig.setRetryCount(3);
         clientConfig.setRetryInterval(50L);
         
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
-        
         // Mock所有调用都失败
         when(mockStub.call(any(RpcRequest.class)))
                 .thenThrow(new RuntimeException("RPC调用失败"));
@@ -322,11 +317,6 @@ class GrpcRpcClientTest {
     void testRequestTimeout() {
         // 配置短超时
         clientConfig.setRequestTimeout(100L);
-        
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
         
         // Mock超时异常
         when(mockStub.call(any(RpcRequest.class)))
@@ -352,11 +342,6 @@ class GrpcRpcClientTest {
         // 配置重试
         clientConfig.setRetryCount(2);
         clientConfig.setRetryInterval(50L);
-        
-        // 重新创建客户端以应用新配置
-        grpcRpcClient = new GrpcRpcClient(objectMapper, clientConfig);
-        ReflectionTestUtils.setField(grpcRpcClient, "channel", mockChannel);
-        ReflectionTestUtils.setField(grpcRpcClient, "blockingStub", mockStub);
         
         // Mock UNAVAILABLE异常（网络不可用，应重试）
         RpcResponse successResponse = RpcResponse.newBuilder()
@@ -414,7 +399,6 @@ class GrpcRpcClientTest {
         List<TestUser> result = proxy.getUserList();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result).hasSize(3);
         
         // 验证第一个用户
@@ -462,7 +446,6 @@ class GrpcRpcClientTest {
         List<TestUser> result = proxy.getUserList();
         
         // 验证结果
-        assertThat(result).isNotNull();
         assertThat(result).isEmpty();
         
         // 验证 mock stub 被调用

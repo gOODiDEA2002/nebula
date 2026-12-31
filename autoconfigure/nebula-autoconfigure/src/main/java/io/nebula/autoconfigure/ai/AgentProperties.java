@@ -9,19 +9,23 @@ import java.time.Duration;
 public class AgentProperties {
     private boolean enabled;
     private final Pool modelPool = new Pool(1, 16);
+    private final Pool ledgerPool = new Pool(4, 16);
     private final Pool sourcePool = new Pool(4, 16);
     private final RagPool ragPool = new RagPool();
     private final Events events = new Events();
+    private final ControlledWrite controlledWrite = new ControlledWrite();
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public Pool getModelPool() { return modelPool; }
+    public Pool getLedgerPool() { return ledgerPool; }
     public Pool getSourcePool() { return sourcePool; }
     public RagPool getRagPool() { return ragPool; }
     public Events getEvents() { return events; }
+    public ControlledWrite getControlledWrite() { return controlledWrite; }
 
     void validate() {
-        modelPool.validate(); sourcePool.validate();
+        modelPool.validate(); sourcePool.validate(); ledgerPool.validate();
         if (ragPool.isEnabled()) ragPool.validate();
         if (events.capacity < 1 || events.capacity > 1_024 || events.drainTimeout == null
                 || events.drainTimeout.isNegative() || events.drainTimeout.compareTo(Duration.ofSeconds(5)) > 0) {
@@ -58,5 +62,11 @@ public class AgentProperties {
         public void setCapacity(int capacity) { this.capacity = capacity; }
         public Duration getDrainTimeout() { return drainTimeout; }
         public void setDrainTimeout(Duration drainTimeout) { this.drainTimeout = drainTimeout; }
+    }
+
+    public static final class ControlledWrite {
+        private boolean enabled;
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
     }
 }

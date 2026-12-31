@@ -25,6 +25,17 @@ public interface LengthMeasure {
      * 按字符数度量（默认）
      */
     static LengthMeasure chars() {
-        return text -> text == null ? 0 : text.length();
+        return CharacterLength.INSTANCE;
+    }
+}
+
+
+// 固定内置度量的身份，不能依赖 JVM 是否复用同一 lambda 对象。
+enum CharacterLength implements LengthMeasure {
+    INSTANCE;
+
+    @Override
+    public int length(String text) {
+        return text == null ? 0 : text.length();
     }
 }

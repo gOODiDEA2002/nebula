@@ -44,6 +44,7 @@ class IndexPlannerTest {
     void sameHashOneSinkPending_goesToUpdateForReentry() {
         DocIndexState state = new DocIndexState("d1");
         state.setContentHash("hash-1");
+        state.setIndexedFormat("markdown");
         Map<String, SinkStatus> sinkStatus = new LinkedHashMap<>();
         sinkStatus.put("vector-store", SinkStatus.DONE);
         sinkStatus.put("search-service", SinkStatus.PENDING);   // 半途中断
@@ -59,6 +60,7 @@ class IndexPlannerTest {
         // 状态里只记了一个 sink，另一个必需 sink 从未写过（等价 PENDING）
         DocIndexState state = new DocIndexState("d1");
         state.setContentHash("hash-1");
+        state.setIndexedFormat("markdown");
         Map<String, SinkStatus> sinkStatus = new LinkedHashMap<>();
         sinkStatus.put("vector-store", SinkStatus.DONE);
         state.setSinkStatus(sinkStatus);
@@ -99,6 +101,7 @@ class IndexPlannerTest {
     private static DocIndexState state(String id, String hash, Set<String> doneSinks) {
         DocIndexState state = new DocIndexState(id);
         state.setContentHash(hash);
+        state.setIndexedFormat("markdown");
         Map<String, SinkStatus> sinkStatus = new LinkedHashMap<>();
         for (String sink : doneSinks) {
             sinkStatus.put(sink, SinkStatus.DONE);

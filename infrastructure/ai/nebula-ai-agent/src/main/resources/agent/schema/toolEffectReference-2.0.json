@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {"const": "2.0"},
+    "ownerDigest": {"type": "string", "minLength": 64, "maxLength": 64},
+    "operationId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "runId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "toolId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "targetRef": {"type": "string", "minLength": 1, "maxLength": 128},
+    "inputDigest": {"type": "string", "minLength": 64, "maxLength": 64},
+    "beforeHash": {"type": "string", "minLength": 64, "maxLength": 64},
+    "intendedAfterHash": {"type": "string", "minLength": 64, "maxLength": 64},
+    "observedHash": {"type": "string", "minLength": 64, "maxLength": 64},
+    "state": {"enum": ["PREPARED", "NOT_APPLIED", "APPLIED", "VERIFIED", "UNKNOWN"]},
+    "revision": {"type": "integer", "minimum": 0},
+    "updatedAt": {"type": "string", "format": "date-time", "maxLength": 40},
+    "reasonCode": {"type": "string", "minLength": 1, "maxLength": 128}
+  },
+  "required": ["schemaVersion", "ownerDigest", "operationId", "runId", "toolId", "targetRef",
+    "inputDigest", "beforeHash", "intendedAfterHash", "state", "revision", "updatedAt"],
+  "additionalProperties": false
+}

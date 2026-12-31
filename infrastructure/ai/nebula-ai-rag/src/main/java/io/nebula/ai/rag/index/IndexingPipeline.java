@@ -10,6 +10,8 @@ import io.nebula.ai.rag.chunking.parse.StructureParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,13 +20,8 @@ import java.util.Set;
 /**
  * 增量索引管线（P2-min，详细设计 §2.2）
  * <p>
- * {@link #run(DocumentSource)} 每文档五步：解析（按 format 选 {@link StructureParser}）→
- * 装箱（<b>强制确定性块 ID</b>，忽略传入的随机策略并 warn）→ 逐 sink「先 delete 旧块再 upsert
- * 新块」，成功即置该 sink DONE 并<b>逐 sink 保存状态</b> → 全 sink DONE 后更新 hash 与 chunkIds →
- * 失败文档记入 {@link IndexRunReport} 继续下一文档。
- * <p>
- * <b>可重入：</b>半途中断后重跑，PENDING 的文档自然落入 {@code toUpdate}；确定性 ID + 逐 sink
- * 先删后写保证「同一份文档重复索引 = 覆盖」，不产生孤儿块。
+ * 先记录每个后端可能存在的 ID，再覆盖写入目标块并清理旧块。只有所有后端完成后
+ * 才提交文档版本。失败范围随状态库保留，后续同步可以重入或对齐删除。
  *
  * @author Nebula Framework
  * @since 2.1.1
@@ -33,19 +30,51 @@ public class IndexingPipeline {
 
     private static final Logger log = LoggerFactory.getLogger(IndexingPipeline.class);
 
-    private final Map<String, StructureParser> parsersByFormat = new LinkedHashMap<>();
+    private final Map<String, StructureParser> parsersByFormat;
     private final PackOptions effectiveOptions;
+    private final PackSignature packSignature;
     private final List<IndexSink> sinks;
     private final IndexStateRepository stateRepository;
     private final IndexPlanner planner;
+    private final IndexStateFormat stateFormat;
+    private final IndexTargetPolicy policy;
     private final Set<String> sinkNames;
+    private final List<ReindexTarget> targets;
 
     public IndexingPipeline(List<StructureParser> parsers, PackOptions packOptions,
                             List<IndexSink> sinks, IndexStateRepository stateRepository,
                             IndexPlanner planner) {
+        this(parsers, packOptions, sinks, stateRepository, planner, List.of());
+    }
+
+    public IndexingPipeline(List<StructureParser> parsers, PackOptions packOptions,
+                            List<IndexSink> sinks, IndexStateRepository stateRepository,
+                            IndexPlanner planner, List<ReindexTarget> targets) {
+        this(parsers, packOptions, sinks, stateRepository, planner, targets, IndexTargetPolicy.shared());
+    }
+
+    public IndexingPipeline(List<StructureParser> parsers, PackOptions packOptions,
+                            List<IndexSink> sinks, IndexStateRepository stateRepository,
+                            IndexPlanner planner, List<ReindexTarget> targets, IndexTargetPolicy policy) {
+        this(packOptions, sinks, stateRepository, planner, targets, parserTable(parsers), policy);
+    }
+
+    static Map<String, StructureParser> parserTable(List<StructureParser> parsers) {
         if (parsers == null || parsers.isEmpty()) {
             throw new IllegalArgumentException("至少需要一个 StructureParser");
         }
+        var table = new LinkedHashMap<String, StructureParser>();
+        for (StructureParser parser : parsers) {
+            table.putIfAbsent(parser.format(), parser);
+        }
+        return table;
+    }
+
+    // 重建先按本轮解析器表预检快照，再将同一张表交给绑定物理目标的管线。
+    IndexingPipeline(PackOptions packOptions, List<IndexSink> sinks, IndexStateRepository stateRepository,
+                     IndexPlanner planner, List<ReindexTarget> targets, Map<String, StructureParser> parsersByFormat,
+                     IndexTargetPolicy policy) {
+        this.policy = java.util.Objects.requireNonNull(policy);
         if (sinks == null || sinks.isEmpty()) {
             throw new IllegalArgumentException("至少需要一个 IndexSink");
         }
@@ -55,27 +84,85 @@ public class IndexingPipeline {
         if (planner == null) {
             throw new IllegalArgumentException("IndexPlanner 不能为空");
         }
-        for (StructureParser parser : parsers) {
-            parsersByFormat.putIfAbsent(parser.format(), parser);
-        }
+        this.parsersByFormat = parsersByFormat;
         this.effectiveOptions = forceDeterministicId(
                 packOptions != null ? packOptions : PackOptions.defaults());
+        this.effectiveOptions.validate();
+        this.packSignature = PackSignature.of(effectiveOptions);
         this.sinks = List.copyOf(sinks);
         this.stateRepository = stateRepository;
+        this.stateFormat = new IndexStateFormat(stateRepository, policy);
         this.planner = planner;
         Map<String, Boolean> names = new LinkedHashMap<>();
         for (IndexSink sink : this.sinks) {
-            names.put(sink.name(), Boolean.TRUE);
+            if (sink.name() == null || sink.name().isBlank() || names.put(sink.name(), true) != null) {
+                throw new IllegalArgumentException("索引后端名称为空或重复: " + sink.name());
+            }
         }
-        this.sinkNames = names.keySet();
+        this.sinkNames = Set.copyOf(names.keySet());
+        this.targets = List.copyOf(targets);
+        if (!targets.isEmpty()) {
+            GenerationRouting.requireNames(targets, sinkNames);
+        }
     }
 
     /**
      * 跑一次增量索引
      */
     public IndexRunReport run(DocumentSource source) {
-        IndexRunReport report = new IndexRunReport(source.name());
-        List<SourceDocument> snapshot = source.snapshot();
+        String sourceName = GenerationRouting.sourceName(source);
+        policy.requireSource(sourceName, false);
+        var snapshot = IndexPlanner.readSnapshot(source, sourceName);
+        var preflight = validateFormats(sourceName, snapshot, parsersByFormat);
+        if (preflight.getFailed() != 0) {
+            return preflight;
+        }
+        IndexGenerationState state = GenerationRouting.load(stateRepository, sourceName);
+        if (state.recorded) policy.requireFormat(sourceName, state.getChunkIdFormat());
+        if (state.getActiveGeneration() == 0 && state.getBuildingGeneration() == 0) {
+            return runPartition(sourceName, snapshot, sourceName, sinks, stateFormat);
+        }
+        policy.requireSource(sourceName, true);
+        String partition = GenerationRouting.partition(sourceName, state.getActiveGeneration());
+        if (state.getActiveGeneration() > 0) {
+            GenerationRouting.requireUnambiguousPartition(stateRepository, partition);
+        }
+        List<ReindexTarget> bound = targets.isEmpty()
+                ? GenerationRouting.infer(sinks, state.getBinding()) : targets;
+        GenerationRouting.requireNames(bound, sinkNames);
+        var verified = GenerationRouting.inspect(state, bound, state.getBuildingGeneration());
+        if (!verified.equals(state.getBinding())) {
+            if (state.getSchemaVersion() >= 3) stateFormat.verifyGeneration();
+            else stateFormat.verify();
+            state.setChunkIdFormat(policy.chunkIdFormat());
+            state.setBinding(verified);
+            state.setSchemaVersion(Math.max(2, state.getSchemaVersion()));
+            GenerationRouting.checkpoint(stateRepository, state);
+        }
+        List<IndexSink> active = state.getActiveGeneration() == 0 ? sinks
+                : GenerationRouting.bind(bound, verified, false);
+        return runPartition(sourceName, snapshot, partition, active, stateFormat);
+    }
+
+    static IndexRunReport validateFormats(String sourceName, List<SourceDocument> snapshot,
+                                          Map<String, StructureParser> parsers) {
+        var report = new IndexRunReport(sourceName);
+        int position = 0;
+        for (var doc : snapshot) {
+            position++;
+            String format = doc.getFormat();
+            if (format == null || format.isBlank() || !parsers.containsKey(format)) {
+                String reason = format == null || format.isBlank() ? "格式为空" : "没有注册对应的解析器";
+                report.recordFailure(doc.getId(), "format", "位置 " + position + "，格式 [" + format + "]，" + reason);
+            }
+        }
+        return report;
+    }
+
+    // 重建显式固定在建代，不再解析活动代，避免在续跑中覆盖线上内容。
+    IndexRunReport runPartition(String sourceName, List<SourceDocument> snapshot, String partition,
+                                List<IndexSink> bound, IndexStateFormat format) {
+        IndexRunReport report = new IndexRunReport(sourceName);
         // hash 优先取源提供的；缺失时现算
         for (SourceDocument doc : snapshot) {
             if (doc.getContentHash() == null || doc.getContentHash().isBlank()) {
@@ -83,87 +170,135 @@ public class IndexingPipeline {
             }
         }
 
-        Map<String, DocIndexState> states = stateRepository.load(source.name());
+        Map<String, DocIndexState> states = stateRepository.load(partition);
+        try {
+            policy.verifyPartition(sourceName, states);
+        } catch (IllegalStateException e) {
+            report.recordFailure(sourceName, "state", e.getMessage());
+            return report;
+        }
         IndexPlan plan = planner.plan(snapshot, states, sinkNames);
+        var recheck = packingChanges(snapshot, states, plan);
+        if (!recheck.isEmpty() || !plan.getToAdd().isEmpty() || !plan.getToUpdate().isEmpty() || !plan.getToDelete().isEmpty()) {
+            format.verify();
+        }
 
         for (DocIndexState toDelete : plan.getToDelete()) {
-            deleteDocument(source.name(), toDelete, report);
+            change(partition, bound, null, toDelete, report, false);
         }
         for (SourceDocument doc : plan.getToAdd()) {
-            indexDocument(source.name(), doc, states.get(doc.getId()), true, report);
+            change(partition, bound, doc, states.get(doc.getId()), report, false);
         }
         for (SourceDocument doc : plan.getToUpdate()) {
-            indexDocument(source.name(), doc, states.get(doc.getId()), false, report);
+            change(partition, bound, doc, states.get(doc.getId()), report, false);
+        }
+
+        for (SourceDocument doc : recheck) {
+            change(partition, bound, doc, states.get(doc.getId()), report, true);
         }
 
         log.info("索引运行完成: {}", report.toComparableSummary());
         return report;
     }
 
-    // ------------------------------------------------------------------
-    // 删除对齐
-    // ------------------------------------------------------------------
-
-    private void deleteDocument(String sourceName, DocIndexState state, IndexRunReport report) {
-        List<String> chunkIds = state.getChunkIds() != null ? state.getChunkIds() : List.of();
-        String currentSink = null;
-        try {
-            for (IndexSink sink : sinks) {
-                currentSink = sink.name();
-                sink.delete(state.getDocId(), chunkIds);
+    // 不改变自定义规划器已作出的增删改决定，只补充跳过的旧配置和需要重新度量的文档。
+    private List<SourceDocument> packingChanges(List<SourceDocument> snapshot, Map<String, DocIndexState> states,
+                                                 IndexPlan plan) {
+        if (states.isEmpty()) return List.of();
+        var planned = new HashSet<String>();
+        plan.getToAdd().forEach(doc -> planned.add(doc.getId()));
+        plan.getToUpdate().forEach(doc -> planned.add(doc.getId()));
+        plan.getToDelete().forEach(state -> planned.add(state.getDocId()));
+        var changes = new ArrayList<SourceDocument>();
+        for (var doc : snapshot) {
+            var previous = states.get(doc.getId());
+            if (previous != null && !planned.contains(doc.getId())
+                    && (packSignature.compareOutput() || !packSignature.settings().equals(previous.getIndexedPackSignature()))) {
+                changes.add(doc);
             }
-            stateRepository.remove(sourceName, state.getDocId());
-            report.recordDeleted();
+        }
+        return changes;
+    }
+
+    private void change(String partition, List<IndexSink> bound, SourceDocument doc,
+                        DocIndexState existing, IndexRunReport report, boolean recheck) {
+        boolean removing = doc == null;
+        DocIndexState state = existing == null ? new DocIndexState(doc.getId()) : existing.copy();
+        String stage = "parse";
+        try {
+            List<DocumentChunk> chunks = removing ? List.of() : parseAndPack(doc);
+            if (!removing) policy.assign(report.getSourceName(), doc.getId(), chunks);
+            List<String> ids = chunks.stream().map(DocumentChunk::getId).toList();
+            var version = removing ? null : packSignature.version(doc, chunks);
+            if (recheck && state.getProgress() == null && version.signature().equals(state.getIndexedPackSignature())
+                    && ids.equals(state.getChunkIds())) {
+                return;
+            }
+            stage = "state";
+            state.setChunkIdFormat(policy.chunkIdFormat());
+            IndexProgress.begin(state, sinkNames, removing ? null : version.target(), ids);
+            // 任何一次远端调用都可能已经部分生效，必须先把待处理范围安全落库。
+            stateRepository.save(partition, state);
+            Set<String> desired = Set.copyOf(ids);
+            for (IndexSink sink : bound) {
+                if (state.getSinkStatus().get(sink.name()) == SinkStatus.DONE) {
+                    continue;
+                }
+                stage = sink.name();
+                writeBackend(partition, state, sink, chunks, desired);
+                state.setProgress(state.getProgress().with(stage, IndexProgress.Blocks.complete(ids)));
+                state.getSinkStatus().put(stage, SinkStatus.DONE);
+                stage = "state";
+                if (state.getSinkStatus().containsValue(SinkStatus.PENDING)) {
+                    stateRepository.save(partition, state);
+                }
+            }
+            if (removing) {
+                stateRepository.remove(partition, state.getDocId());
+                report.recordDeleted();
+            } else {
+                state.setContentHash(doc.getContentHash());
+                state.setIndexedFormat(doc.getFormat());
+                state.setIndexedPackSignature(version.signature());
+                state.setChunkIds(ids);
+                state.setGeneration(state.getGeneration() + 1);
+                state.setProgress(null);
+                stateRepository.save(partition, state);
+                if (existing == null) {
+                    report.recordAdded();
+                } else {
+                    report.recordUpdated();
+                }
+            }
         } catch (Exception e) {
-            log.warn("删除文档 {} 失败(sink={}): {}", state.getDocId(), currentSink, e.getMessage());
-            report.recordFailure(state.getDocId(), currentSink, e.getMessage());
+            log.warn("同步文档 {} 失败(阶段={}): {}", state.getDocId(), stage, e.getMessage());
+            report.recordFailure(state.getDocId(), stage, e.getMessage());
         }
     }
 
-    // ------------------------------------------------------------------
-    // 新增 / 更新
-    // ------------------------------------------------------------------
-
-    private void indexDocument(String sourceName, SourceDocument doc, DocIndexState existing,
-                               boolean isNew, IndexRunReport report) {
-        String currentSink = "-";
+    private void writeBackend(String partition, DocIndexState state, IndexSink sink,
+                              List<DocumentChunk> chunks, Set<String> desired) {
+        IndexProgress progress = state.getProgress();
+        IndexProgress.Blocks blocks = progress.backends().get(sink.name());
+        List<String> obsolete = blocks.possible().stream().filter(id -> !desired.contains(id)).toList();
+        boolean deleting = false;
         try {
-            List<DocumentChunk> chunks = parseAndPack(doc);
-            List<String> newChunkIds = chunks.stream().map(DocumentChunk::getId).toList();
-            List<String> oldChunkIds = existing != null && existing.getChunkIds() != null
-                    ? existing.getChunkIds() : List.of();
-
-            // 工作状态：hash 与 chunkIds 保持旧值直到全 sink 完成（§2.2）
-            DocIndexState working = new DocIndexState(doc.getId());
-            working.setContentHash(existing != null ? existing.getContentHash() : null);
-            working.setChunkIds(oldChunkIds);
-            working.setSinkStatus(existing != null
-                    ? new LinkedHashMap<>(existing.getSinkStatus()) : new LinkedHashMap<>());
-            working.setGeneration(existing != null ? existing.getGeneration() : 0);
-            working.setSchemaVersion(1);
-
-            for (IndexSink sink : sinks) {
-                currentSink = sink.name();
-                sink.delete(doc.getId(), oldChunkIds);
-                sink.upsert(doc.getId(), chunks);
-                working.getSinkStatus().put(sink.name(), SinkStatus.DONE);
-                stateRepository.save(sourceName, working);   // 逐 sink 保存进度
+            if (!chunks.isEmpty()) {
+                sink.upsert(state.getDocId(), chunks);
             }
-
-            // 全 sink DONE：更新 hash 与 chunkIds，代际 +1
-            working.setContentHash(doc.getContentHash());
-            working.setChunkIds(newChunkIds);
-            working.setGeneration(working.getGeneration() + 1);
-            stateRepository.save(sourceName, working);
-
-            if (isNew) {
-                report.recordAdded();
-            } else {
-                report.recordUpdated();
+            if (!obsolete.isEmpty()) {
+                deleting = true;
+                sink.delete(state.getDocId(), obsolete);
             }
-        } catch (Exception e) {
-            log.warn("索引文档 {} 失败(sink={}): {}", doc.getId(), currentSink, e.getMessage());
-            report.recordFailure(doc.getId(), currentSink, e.getMessage());
+        } catch (IndexSinkException failure) {
+            // 仅采信本次请求范围内的逐项确认，超时和只有汇总数的情况沿用写入前的并集。
+            Set<String> attempted = deleting ? Set.copyOf(obsolete) : desired;
+            List<String> confirmed = failure.getSucceededIds().stream().filter(attempted::contains).toList();
+            if (!confirmed.isEmpty()) {
+                state.setProgress(progress.with(sink.name(), blocks.acknowledge(confirmed, deleting)));
+                stateRepository.save(partition, state);
+            }
+            throw failure;
         }
     }
 
@@ -188,6 +323,7 @@ public class IndexingPipeline {
         options.setPreserveTypes(source.getPreserveTypes());
         options.setSeparators(source.getSeparators());
         options.setLengthMeasure(source.getLengthMeasure());
+        options.setLengthMeasureVersion(source.getLengthMeasureVersion());
         options.setBreadcrumbToContent(source.isBreadcrumbToContent());
         options.setCodeSummaryToContent(source.isCodeSummaryToContent());
         options.setIdStrategy(ChunkIdStrategy.deterministic());

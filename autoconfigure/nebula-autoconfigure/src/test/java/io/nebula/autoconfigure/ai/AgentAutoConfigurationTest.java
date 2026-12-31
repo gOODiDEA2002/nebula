@@ -18,6 +18,7 @@ import io.nebula.ai.rag.pipeline.HybridRetrievalEngine;
 import io.nebula.ai.rag.retriever.Retriever;
 import io.nebula.ai.rag.retriever.VectorStoreRetriever;
 import io.nebula.ai.spring.agent.SpringAiAgentRuntime;
+import io.nebula.ai.agent.tool.ToolEffectStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -112,6 +113,21 @@ class AgentAutoConfigurationTest {
         });
     }
 
+    @Test
+    void controlledWriteIsOptInAndRequiresExactlyOneEffectStore() {
+        enabledWithout(null).withPropertyValues("nebula.ai.agent.controlled-write.enabled=true")
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasStackTraceContaining("AGENT_SINGLE_PORT_REQUIRED: ToolEffectStore"));
+        enabledWithout(null).withPropertyValues("nebula.ai.agent.controlled-write.enabled=true")
+                .withBean(ToolEffectStore.class, () -> mock(ToolEffectStore.class))
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(AgentRuntime.class));
+        enabledWithout(null).withPropertyValues("nebula.ai.agent.controlled-write.enabled=true")
+                .withBean("effectOne", ToolEffectStore.class, () -> mock(ToolEffectStore.class))
+                .withBean("effectTwo", ToolEffectStore.class, () -> mock(ToolEffectStore.class))
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasStackTraceContaining("AGENT_SINGLE_PORT_REQUIRED: ToolEffectStore"));
+    }
+
     @ParameterizedTest
     @MethodSource("requiredPorts")
     void eachMissingApplicationPortFailsStartup(Class<?> omitted) {
@@ -153,7 +169,7 @@ class AgentAutoConfigurationTest {
     @ParameterizedTest
     @ValueSource(strings = {"model-pool.concurrency=0", "model-pool.concurrency=257", "source-pool.queue-capacity=-1",
             "source-pool.queue-capacity=65537", "rag-pool.concurrency=0", "events.capacity=0", "events.capacity=1025",
-            "events.drain-timeout=-1ms", "events.drain-timeout=5001ms"})
+            "events.drain-timeout=-1ms", "events.drain-timeout=5001ms", "ledger-pool.concurrency=0", "ledger-pool.queue-capacity=-1"})
     void invalidResourceBoundsFailBeforeUse(String property) {
         enabledWithout(null).withPropertyValues("nebula.ai.agent.rag-pool.enabled=true", "nebula.ai.agent." + property)
                 .run(context -> assertThat(context).hasFailed().getFailure().hasStackTraceContaining("INVALID_AGENT_"));
@@ -171,12 +187,15 @@ class AgentAutoConfigurationTest {
         enabledWithout(null).withPropertyValues("nebula.ai.agent.model-pool.concurrency=2",
                 "nebula.ai.agent.model-pool.queue-capacity=0", "nebula.ai.agent.source-pool.concurrency=3",
                 "nebula.ai.agent.rag-pool.enabled=true", "nebula.ai.agent.rag-pool.queue-capacity=7",
+                "nebula.ai.agent.ledger-pool.concurrency=5", "nebula.ai.agent.ledger-pool.queue-capacity=11",
                 "nebula.ai.agent.events.capacity=17", "nebula.ai.agent.events.drain-timeout=250ms").run(context -> {
             assertThat(context).hasNotFailed();
             var properties = context.getBean(AgentProperties.class);
             assertThat(properties.getModelPool().getConcurrency()).isEqualTo(2);
             assertThat(properties.getModelPool().getQueueCapacity()).isZero();
             assertThat(properties.getSourcePool().getConcurrency()).isEqualTo(3);
+            assertThat(properties.getLedgerPool().getConcurrency()).isEqualTo(5);
+            assertThat(properties.getLedgerPool().getQueueCapacity()).isEqualTo(11);
             assertThat(properties.getRagPool().getQueueCapacity()).isEqualTo(7);
             assertThat(properties.getEvents().getCapacity()).isEqualTo(17);
             assertThat(properties.getEvents().getDrainTimeout()).isEqualTo(Duration.ofMillis(250));

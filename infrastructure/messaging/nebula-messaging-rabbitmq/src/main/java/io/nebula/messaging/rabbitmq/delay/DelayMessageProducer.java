@@ -70,6 +70,14 @@ public class DelayMessageProducer {
             throw new IllegalArgumentException("Delay message cannot be null");
         }
         
+        if (message.getTopic() == null || message.getTopic().isBlank()) {
+            throw new IllegalArgumentException("Target topic cannot be blank");
+        }
+        String targetQueue = message.getQueue() == null ? message.getTopic() : message.getQueue();
+        if (targetQueue.isBlank()) {
+            throw new IllegalArgumentException("Target queue cannot be blank");
+        }
+
         if (message.getDelay() == null || message.getDelay().isNegative() || message.getDelay().isZero()) {
             throw new IllegalArgumentException("Delay duration must be positive");
         }
@@ -97,11 +105,11 @@ public class DelayMessageProducer {
         
         try (Channel channel = connection.createChannel()) {
             // 确保目标交换机和队列存在
-            ensureTargetExists(channel, message.getTopic(), message.getQueue());
+            ensureTargetExists(channel, message.getTopic(), targetQueue);
             
             // 创建延时交换机和队列
             String delayExchange = createDelayExchange(channel, message);
-            String delayQueue = createDelayQueue(channel, message);
+            String delayQueue = createDelayQueue(channel, message, targetQueue);
             
             // 绑定延时队列到延时交换机
             channel.queueBind(delayQueue, delayExchange, delayQueue);
@@ -110,7 +118,7 @@ public class DelayMessageProducer {
             byte[] messageBody = messageSerializer.serialize(message.getPayload());
             
             // 构建消息属性
-            AMQP.BasicProperties properties = buildMessageProperties(message);
+            AMQP.BasicProperties properties = buildMessageProperties(message, targetQueue);
             
             // 发送消息到延时队列
             channel.basicPublish(delayExchange, delayQueue, properties, messageBody);
@@ -118,7 +126,7 @@ public class DelayMessageProducer {
             long elapsedTime = System.currentTimeMillis() - startTime;
             
             log.debug("Delay message sent successfully: messageId={}, topic={}, queue={}, delay={}ms, elapsed={}ms",
-                    message.getMessageId(), message.getTopic(), message.getQueue(), 
+                    message.getMessageId(), message.getTopic(), targetQueue,
                     message.getDelay().toMillis(), elapsedTime);
             
             return DelayMessageResult.success(message.getMessageId(), startTime, elapsedTime);
@@ -126,7 +134,7 @@ public class DelayMessageProducer {
         } catch (Exception e) {
             long elapsedTime = System.currentTimeMillis() - startTime;
             log.error("Failed to send delay message: messageId={}, topic={}, queue={}", 
-                    message.getMessageId(), message.getTopic(), message.getQueue(), e);
+                    message.getMessageId(), message.getTopic(), targetQueue, e);
             return DelayMessageResult.failure(message.getMessageId(), startTime, elapsedTime, e);
         }
     }
@@ -197,18 +205,14 @@ public class DelayMessageProducer {
      */
     private void ensureTargetExists(Channel channel, String topic, String queue) throws IOException {
         // 声明目标交换机
-        if (topic != null && !declaredExchanges.containsKey(topic)) {
+        if (!declaredExchanges.containsKey(topic)) {
             channel.exchangeDeclare(topic, "topic", true, false, null);
             declaredExchanges.put(topic, true);
         }
         
-        // 声明目标队列并绑定
-        if (queue != null) {
-            channel.queueDeclare(queue, true, false, false, null);
-            if (topic != null) {
-                channel.queueBind(queue, topic, queue);
-            }
-        }
+        // 必须在投递前建立最终绑定，消费者此时可能还未启动。
+        channel.queueDeclare(queue, true, false, false, null);
+        channel.queueBind(queue, topic, queue);
     }
     
     /**
@@ -232,9 +236,9 @@ public class DelayMessageProducer {
      * 
      * 为每个延时时间创建独立的队列，以支持不同延时时间的消息
      */
-    private <T> String createDelayQueue(Channel channel, DelayMessage<T> message) throws IOException {
+    private <T> String createDelayQueue(Channel channel, DelayMessage<T> message, String targetQueue)
+            throws IOException {
         long delayMillis = message.getDelay().toMillis();
-        String targetQueue = message.getQueue() != null ? message.getQueue() : message.getTopic();
         String delayQueue = DELAY_QUEUE_PREFIX + targetQueue + "." + delayMillis + "ms";
         
         Map<String, Object> args = new HashMap<>();
@@ -257,7 +261,7 @@ public class DelayMessageProducer {
     /**
      * 构建消息属性
      */
-    private <T> AMQP.BasicProperties buildMessageProperties(DelayMessage<T> message) {
+    private <T> AMQP.BasicProperties buildMessageProperties(DelayMessage<T> message, String targetQueue) {
         AMQP.BasicProperties.Builder builder = new AMQP.BasicProperties.Builder()
                 .messageId(message.getMessageId())
                 .timestamp(new java.util.Date(message.getCreateTime()))
@@ -275,7 +279,7 @@ public class DelayMessageProducer {
         }
         // 添加延时消息元数据
         headers.put("x-delay-original-topic", message.getTopic());
-        headers.put("x-delay-original-queue", message.getQueue());
+        headers.put("x-delay-original-queue", targetQueue);
         headers.put("x-delay-millis", message.getDelay().toMillis());
         headers.put("x-delay-expected-time", message.getExpectedTime());
         headers.put("x-delay-max-retries", message.getMaxRetries());

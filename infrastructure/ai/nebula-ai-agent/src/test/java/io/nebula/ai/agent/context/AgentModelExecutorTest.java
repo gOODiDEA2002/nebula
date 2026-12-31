@@ -11,6 +11,7 @@ import io.nebula.ai.core.model.ChatMessage;
 import io.nebula.ai.core.model.ChatRequest;
 import io.nebula.ai.core.model.ChatResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.RepeatedTest;
 import java.time.Clock;
 import java.time.Duration;
@@ -43,7 +44,7 @@ class AgentModelExecutorTest {
     }
 
     /** 测试用账本：记录 opened/settled 的顺序，可注入写失败；不代表持久化实现。 */
-    static final class RecordingLedger implements AgentAttemptLedger {
+    static class RecordingLedger implements AgentAttemptLedger {
         final List<Attempt> opened = new ArrayList<>();
         final List<ExecutionBudget.Settlement> settled = new ArrayList<>();
         final List<String> order = new ArrayList<>();
@@ -268,6 +269,7 @@ class AgentModelExecutorTest {
             assertThat(f.budget.snapshot().reservedModels()).isZero();
             assertThat(f.budget.snapshot().reservedTokens()).isZero();
             assertThat(f.ledger.opened).isEmpty();
+            assertThat(f.ledger.settled).isEmpty();
         }
     }
 
@@ -321,5 +323,112 @@ class AgentModelExecutorTest {
         assertThatThrownBy(() -> new AgentModelProfile("p", "m", AgentModelProfile.MAX_OUTPUT_TOKENS + 1, Long.MAX_VALUE, Duration.ofSeconds(1))).hasMessage("INVALID_MODEL_PROFILE");
         assertThatThrownBy(() -> new AgentModelProfile("p", "m", 50, 1000, AgentModelProfile.MAX_TIMEOUT.plusMillis(1))).hasMessage("INVALID_MODEL_PROFILE");
         assertThatCode(() -> new AgentModelProfile("p", "m", AgentModelProfile.MAX_OUTPUT_TOKENS, AgentModelProfile.MAX_CONTEXT_TOKENS, AgentModelProfile.MAX_TIMEOUT)).doesNotThrowAnyException();
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        while (release.getCount() != 0) {
+            try { release.await(); } catch (InterruptedException ignored) { /* 模拟不响应中断的数据库 */ }
+        }
+    }
+
+    @Test @Timeout(5) void timedOutRegistrationKeepsItsSlotAndNeverTriggersALateSend() throws Exception {
+        var release = new CountDownLatch(1);
+        var exited = new CountDownLatch(1);
+        var sent = new AtomicInteger();
+        var registrations = new AtomicInteger();
+        var ledger = new RecordingLedger() {
+            @Override public void opened(Attempt a) {
+                registrations.incrementAndGet();
+                awaitRelease(release);
+                super.opened(a);
+                exited.countDown();
+            }
+        };
+        var shortProfile = new AgentModelProfile("test", "model", 50, 1000, Duration.ofMillis(100));
+        var registry = new SimpleMeterRegistry();
+        try (var f = new Fixture(); AutoCloseable cleanup = registry::close;
+             var executor = new AgentModelExecutor((r, c) -> { sent.incrementAndGet(); return null; }, METER,
+                     f.pool, ledger, new MicrometerAgentMetrics(registry), 1, 0)) {
+            try {
+                assertThatThrownBy(() -> executor.call(REQUEST, f.context, shortProfile, ExecutionBudget.Purpose.EXECUTION))
+                        .hasMessage("ATTEMPT_LEDGER_UNAVAILABLE").hasCauseInstanceOf(TimeoutException.class);
+                assertThatThrownBy(() -> executor.call(REQUEST, f.context, PROFILE, ExecutionBudget.Purpose.EXECUTION))
+                        .hasMessage("ATTEMPT_LEDGER_UNAVAILABLE").hasCauseInstanceOf(RejectedExecutionException.class);
+                assertThat(f.budget.snapshot().reservedTokens()).isZero();
+                assertThat(f.pool.active()).isZero();
+                executor.close();
+            } finally { release.countDown(); }
+            assertThat(exited.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> executor.call(REQUEST, f.context, PROFILE, ExecutionBudget.Purpose.EXECUTION))
+                    .hasMessage("ATTEMPT_LEDGER_UNAVAILABLE");
+            assertThat(registrations).hasValue(1);
+            assertThat(sent).hasValue(0);
+            assertThat(ledger.settled).isEmpty();
+        }
+    }
+
+    @Test @Timeout(5) void settlementTimeoutKeepsResponseAndUsageAndCountsOnlyOnce() throws Exception {
+        var release = new CountDownLatch(1);
+        var ledger = new RecordingLedger() {
+            @Override public void settled(Attempt a, ExecutionBudget.Settlement s, Instant at) {
+                awaitRelease(release);
+                super.settled(a, s, at);
+            }
+        };
+        var registry = new SimpleMeterRegistry();
+        try (var f = new Fixture(); AutoCloseable cleanup = registry::close;
+             var executor = new AgentModelExecutor((r, c) -> {
+                 c.modelPermit().start();
+                 return ChatResponse.builder().content("ok").usage(new ChatResponse.Usage(1, 2, 3)).build();
+             }, METER, f.pool, ledger, new MicrometerAgentMetrics(registry))) {
+            var response = executor.call(REQUEST, f.context, PROFILE, ExecutionBudget.Purpose.EXECUTION);
+            assertThat(response.getContent()).isEqualTo("ok");
+            assertThat(f.budget.snapshot().chargedTokens()).isEqualTo(3);
+            assertThat(registry.get(MicrometerAgentMetrics.LEDGER_FAILURES).counter().count()).isEqualTo(1);
+        } finally { release.countDown(); }
+    }
+
+    @Test void registrationConsumesPartOfTheSameModelDeadline() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var ledger = new RecordingLedger() {
+            @Override public void opened(Attempt a) {
+                entered.countDown();
+                awaitRelease(release);
+                super.opened(a);
+            }
+        };
+        var profile = new AgentModelProfile("test", "model", 50, 1000, Duration.ofMillis(500));
+        try (var f = new Fixture(); var executor = new AgentModelExecutor((r, c) -> {
+            c.modelPermit().start();
+            Thread.sleep(350);
+            return ChatResponse.simple("late");
+        }, METER, f.pool, ledger)) {
+            var task = new FutureTask<>(() -> executor.call(REQUEST, f.context, profile, ExecutionBudget.Purpose.EXECUTION));
+            Thread.startVirtualThread(task);
+            try {
+                assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+                Thread.sleep(250);
+            } finally { release.countDown(); }
+            assertThatThrownBy(() -> task.get(2, TimeUnit.SECONDS)).hasCauseInstanceOf(TimeoutException.class);
+            assertThat(ledger.settled).containsExactly(new ExecutionBudget.Settlement(200, 200, ExecutionBudget.Basis.UNKNOWN, true));
+        }
+    }
+
+    @Test void cancellationDuringRegistrationReleasesTheReservation() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var ledger = new RecordingLedger() {
+            @Override public void opened(Attempt a) { entered.countDown(); awaitRelease(release); }
+        };
+        try (var f = new Fixture(); var executor = new AgentModelExecutor((r, c) -> fail("unexpected dispatch"), METER, f.pool, ledger)) {
+            var task = new FutureTask<>(() -> executor.call(REQUEST, f.context, PROFILE, ExecutionBudget.Purpose.EXECUTION));
+            Thread.startVirtualThread(task);
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            f.context.cancellation().cancel();
+            assertThatThrownBy(() -> task.get(2, TimeUnit.SECONDS)).hasCauseInstanceOf(CancellationException.class);
+            assertThat(ledger.settled).isEmpty();
+            assertThat(f.budget.snapshot().reservedModels()).isZero();
+        } finally { release.countDown(); }
     }
 }

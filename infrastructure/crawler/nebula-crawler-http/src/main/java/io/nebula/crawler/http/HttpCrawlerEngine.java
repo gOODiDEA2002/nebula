@@ -7,6 +7,7 @@ import io.nebula.crawler.core.ratelimit.CrawlerRateLimiter;
 import io.nebula.crawler.http.config.HttpCrawlerProperties;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
+import okio.Okio;
 import org.springframework.core.env.Environment;
 
 import javax.net.ssl.SSLContext;
@@ -14,6 +15,10 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.Locale;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
+import java.util.zip.InflaterInputStream;
 import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -272,7 +277,6 @@ public class HttpCrawlerEngine implements CrawlerEngine {
         builder.header("User-Agent", properties.getRandomUserAgent());
         builder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         builder.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-        builder.header("Accept-Encoding", "gzip, deflate");
         builder.header("Connection", "keep-alive");
 
         if (request.getHeaders() != null) {
@@ -306,7 +310,12 @@ public class HttpCrawlerEngine implements CrawlerEngine {
                 builder.get();
         }
 
-        return builder.build();
+        // 显式协商，避免透明解压在完整性校验前消费压缩流。
+        Request built = builder.build();
+        if (built.header("Accept-Encoding") == null && built.header("Range") == null) {
+            return built.newBuilder().header("Accept-Encoding", "gzip").build();
+        }
+        return built;
     }
 
     /**
@@ -364,20 +373,77 @@ public class HttpCrawlerEngine implements CrawlerEngine {
     private CrawlerResponse buildCrawlerResponse(CrawlerRequest request, Response response,
             long responseTime, Proxy proxy) throws IOException {
         ResponseBody body = response.body();
-        String content = body != null ? body.string() : null;
+        Headers headers = response.headers();
+        String content = null;
+        if (body != null) {
+            Response wire = response.networkResponse();
+            if (body.contentLength() == 0 || "HEAD".equals(response.request().method())
+                    || response.code() == 204 || response.code() == 304
+                    || (wire != null && "0".equals(wire.header("Content-Length")))) {
+                content = "";
+            } else {
+                List<String> encodings = (wire == null ? response : wire).headers("Content-Encoding");
+                if (encodings.size() > 1 || (!encodings.isEmpty() && encodings.getFirst().contains(","))) {
+                    throw new IOException("不支持多层 Content-Encoding: " + encodings);
+                }
+                String encoding = response.header("Content-Encoding", "identity");
+                if ("identity".equalsIgnoreCase(encoding)) {
+                    content = body.string();
+                } else {
+                    content = readEncodedBody(body, encoding);
+                    headers = headers.newBuilder().removeAll("Content-Encoding").removeAll("Content-Length").build();
+                }
+            }
+        }
 
         return CrawlerResponse.builder()
                 .requestId(request.getRequestId())
                 .url(request.getUrl())
                 .finalUrl(response.request().url().toString())
                 .statusCode(response.code())
-                .headers(response.headers().toMultimap())
+                .headers(headers.toMultimap())
                 .content(content)
                 .contentType(response.header("Content-Type"))
                 .responseTime(responseTime)
                 .success(response.isSuccessful())
                 .usedProxy(proxy)
                 .build();
+    }
+
+    private static final class StrictDeflateStream extends InflaterInputStream {
+        StrictDeflateStream(InputStream source) {
+            super(source);
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            int count = super.read(bytes, offset, length);
+            if (count == -1) {
+                if (inf.needsDictionary() || !inf.finished()) {
+                    throw new IOException("deflate 数据不完整或需要预置字典");
+                }
+                if (inf.getRemaining() != 0 || in.read() != -1) {
+                    throw new IOException("deflate 包含多余数据");
+                }
+            }
+            return count;
+        }
+    }
+
+    private String readEncodedBody(ResponseBody body, String encoding) throws IOException {
+        if (body.source().exhausted()) {
+            return "";
+        }
+        InputStream decoded = switch (encoding.trim().toLowerCase(Locale.ROOT)) {
+            case "gzip" -> GzipCompressorInputStream.builder().setInputStream(body.byteStream())
+                    .setDecompressConcatenated(true).get();
+            case "deflate" -> new StrictDeflateStream(body.byteStream());
+            default -> throw new IOException("不支持的 Content-Encoding: " + encoding);
+        };
+        // 继续使用 ResponseBody 的 BOM 和 Content-Type 字符集识别。
+        try (ResponseBody unpacked = ResponseBody.create(Okio.buffer(Okio.source(decoded)), body.contentType(), -1L)) {
+            return unpacked.string();
+        }
     }
 
     @Override

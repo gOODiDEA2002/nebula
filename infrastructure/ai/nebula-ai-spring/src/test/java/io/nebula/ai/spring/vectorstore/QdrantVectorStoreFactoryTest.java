@@ -29,11 +29,14 @@ class QdrantVectorStoreFactoryTest {
     void enabled_wrapsInMappingDecoratorWithGivenField() {
         VectorStore result = QdrantVectorStoreFactory.decorateWithIdMapping(
                 raw, true, "vector.example.com", "orig_doc_id");
+        VectorStore repeated = QdrantVectorStoreFactory.decorateWithIdMapping(
+                raw, true, "vector.example.com", "orig_doc_id");
 
-        assertThat(result).isInstanceOf(QdrantIdMappingVectorStore.class);
-        QdrantIdMappingVectorStore decorated = (QdrantIdMappingVectorStore) result;
-        assertThat(decorated.getDelegate()).isSameAs(raw);
-        assertThat(decorated.getOriginalDocIdField()).isEqualTo("orig_doc_id");
+        assertThat(java.util.List.of(result, repeated)).allSatisfy(store ->
+                assertThat(store).isInstanceOfSatisfying(QdrantIdMappingVectorStore.class, mapped -> {
+                    assertThat(mapped.getDelegate()).isSameAs(raw);
+                    assertThat(mapped.getOriginalDocIdField()).isEqualTo("orig_doc_id");
+                }));
     }
 
     @Test
@@ -51,22 +54,5 @@ class QdrantVectorStoreFactoryTest {
                 raw, true, "  ", "orig_doc_id"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("namespace-name");
-    }
-
-    @Test
-    void bothPaths_produceIdenticalDecorationForm() {
-        // 模拟「装配路径」与「重灌工厂路径」用同一套规则、同一输入装饰同一个 raw
-        VectorStore viaConfig = QdrantVectorStoreFactory.decorateWithIdMapping(
-                raw, true, "vector.example.com", "orig_doc_id");
-        VectorStore viaFactory = QdrantVectorStoreFactory.decorateWithIdMapping(
-                raw, true, "vector.example.com", "orig_doc_id");
-
-        assertThat(viaConfig).isInstanceOf(QdrantIdMappingVectorStore.class);
-        assertThat(viaFactory).isInstanceOf(QdrantIdMappingVectorStore.class);
-        QdrantIdMappingVectorStore a = (QdrantIdMappingVectorStore) viaConfig;
-        QdrantIdMappingVectorStore b = (QdrantIdMappingVectorStore) viaFactory;
-        // 装饰形态一致：同一被装饰对象、同一 payload 字段
-        assertThat(a.getDelegate()).isSameAs(b.getDelegate());
-        assertThat(a.getOriginalDocIdField()).isEqualTo(b.getOriginalDocIdField());
     }
 }

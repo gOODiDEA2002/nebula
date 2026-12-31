@@ -13,13 +13,12 @@ import org.springframework.transaction.annotation.Transactional;
 import io.nebula.core.common.exception.ValidationException;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /**
  * Nebula基础服务实现类
@@ -151,15 +150,8 @@ public class ServiceImpl<M extends BaseMapper<T>, T>
         if (entityList == null || entityList.isEmpty()) {
             return true;
         }
-        try {
-            // 简化实现，使用标准批量插入
-            boolean result = saveBatch(entityList);
-            log.debug("批量插入完成, size: {}", entityList.size());
-            return result;
-        } catch (Exception e) {
-            log.error("批量插入失败, size: {}", entityList.size(), e);
-            throw e;
-        }
+        DuplicateSkippingInsert.execute(getSqlSessionFactory().getConfiguration(), entityList, getBaseMapper()::insert);
+        return true;
     }
     
     @Override
@@ -195,31 +187,15 @@ public class ServiceImpl<M extends BaseMapper<T>, T>
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean removeByIdPhysical(Serializable id) {
-        try {
-            // 简化实现，使用标准删除
-            boolean result = removeById(id);
-            log.debug("删除完成, ID: {}", id);
-            return result;
-        } catch (Exception e) {
-            log.error("删除失败, ID: {}", id, e);
-            throw e;
-        }
+        return baseMapper.deleteByIdPhysical(id) > 0;
     }
-    
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean removePhysical(Wrapper<T> queryWrapper) {
-        try {
-            // 简化实现，使用标准删除
-            boolean result = remove(queryWrapper);
-            log.debug("根据条件删除完成");
-            return result;
-        } catch (Exception e) {
-            log.error("根据条件删除失败", e);
-            throw e;
-        }
+        return baseMapper.deletePhysical(queryWrapper) > 0;
     }
-    
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public <R> R executeInTransaction(Function<IService<T>, R> action) {
@@ -234,30 +210,26 @@ public class ServiceImpl<M extends BaseMapper<T>, T>
     @Override
     @Transactional(rollbackFor = Exception.class)
     public <R> R batchProcess(Collection<T> entityList, int batchSize, Function<Collection<T>, R> processor) {
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("batchSize 必须大于 0");
+        }
         if (entityList == null || entityList.isEmpty()) {
             return processor.apply(List.of());
         }
-        
-        AtomicReference<R> result = new AtomicReference<>();
-        
-        try {
-            List<T> list = entityList.stream().collect(Collectors.toList());
-            for (int i = 0; i < list.size(); i += batchSize) {
-                int end = Math.min(i + batchSize, list.size());
-                List<T> batch = list.subList(i, end);
-                R batchResult = processor.apply(batch);
-                if (i == 0) {
-                    result.set(batchResult);
-                }
-                log.debug("批量处理进度: {}/{}", Math.min(i + batchSize, list.size()), list.size());
+        List<T> list = new ArrayList<>(entityList);
+        R first = null;
+        for (int start = 0; start < list.size(); ) {
+            int end = start + Math.min(batchSize, list.size() - start);
+            R result = processor.apply(list.subList(start, end));
+            if (start == 0) {
+                first = result;
             }
-            return result.get();
-        } catch (Exception e) {
-            log.error("批量处理失败, size: {}, batchSize: {}", entityList.size(), batchSize, e);
-            throw e;
+            log.debug("批量处理进度: {}/{}", end, list.size());
+            start = end;
         }
+        return first;
     }
-    
+
     @Override
     public Class<T> getEntityClass() {
         return super.getEntityClass();

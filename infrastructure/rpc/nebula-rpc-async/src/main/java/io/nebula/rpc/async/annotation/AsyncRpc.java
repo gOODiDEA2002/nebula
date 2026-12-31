@@ -23,17 +23,17 @@ import java.lang.annotation.*;
 public @interface AsyncRpc {
     
     /**
-     * 执行超时时间（秒），0表示不限制
+     * 从执行开始计算的总时限（秒），含重试与等待。0 表示不限制，超时不能保证远端已撤销。
      */
     long timeout() default 0;
     
     /**
-     * 是否自动重试
+     * 仅自动重试能确认请求尚未发出的瞬时故障
      */
     boolean retry() default false;
     
     /**
-     * 最大重试次数
+     * 首次尝试之外的最大重试次数，不得为负数
      */
     int maxRetries() default 3;
 }

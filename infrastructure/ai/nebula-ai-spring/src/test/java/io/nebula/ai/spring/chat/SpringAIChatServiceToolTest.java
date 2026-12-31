@@ -58,7 +58,6 @@ class SpringAIChatServiceToolTest {
         chatService.chat(requestWithTools("auto"));
 
         OpenAiChatOptions options = (OpenAiChatOptions) chatModel.lastCall().getOptions();
-        assertThat(options).isNotNull();
         assertThat(options.getToolCallbacks()).hasSize(1);
 
         org.springframework.ai.tool.definition.ToolDefinition definition =

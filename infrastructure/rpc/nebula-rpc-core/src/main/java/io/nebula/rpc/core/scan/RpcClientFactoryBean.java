@@ -8,11 +8,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
 import org.springframework.util.StringUtils;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.Callable;
@@ -177,17 +180,17 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
             }
 
             // 检查是否有@AsyncRpc注解
-            boolean isAsync = false;
+            Annotation async = null;
             try {
                 Class<?> asyncRpcClass = Class.forName("io.nebula.rpc.async.annotation.AsyncRpc");
-                isAsync = method.isAnnotationPresent((Class) asyncRpcClass);
+                async = method.getAnnotation(asyncRpcClass.asSubclass(Annotation.class));
             } catch (ClassNotFoundException e) {
                 // AsyncRpc类不存在，忽略
             }
 
             // 如果是异步RPC调用，使用AsyncRpcExecutionManager处理
-            if (isAsync) {
-                return handleAsyncRpcCall(method, args);
+            if (async != null) {
+                return handleAsyncRpcCall(method, args, async);
             }
 
             // 同步RPC调用（原有逻辑）
@@ -201,68 +204,41 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
          * 会自动查找去掉 "Async" 后缀的同步方法进行调用。
          * 这样服务端只需实现同步方法，客户端可以使用异步调用。
          */
-        private Object handleAsyncRpcCall(Method method, Object[] args) throws Exception {
-            log.debug("检测到@AsyncRpc注解，执行异步RPC调用: {}.{}",
-                    interfaceClass.getSimpleName(), method.getName());
-
+        private Object handleAsyncRpcCall(Method method, Object[] args, Annotation async) throws Throwable {
+            Object manager;
             try {
-                // 获取AsyncRpcExecutionManager
-                Object executionManager = applicationContext.getBean(
-                        "asyncRpcExecutionManager");
-
-                // 查找同步方法：如果方法名以 Async 结尾，尝试查找同步版本
-                final Method targetMethod = findSyncMethod(method);
-                
-                if (targetMethod != method) {
-                    log.debug("异步方法 {} 映射到同步方法 {}", 
-                            method.getName(), targetMethod.getName());
+                manager = applicationContext.getBean("asyncRpcExecutionManager");
+            } catch (NoSuchBeanDefinitionException missing) {
+                if (!"asyncRpcExecutionManager".equals(missing.getBeanName())) {
+                    throw missing;
                 }
-
-                // 创建同步调用的Callable，包装Throwable为RuntimeException
-                Callable<Object> callable = () -> {
-                    try {
-                        return handleSyncRpcCallWithMethod(targetMethod, args);
-                    } catch (Throwable t) {
-                        throw new RuntimeException("RPC调用失败", t);
-                    }
-                };
-
-                // 调用submitAsync方法
-                Method submitAsyncMethod = executionManager.getClass().getMethod(
-                        "submitAsync", Class.class, Method.class, Object[].class, Callable.class);
-
-                Object execution = submitAsyncMethod.invoke(
-                        executionManager, interfaceClass, method, args, callable);
-
-                // 构造AsyncRpcResult返回
-                Class<?> asyncRpcResultClass = Class.forName(
-                        "io.nebula.rpc.async.execution.AsyncRpcResult");
-                Method pendingMethod = asyncRpcResultClass.getMethod(
-                        "pending", String.class);
-
-                // 从execution中获取executionId
-                Method getExecutionIdMethod = execution.getClass().getMethod("getExecutionId");
-                String executionId = (String) getExecutionIdMethod.invoke(execution);
-
-                return pendingMethod.invoke(null, executionId);
-
-            } catch (BeansException e) {
-                log.warn("AsyncRpcExecutionManager未找到，降级为同步调用: {}", e.getMessage());
-                try {
-                    return handleSyncRpcCall(method, args);
-                } catch (Throwable t) {
-                    throw new RuntimeException("RPC调用失败", t);
+                Class<?> annotation = async.annotationType();
+                if ((long) annotation.getMethod("timeout").invoke(async) != 0
+                        || (boolean) annotation.getMethod("retry").invoke(async)
+                        || (int) annotation.getMethod("maxRetries").invoke(async) < 0) {
+                    throw new IllegalStateException("异步 RPC 超时或重试需要配置 asyncRpcExecutionManager", missing);
                 }
-            } catch (Exception e) {
-                log.warn("异步RPC执行失败，降级为同步调用: {}", e.getMessage());
-                try {
-                    return handleSyncRpcCall(method, args);
-                } catch (Throwable t) {
-                    throw new RuntimeException("RPC调用失败", t);
-                }
+                log.warn("未配置异步 RPC 管理器，降级为同步调用: {}", method.getName());
+                return handleSyncRpcCall(method, args);
+            }
+
+            Method targetMethod = findSyncMethod(method);
+            // 只有发现或传输层能够判定请求未发出，代理不得根据业务异常链推断可重试性。
+            Callable<Object> callable = () -> handleSyncRpcCall(targetMethod, args);
+            Method submit = manager.getClass().getMethod(
+                    "submitAsync", Class.class, Method.class, Object[].class, Callable.class);
+            Method pending = Class.forName("io.nebula.rpc.async.execution.AsyncRpcResult")
+                    .getMethod("pending", String.class);
+            // 提交可能已经生效，后续任何异常都不能再次发起 RPC。
+            try {
+                Object execution = submit.invoke(manager, interfaceClass, method, args, callable);
+                Object id = execution.getClass().getMethod("getExecutionId").invoke(execution);
+                return pending.invoke(null, id);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
             }
         }
-        
+
         /**
          * 查找同步方法
          * 
@@ -296,38 +272,7 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
             }
         }
         
-        /**
-         * 处理同步RPC调用（指定方法版本）
-         * 
-         * 与 handleSyncRpcCall 类似，但使用指定的方法而非原始方法
-         */
-        private Object handleSyncRpcCallWithMethod(Method method, Object[] args) throws Throwable {
-            // 延迟获取RpcClient实例
-            io.nebula.rpc.core.client.RpcClient client = getRpcClient();
-
-            if (client == null) {
-                throw new IllegalStateException(
-                        "未找到RpcClient实例，请确保已正确配置RPC客户端");
-            }
-
-            String serviceName = getServiceName();
-
-            log.debug("执行RPC调用: service={}, method={}", serviceName, method.getName());
-
-            try {
-                if (StringUtils.hasText(serviceName)) {
-                    RpcContextHolder.setServiceName(serviceName);
-                }
-                return client.call(interfaceClass, method.getName(), args);
-            } finally {
-                RpcContextHolder.clear();
-            }
-        }
-
-        /**
-         * 处理同步RPC调用（原有逻辑）
-         */
-        private Object handleSyncRpcCall(Method method, Object[] args) throws Throwable {
+        private Object handleSyncRpcCall(Method method, Object[] args) {
             // 延迟获取RpcClient实例（此时所有Bean都已初始化）
             io.nebula.rpc.core.client.RpcClient client = getRpcClient();
 
@@ -343,15 +288,18 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
             // 执行RPC调用
             log.debug("执行RPC调用: service={}, method={}", serviceName, method.getName());
 
-            // 设置服务名到 ThreadLocal，供 ServiceDiscoveryRpcClient 使用
+            String previous = RpcContextHolder.getServiceName();
             try {
                 if (StringUtils.hasText(serviceName)) {
                     RpcContextHolder.setServiceName(serviceName);
                 }
-                return client.call(interfaceClass, method.getName(), args);
+                return client.callWithMethod(interfaceClass, method, args);
             } finally {
-                // 清理 ThreadLocal
-                RpcContextHolder.clear();
+                if (previous == null) {
+                    RpcContextHolder.clear();
+                } else {
+                    RpcContextHolder.setServiceName(previous);
+                }
             }
         }
 

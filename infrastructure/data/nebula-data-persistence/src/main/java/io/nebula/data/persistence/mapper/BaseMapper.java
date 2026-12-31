@@ -18,6 +18,12 @@ import java.util.Optional;
  */
 public interface BaseMapper<T> extends com.baomidou.mybatisplus.core.mapper.BaseMapper<T> {
     
+    /** 按映射主键物理删除，包括已逻辑删除的行。 */
+    int deleteByIdPhysical(@Param("id") Serializable id);
+
+    /** 按非空实体条件和 Wrapper 表达式物理删除。 */
+    int deletePhysical(@Param("ew") Wrapper<T> queryWrapper);
+
     /**
      * 根据条件查询单个实体（Optional包装）
      * 

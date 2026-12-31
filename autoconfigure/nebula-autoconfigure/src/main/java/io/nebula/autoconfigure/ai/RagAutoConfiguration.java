@@ -591,6 +591,7 @@ public class RagAutoConfiguration {
         @ConditionalOnMissingBean(IndexingPipeline.class)
         IndexingPipeline indexingPipeline(ObjectProvider<StructureParser> parsers,
                                           ObjectProvider<IndexSink> sinks,
+                                          ObjectProvider<ReindexTarget> targets,
                                           IndexStateRepository stateRepository,
                                           IndexPlanner indexPlanner,
                                           RagProperties properties) {
@@ -604,8 +605,10 @@ public class RagAutoConfiguration {
             log.info("配置 Nebula IndexingPipeline - 解析器: {}, 写目标: {}",
                     parserList.stream().map(StructureParser::format).toList(),
                     sinkList.stream().map(IndexSink::name).toList());
+            List<ReindexTarget> reindexTargets = properties.getIndexing().getReindex().isEnabled()
+                    ? targets.orderedStream().toList() : List.of();
             return new IndexingPipeline(parserList, packOptions, sinkList, stateRepository,
-                    indexPlanner);
+                    indexPlanner, reindexTargets, properties.getIndexing().targetPolicy());
         }
     }
 
@@ -797,9 +800,9 @@ public class RagAutoConfiguration {
             packOptions.setCodeSummaryToContent(chunking.isCodeSummary());
             log.info("配置 Nebula ReindexPipeline - 切换目标: {}, switch-order: {}, keep-generations: {}",
                     targets.stream().map(ReindexTarget::name).toList(), reindex.getSwitchOrder(),
-                    reindex.getKeepGenerations());
+                    reindex.getKeepGenerations(), true, properties.getIndexing().targetPolicy());
             return new ReindexPipeline(source, targets, stateRepository, planner, parsers, packOptions,
-                    reindex.getKeepGenerations());
+                    reindex.getKeepGenerations(), true, properties.getIndexing().targetPolicy());
         }
 
         /**

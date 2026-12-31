@@ -18,26 +18,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TaskResultTest {
 
     /**
-     * 测试构建基本结果
-     */
-    @Test
-    void testBuildBasicResult() {
-        // 构建结果
-        TaskResult result = TaskResult.builder()
-                .taskId("task-001")
-                .taskName("test-task")
-                .success(true)
-                .message("执行成功")
-                .build();
-        
-        // 验证结果
-        assertThat(result.getTaskId()).isEqualTo("task-001");
-        assertThat(result.getTaskName()).isEqualTo("test-task");
-        assertThat(result.isSuccess()).isTrue();
-        assertThat(result.getMessage()).isEqualTo("执行成功");
-    }
-
-    /**
      * 测试构建成功结果（简单方式）
      */
     @Test
@@ -191,10 +171,15 @@ class TaskResultTest {
                 .taskId("task-001")
                 .taskName("test-task")
                 .success(true)
+                .message("执行成功")
                 .startTime(startTime)
                 .endTime(endTime)
                 .build();
         
+        assertThat(result.getTaskId()).isEqualTo("task-001");
+        assertThat(result.getTaskName()).isEqualTo("test-task");
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(result.getMessage()).isEqualTo("执行成功");
         // 验证自动计算的执行时间（5秒 = 5000毫秒）
         assertThat(result.getDuration()).isEqualTo(5000L);
     }

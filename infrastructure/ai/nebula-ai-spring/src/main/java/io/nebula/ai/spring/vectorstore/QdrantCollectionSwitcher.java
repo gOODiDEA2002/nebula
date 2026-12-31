@@ -68,19 +68,30 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
 
     @Override
     public void prepare(String physicalName) {
+        validateTarget(physicalName);
+        if (!exists(physicalName)) {
+            createExclusive(physicalName);
+        }
+    }
+
+    private void validateTarget(String physicalName) {
         requireNotAlias(physicalName);
         if (vectorDimension <= 0) {
             throw new IllegalStateException(
                     "nebula.ai.rag.indexing.reindex.vector-dimension 必须显式配 >0 才能建向量集合 "
                             + physicalName + "; 不从旧集合推断维度(换模型换维度是重灌的典型动因)");
         }
-        boolean exists = await(client.collectionExistsAsync(physicalName), physicalName);
-        if (!exists) {
-            VectorParams params = VectorParams.newBuilder()
-                    .setSize(vectorDimension)
-                    .setDistance(distance)
-                    .build();
-            await(client.createCollectionAsync(physicalName, params), physicalName);
+    }
+
+    @Override
+    public void createExclusive(String physicalName) {
+        validateTarget(physicalName);
+        VectorParams params = VectorParams.newBuilder()
+                .setSize(vectorDimension)
+                .setDistance(distance)
+                .build();
+        if (!await(client.createCollectionAsync(physicalName, params), physicalName).getResult()) {
+            throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
         }
     }
 
@@ -108,7 +119,9 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
                         .setAliasName(logicalName)
                         .build())
                 .build());
-        await(client.updateAliasesAsync(operations), physicalName);
+        if (!await(client.updateAliasesAsync(operations), physicalName).getResult()) {
+            throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
+        }
     }
 
     @Override
@@ -129,7 +142,9 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
             throw new IllegalStateException("拒绝删除向量集合 " + physicalName
                     + ": 仍被别名指向 " + pointingAliases);
         }
-        await(client.deleteCollectionAsync(physicalName), physicalName);
+        if (!await(client.deleteCollectionAsync(physicalName), physicalName).getResult()) {
+            throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
+        }
     }
 
     private void requireNotAlias(String physicalName) {

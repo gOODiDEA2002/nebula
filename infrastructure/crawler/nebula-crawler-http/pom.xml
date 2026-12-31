@@ -17,6 +17,18 @@
     <description>基于OkHttp的HTTP爬虫实现</description>
     
     <dependencies>
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+            <version>1.28.0</version>
+        </dependency>
+
+        <!-- 解码器使用 BoundedInputStream.builder，避免组合 starter 传入旧版 Commons IO。 -->
+        <dependency>
+            <groupId>commons-io</groupId>
+            <artifactId>commons-io</artifactId>
+        </dependency>
+
         <!-- Nebula Crawler Core -->
         <dependency>
             <groupId>com.nebula-projects</groupId>
@@ -28,7 +40,6 @@
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>
             <artifactId>okhttp</artifactId>
-            <version>4.12.0</version>
         </dependency>
         
         <!-- Jsoup HTML解析 -->

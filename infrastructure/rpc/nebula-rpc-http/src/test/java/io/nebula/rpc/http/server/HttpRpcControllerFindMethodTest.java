@@ -23,7 +23,6 @@ class HttpRpcControllerFindMethodTest {
     @Test
     void matchesByDeclaredTypeName() {
         Method m = controller.findMethod(Svc.class, "greet", new String[]{"java.lang.String"});
-        assertThat(m).isNotNull();
         assertThat(m.getName()).isEqualTo("greet");
     }
 
@@ -31,7 +30,6 @@ class HttpRpcControllerFindMethodTest {
     void fallsBackByNameAndCountForRuntimeConcreteType() {
         // 客户端发送运行时具体类型 ArrayList，声明为 List：类型名不等，靠名称+参数数量兜底
         Method m = controller.findMethod(Svc.class, "process", new String[]{"java.util.ArrayList"});
-        assertThat(m).isNotNull();
         assertThat(m.getName()).isEqualTo("process");
     }
 
@@ -40,7 +38,6 @@ class HttpRpcControllerFindMethodTest {
         // 恶意/不存在的类名不应触发类加载(不抛 ClassNotFoundException)，且仍按名称+数量解析
         assertThatCode(() -> {
             Method m = controller.findMethod(Svc.class, "greet", new String[]{"evil.NonExistent$Gadget"});
-            assertThat(m).isNotNull();
             assertThat(m.getName()).isEqualTo("greet");
         }).doesNotThrowAnyException();
     }

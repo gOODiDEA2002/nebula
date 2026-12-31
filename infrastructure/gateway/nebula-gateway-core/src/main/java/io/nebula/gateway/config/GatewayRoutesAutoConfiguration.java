@@ -14,8 +14,10 @@ import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
 
 import jakarta.annotation.PostConstruct;
 import java.net.URI;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -31,6 +33,7 @@ import java.util.stream.Collectors;
 @ConditionalOnProperty(prefix = "nebula.gateway", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class GatewayRoutesAutoConfiguration {
 
+    private final Set<String> discoveryServiceIds = new HashSet<>();
     private final GatewayProperties nebulaGatewayProperties;
     private final org.springframework.cloud.gateway.config.GatewayProperties springGatewayProperties;
 
@@ -49,6 +52,11 @@ public class GatewayRoutesAutoConfiguration {
         log.info("Nebula Gateway 路由配置完成，共 {} 条路由", springGatewayProperties.getRoutes().size());
     }
 
+    /** 仅包含本配置实际生成的动态服务，手工 lb:// 路由继续采用原有实例来源。 */
+    public Set<String> getDiscoveryServiceIds() {
+        return Set.copyOf(discoveryServiceIds);
+    }
+
     private void configureHttpProxyRoutes() {
         GatewayProperties.HttpProxyConfig httpConfig = nebulaGatewayProperties.getHttp();
         if (!httpConfig.isEnabled() || httpConfig.getServices().isEmpty()) {
@@ -56,11 +64,18 @@ public class GatewayRoutesAutoConfiguration {
             return;
         }
 
+        Set<String> existingIds = springGatewayProperties.getRoutes().stream()
+                .map(RouteDefinition::getId).collect(Collectors.toSet());
+        List<GatewayProperties.RouteDefinition> definitions = nebulaGatewayProperties.getRoutes().getDefinitions();
+        if (definitions != null) {
+            definitions.forEach(definition -> existingIds.add(definition.getId()));
+        }
         for (Map.Entry<String, GatewayProperties.HttpServiceConfig> entry : httpConfig.getServices().entrySet()) {
             String serviceName = entry.getKey();
             GatewayProperties.HttpServiceConfig serviceConfig = entry.getValue();
             
-            if (!serviceConfig.isEnabled()) {
+            String routeId = "nebula-http-" + serviceName;
+            if (!serviceConfig.isEnabled() || existingIds.contains(routeId)) {
                 continue;
             }
             
@@ -70,11 +85,11 @@ public class GatewayRoutesAutoConfiguration {
                 continue;
             }
             
-            String targetUri = determineTargetUri(serviceName, serviceConfig, httpConfig.isUseDiscovery());
+            URI targetUri = resolveTargetUri(serviceName, serviceConfig, httpConfig.isUseDiscovery());
             
             RouteDefinition route = new RouteDefinition();
-            route.setId("nebula-http-" + serviceName);
-            route.setUri(URI.create(targetUri));
+            route.setId(routeId);
+            route.setUri(targetUri);
             route.setOrder(0);
             
             PredicateDefinition pathPredicate = new PredicateDefinition();
@@ -85,38 +100,26 @@ public class GatewayRoutesAutoConfiguration {
             }
             route.setPredicates(List.of(pathPredicate));
             
-            boolean exists = springGatewayProperties.getRoutes().stream()
-                    .anyMatch(r -> route.getId().equals(r.getId()));
-            if (!exists) {
-                springGatewayProperties.getRoutes().add(route);
-                log.info("配置 HTTP 代理路由: {} -> {}, paths={}", serviceName, targetUri, apiPaths);
-            }
+            springGatewayProperties.getRoutes().add(route);
+            log.info("配置 HTTP 代理路由: {} -> {}, paths={}", serviceName, targetUri, apiPaths);
         }
     }
-    
-    /**
-     * 确定目标 URI
-     * <p>
-     * 优先级：
-     * 1. 静态地址配置（直连）
-     * 2. lb:// 协议（通过 Spring Cloud LoadBalancer 动态路由 + Nebula ServiceDiscovery 适配）
-     */
-    private String determineTargetUri(String serviceName, 
-                                       GatewayProperties.HttpServiceConfig serviceConfig,
-                                       boolean useDiscovery) {
-        if (serviceConfig.getAddress() != null && !serviceConfig.getAddress().isEmpty()) {
-            return serviceConfig.getAddress();
+
+    private URI resolveTargetUri(String serviceName, GatewayProperties.HttpServiceConfig serviceConfig,
+                                 boolean useDiscovery) {
+        String address = serviceConfig.getAddress();
+        if (address != null && !address.isBlank()) {
+            return URI.create(address.trim());
         }
-        
-        if (useDiscovery) {
-            String targetServiceName = serviceConfig.getServiceName() != null 
-                    ? serviceConfig.getServiceName() 
-                    : serviceName;
-            return "lb://" + targetServiceName;
+        if (!useDiscovery) {
+            throw new IllegalStateException("服务 " + serviceName + " 缺少 nebula.gateway.http.services."
+                    + serviceName + ".address，且 nebula.gateway.http.use-discovery=false");
         }
-        
-        log.warn("服务 {} 无法确定目标 URI（未配置静态地址且未启用服务发现）", serviceName);
-        return "no://op";
+        String target = serviceConfig.getServiceName();
+        String serviceId = target == null || target.isBlank() ? serviceName : target.trim();
+        URI uri = URI.create("lb://" + serviceId);
+        discoveryServiceIds.add(serviceId);
+        return uri;
     }
 
     /**

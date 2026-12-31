@@ -32,7 +32,6 @@ class MicrometerRagMetricsTest {
 
         Timer timer = registry.find(MicrometerRagMetrics.STAGE_TIMER)
                 .tag("stage", "rerank").tag("outcome", "success").timer();
-        assertThat(timer).isNotNull();
         assertThat(timer.count()).isEqualTo(1);
         assertThat(timer.totalTime(TimeUnit.NANOSECONDS)).isEqualTo(1_000_000L);
     }
@@ -43,7 +42,6 @@ class MicrometerRagMetricsTest {
 
         Timer timer = registry.find(MicrometerRagMetrics.QUERY_TIMER)
                 .tag("degraded", "true").tag("reason", "no-document").timer();
-        assertThat(timer).isNotNull();
         assertThat(timer.count()).isEqualTo(1);
     }
 
@@ -54,7 +52,6 @@ class MicrometerRagMetricsTest {
 
         Counter counter = registry.find(MicrometerRagMetrics.RERANK_PASSTHROUGH_COUNTER)
                 .tag("reason", "timeout").counter();
-        assertThat(counter).isNotNull();
         assertThat(counter.count()).isEqualTo(2.0);
     }
 

@@ -69,7 +69,6 @@ class RedisLockManagerTest {
         
         Lock lock = lockManager.getLock(lockKey);
         
-        assertThat(lock).isNotNull();
         assertThat(lock).isInstanceOf(RedisLock.class);
         assertThat(lock.getKey()).isEqualTo(lockKey);
         verify(redissonClient).getLock(lockKey);
@@ -115,22 +114,13 @@ class RedisLockManagerTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Lock key cannot be null or empty");
     }
-    
-    @Test
-    void testGetReadWriteLock() {
-        String lockKey = "test:rw:lock";
-        
-        ReadWriteLock rwLock = lockManager.getReadWriteLock(lockKey);
-        
-        assertThat(rwLock).isNotNull();
-        verify(redissonClient).getReadWriteLock(lockKey);
-    }
-    
+
     @Test
     void testGetReadWriteLockMultipleCalls() {
         String lockKey = "test:rw:cache";
 
         ReadWriteLock rwLock1 = lockManager.getReadWriteLock(lockKey);
+        verify(redissonClient).getReadWriteLock(lockKey);
         ReadWriteLock rwLock2 = lockManager.getReadWriteLock(lockKey);
 
         assertThat(rwLock1).isNotNull();

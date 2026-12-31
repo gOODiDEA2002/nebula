@@ -70,12 +70,36 @@ public class RedisMessageSerializer {
      * @return 消息对象
      */
     public <T> Message<T> deserialize(String json, Class<T> payloadType) {
+        if (payloadType == null || payloadType == Object.class) {
+            return deserialize(json);
+        }
         try {
             return objectMapper.readValue(json,
                     objectMapper.getTypeFactory().constructParametricType(Message.class, payloadType));
         } catch (JacksonException e) {
             throw new MessageSerializationException("消息反序列化失败: payloadType=" + payloadType.getName(), e);
         }
+    }
+
+    /**
+     * 仅标签订阅使用。先读取消息信封，匹配后才转换业务载荷。
+     * 返回 null 表示本订阅明确过滤，信封或业务载荷损坏则抛出异常。
+     */
+    public <T> Message<T> deserializeTagged(String json, Class<T> payloadType, String tag) {
+        // Void 跳过载荷。匹配后直接从原文解码，避免中间浮点数丢失精度和小数位数。
+        Message<Void> envelope = deserialize(json, Void.class);
+        if (envelope == null || envelope.getTopic() == null || envelope.getTopic().isBlank()) {
+            throw new IllegalArgumentException("标签订阅消息缺少主题");
+        }
+        String actual = envelope.getTag();
+        if (actual == null || actual.isBlank()) {
+            actual = envelope.getHeaders().get("tag");
+        }
+        if (!"*".equals(tag) && !tag.equals(actual)) {
+            return null;
+        }
+
+        return deserialize(json, payloadType);
     }
 
     /**

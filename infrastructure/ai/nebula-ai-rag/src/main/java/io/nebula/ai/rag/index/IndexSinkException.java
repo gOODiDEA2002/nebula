@@ -3,7 +3,7 @@ package io.nebula.ai.rag.index;
 import java.util.List;
 
 /**
- * Sink 写入部分失败异常（J8）
+ * Sink 索引操作失败异常（J8）
  * <p>
  * 携带已成功的块 ID 清单，便于上层重入时对齐「哪些已经落库」。
  *
@@ -33,7 +33,7 @@ public class IndexSinkException extends RuntimeException {
         return docId;
     }
 
-    /** 已成功写入的块 ID 清单 */
+    /** 已确认成功的块 ID 清单 */
     public List<String> getSucceededIds() {
         return succeededIds;
     }
