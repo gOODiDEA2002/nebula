@@ -16,9 +16,12 @@ import io.qdrant.client.grpc.Common;
 import io.qdrant.client.grpc.JsonWithInt.Value;
 import io.qdrant.client.grpc.Points;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.document.DocumentMetadata;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingOptions;
+import org.springframework.ai.model.EmbeddingUtils;
 import org.springframework.ai.observation.conventions.VectorStoreProvider;
+import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.observation.VectorStoreObservationContext;
 import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 
@@ -315,6 +318,22 @@ final class NativeQdrantVectorStore extends QdrantVectorStore implements NativeV
             builder.addMust(condition(key, value)).addMustNot(condition(key + "[]", value));
         });
         return builder.build();
+    }
+
+    List<Document> searchText(SearchRequest request, Map<String, Object> filter) {
+        var conditions = where(filter);
+        var vector = embeddingModel.embed(request.getQuery());
+        var query = Points.SearchPoints.newBuilder().setCollectionName(collection)
+                .addAllVector(EmbeddingUtils.toList(vector)).setLimit(request.getTopK())
+                .setScoreThreshold((float) request.getSimilarityThreshold()).setFilter(conditions)
+                .setWithPayload(WithPayloadSelectorFactory.enable(true)).build();
+        return await(client.searchAsync(query)).stream().map(point -> {
+            var metadata = unpack(point.getPayloadMap());
+            var text = (String) metadata.remove(DEFAULT_CONTENT_FIELD_NAME);
+            metadata.put(DocumentMetadata.DISTANCE.value(), 1f - point.getScore());
+            return Document.builder().id(point.getId().getUuid()).text(text).metadata(metadata)
+                    .score((double) point.getScore()).build();
+        }).toList();
     }
 
     @Override

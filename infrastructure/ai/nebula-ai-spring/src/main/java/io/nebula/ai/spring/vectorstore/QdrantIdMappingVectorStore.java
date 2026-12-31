@@ -153,7 +153,7 @@ public class QdrantIdMappingVectorStore implements VectorStore, InitializingBean
         return id;
     }
 
-    private Document restoreDocId(Document document) {
+    Document restoreDocId(Document document) {
         return document.mutate().id(verifiedId(document.getId(), document.getMetadata())).build();
     }
 }

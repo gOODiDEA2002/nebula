@@ -3,6 +3,7 @@ package io.nebula.ai.spring.vectorstore;
 import io.nebula.ai.core.embedding.EmbeddingService;
 import io.nebula.ai.core.exception.VectorStoreException;
 import io.nebula.ai.core.model.Document;
+import io.nebula.ai.core.model.SearchRequest;
 import io.nebula.ai.rag.chunking.DocumentChunk;
 import io.nebula.ai.rag.index.IndexSinkException;
 import io.nebula.ai.rag.index.VectorStoreIndexSink;
@@ -254,6 +255,93 @@ class NativeVectorStoreIntegrationTest {
         }
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_CHROMA_URL", matches = ".+")
+    void chromaTextFilterMatchesNativeOperations() throws Exception {
+        var api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
+        var store = new NativeChromaVectorStore(api, model, collection, true);
+        store.afterPropertiesSet();
+        try {
+            checkTextFilters(service(store), () -> clearInvocations(api),
+                    () -> verify(api).queryCollection(anyString(), anyString(), anyString(), any()));
+        } finally {
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
+    void qdrantTextFilterMatchesNativeOperations() throws Exception {
+        int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
+        try (var client = spy(new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false).build()))) {
+            var service = service(QdrantVectorStoreFactory.create(client, model, collection, false,
+                    true, "integration.nebula", "source_id"));
+            service.createCollection(4);
+            try {
+                checkTextFilters(service, () -> clearInvocations(client),
+                        () -> verify(client).searchAsync(any(Points.SearchPoints.class)));
+                assertThat(service.search("q", 2, Map.of("large", "9007199254740993")).getDocumentIds())
+                        .containsExactly("text");
+                assertThat(service.search("q", 2, Map.of("large", 9007199254740993L)).getDocumentIds()).isEmpty();
+                clearInvocations(model);
+                assertThatThrownBy(() -> service.search("q", 2, Map.of("a.b", "x")))
+                        .isInstanceOf(VectorStoreException.class);
+                verifyNoInteractions(model);
+            } finally {
+                client.deleteCollectionAsync(collection).get();
+            }
+        }
+    }
+
+    private void checkTextFilters(SpringAIVectorStoreService service, Runnable resetClient, Runnable verifyQuery) {
+        when(model.embed(anyString())).thenReturn(new float[]{1, 0, 0, 0});
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0.3f, 0, 0}))
+                .thenReturn(List.of(new float[]{1, 0, 0, 0}));
+        String label = "O'Brien\\文档\"";
+        service.add(Document.simple("typed", "原生").withMetadata(Map.of(
+                "revision", 7, "live", true, "price", 2.5, "label", label)));
+        service.add(Document.simple("text", "字符串").withMetadata(Map.of(
+                "revision", "7", "live", "true", "price", "2.5", "large", 9007199254740993L)));
+
+        var all = service.search("q", 2, Map.of());
+        assertThat(all.getDocumentIds()).containsExactly("text", "typed");
+        var expected = all.getDocuments().getLast();
+        clearInvocations(model);
+        resetClient.run();
+        var hit = service.search("q", 1, Map.of("revision", 7));
+        assertThat(hit.getDocumentIds()).containsExactly("typed");
+        verify(model).embed("q");
+        verifyQuery.run();
+        assertThat(hit.getQuery()).isEqualTo("q");
+        assertThat(hit.getFirst().getContent()).isEqualTo("原生");
+        assertThat(hit.getFirst().getMetadata()).isEqualTo(expected.getMetadata());
+        assertThat(hit.getFirst().getScore()).isEqualTo(expected.getScore());
+
+        for (var filter : List.<Map<String, Object>>of(Map.of("revision", 7L), Map.of("live", true),
+                Map.of("price", 2.5), Map.of("price", 2.5f), Map.of("label", label, "live", true))) {
+            checkMatches(service, filter, "typed");
+        }
+        for (var filter : List.<Map<String, Object>>of(Map.of("revision", "7"), Map.of("live", "true"),
+                Map.of("price", "2.5"))) {
+            checkMatches(service, filter, "text");
+        }
+        checkMatches(service, Map.of("revision", 7, "live", "true"));
+        var request = SearchRequest.builder().query("q").topK(2).filter(Map.of("live", true));
+        assertThat(service.searchAsync(request.build()).join().getDocumentIds()).containsExactly("typed");
+        for (double threshold : List.of(expected.getScore(), Math.nextUp(expected.getScore()), 0.99)) {
+            var control = service.search("q", 2, threshold).getDocumentIds().stream().filter("typed"::equals).toList();
+            assertThat(service.search(request.similarityThreshold(threshold).build()).getDocumentIds()).isEqualTo(control);
+        }
+        assertThat(service.deleteByFilter(Map.of("revision", 7))).isOne();
+        assertThat(service.search("q", 2).getDocumentIds()).containsExactly("text");
+    }
+
+    private void checkMatches(SpringAIVectorStoreService service, Map<String, Object> filter, String... ids) {
+        assertThat(service.search("q", 2, filter).getDocumentIds()).containsExactly(ids);
+        assertThat(service.searchByVector(List.of(1d, 0d, 0d, 0d), 2, filter).getDocumentIds()).containsExactly(ids);
+        assertThat(service.count(filter)).isEqualTo(ids.length);
+    }
+
     private SpringAIVectorStoreService service(VectorStore store) {
         var properties = new VectorStoreProperties();
         properties.setBatchSize(256);
@@ -314,6 +402,9 @@ class NativeVectorStoreIntegrationTest {
         service.update(Document.simple("number", "数字").withMetadata(Map.of("value", 11)));
         service.update(Document.simple("string", "字符串").withMetadata(Map.of("value", "11")));
 
+        clearInvocations(model);
+        when(model.embed("q")).thenReturn(new float[]{0, 1, 0, 0});
+        assertThat(service.search("q", 5, Map.of("tag", "x")).getDocumentIds()).containsExactly("scalar");
         clearInvocations(model);
         assertThat(service.count(Map.of("tag", "x"))).isOne();
         assertThat(service.count(Map.of("value", 11L))).isOne();
@@ -454,6 +545,8 @@ class NativeVectorStoreIntegrationTest {
                 when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
                 assertThat(service.update(Document.simple(upper, "fixed"))).isTrue();
                 assertThat(service.searchByVector(List.of(1d, 0d, 0d, 0d), 1).getDocumentIds()).containsExactly(upper);
+                when(model.embed("q")).thenReturn(new float[]{1, 0, 0, 0});
+                assertThat(service.search("q", 1, Map.of("nebula_id", upper)).getDocumentIds()).containsExactly(upper);
                 assertThat(service.exists(lower)).isTrue();
                 assertThat(service.getAll(List.of(lower, upper, lower))).extracting(Document::getId)
                         .containsExactly(lower, upper, lower);
@@ -551,6 +644,8 @@ class NativeVectorStoreIntegrationTest {
                 client.upsertAsync(collection, List.of(conflict)).get();
                 var before = client.retrieveAsync(collection, point, true, true, null).get();
                 assertThatThrownBy(() -> service.search("原文", 1)).hasMessageContaining("身份冲突");
+                assertThatThrownBy(() -> service.search("原文", 1, Map.of("nebula_id", "other")))
+                        .hasMessageContaining("身份冲突");
                 assertThatThrownBy(() -> service.searchByVector(List.of(1d, 0d, 0d, 0d), 1)).hasMessageContaining("身份冲突");
                 assertThatThrownBy(() -> service.get(id)).hasMessageContaining("身份冲突");
                 clearInvocations(model);

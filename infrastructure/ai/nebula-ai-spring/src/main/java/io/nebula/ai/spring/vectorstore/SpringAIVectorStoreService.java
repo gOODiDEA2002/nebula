@@ -10,6 +10,7 @@ import io.nebula.ai.core.vectorstore.VectorStoreService;
 import io.nebula.ai.spring.config.VectorStoreProperties;
 
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -549,14 +550,9 @@ public class SpringAIVectorStoreService implements VectorStoreService, CheckedBa
                     .topK(request.getTopK())
                     .similarityThreshold(request.getSimilarityThreshold());
 
-            // 添加过滤条件
-            if (request.hasFilter()) {
-                String filterExpression = buildFilterExpression(request.getFilter());
-                springRequestBuilder.filterExpression(filterExpression);
-            }
-
-            org.springframework.ai.vectorstore.SearchRequest springRequest = springRequestBuilder.build();
-            List<org.springframework.ai.document.Document> results = vectorStore.similaritySearch(springRequest);
+            var filter = validatedFilter(request.getFilter());
+            var results = filter.isEmpty() ? vectorStore.similaritySearch(springRequestBuilder.build())
+                    : searchFiltered(springRequestBuilder, filter);
 
             return convertToNebulaSearchResult(results, request.getQuery());
 
@@ -768,16 +764,22 @@ public class SpringAIVectorStoreService implements VectorStoreService, CheckedBa
         return 0.0;
     }
 
-    /**
-     * 构建过滤表达式
-     */
-    private String buildFilterExpression(Map<String, Object> filter) {
-        return filter.entrySet().stream()
-                .map(entry -> {
-                    String value = String.valueOf(entry.getValue()).replace("'", "\\'");
-                    return entry.getKey() + " == '" + value + "'";
-                })
-                .collect(Collectors.joining(" AND "));
+    private List<org.springframework.ai.document.Document> searchFiltered(
+            org.springframework.ai.vectorstore.SearchRequest.Builder builder, Map<String, Object> filter) {
+        // 内置后端与计数、删除共用原生条件。Spring AI 2.0 的 Qdrant 等值转换不支持布尔值和小数。
+        if (nativeStore instanceof NativeQdrantVectorStore qdrant) {
+            var documents = qdrant.searchText(builder.build(), filter);
+            return mapping == null ? documents : documents.stream().map(mapping::restoreDocId).toList();
+        }
+        if (nativeStore instanceof NativeChromaVectorStore chroma) {
+            return chroma.searchText(builder.build(), filter);
+        }
+        var expression = filter.entrySet().stream()
+                .map(entry -> new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key(entry.getKey()), new Filter.Value(entry.getValue())))
+                .reduce((left, right) -> new Filter.Expression(Filter.ExpressionType.AND, left, right))
+                .orElseThrow();
+        return vectorStore.similaritySearch(builder.filterExpression(expression).build());
     }
     
     /**

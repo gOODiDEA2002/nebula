@@ -1,12 +1,14 @@
 package io.nebula.ai.spring.vectorstore;
 
 import io.nebula.ai.core.exception.VectorStoreException;
-import org.springframework.ai.chroma.vectorstore.ChromaApi;
 import org.springframework.ai.chroma.vectorstore.ChromaApi.QueryRequest.Include;
+import org.springframework.ai.chroma.vectorstore.ChromaApi;
 import org.springframework.ai.chroma.vectorstore.ChromaVectorStore;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.document.DocumentMetadata;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingOptions;
+import org.springframework.ai.vectorstore.SearchRequest;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -178,6 +180,25 @@ public final class NativeChromaVectorStore extends ChromaVectorStore implements 
                 .map(entry -> Map.<String, Object>of(entry.getKey(), Map.of("$eq", entry.getValue())))
                 .toList();
         return clauses.size() == 1 ? clauses.getFirst() : Map.of("$and", clauses);
+    }
+
+    List<Document> searchText(SearchRequest request, Map<String, Object> filter) {
+        var conditions = where(filter);
+        var vector = embeddingModel.embed(request.getQuery());
+        var query = new ChromaApi.QueryRequest(vector, request.getTopK(), conditions);
+        var response = api.queryCollection(TENANT, DATABASE, collectionId, query);
+        var documents = new ArrayList<Document>();
+        for (var hit : api.toEmbeddingResponseList(response)) {
+            // 与 Spring AI 2.0 一致，阈值按单精度比较，返回分数按双精度计算。
+            float distance = hit.distances().floatValue();
+            if (1f - distance >= request.getSimilarityThreshold()) {
+                var metadata = hit.metadata() == null ? new HashMap<String, Object>() : new HashMap<>(hit.metadata());
+                metadata.put(DocumentMetadata.DISTANCE.value(), distance);
+                documents.add(Document.builder().id(hit.id()).text(hit.document()).metadata(metadata)
+                        .score(1d - distance).build());
+            }
+        }
+        return documents;
     }
 
     @Override
