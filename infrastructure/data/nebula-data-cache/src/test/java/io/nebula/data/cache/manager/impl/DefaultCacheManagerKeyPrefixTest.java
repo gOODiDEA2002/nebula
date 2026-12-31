@@ -90,4 +90,34 @@ class DefaultCacheManagerKeyPrefixTest {
         verify(redisTemplate).scan(any(ScanOptions.class));
         verify(redisTemplate, never()).keys(anyString());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedOrOutOfScopeScanNeverDeletesAPartialResult() {
+        Cursor<String> cursor = mock(Cursor.class);
+        when(redisTemplate.scan(any(ScanOptions.class))).thenReturn(cursor);
+        when(cursor.hasNext()).thenReturn(true).thenThrow(new IllegalStateException("lost"));
+        when(cursor.next()).thenReturn("nebula:cache:x");
+        assertThatThrownBy(manager::clear).hasMessage("lost");
+        org.mockito.Mockito.doReturn(true, false).when(cursor).hasNext();
+        when(cursor.next()).thenReturn("another:cache:x");
+        assertThatThrownBy(manager::clear).isInstanceOf(IllegalStateException.class);
+        verify(redisTemplate, never()).delete(anyCollection());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void clearCountsOnlyConfirmedDeletesAndNeverRetries() {
+        Cursor<String> cursor = mock(Cursor.class);
+        when(redisTemplate.scan(any(ScanOptions.class))).thenReturn(cursor);
+        when(cursor.hasNext()).thenReturn(true, true, false, true, false, true, false);
+        when(cursor.next()).thenReturn("nebula:cache:a", "nebula:cache:b");
+        when(redisTemplate.delete(anyCollection())).thenReturn(1L).thenReturn(null)
+                .thenThrow(new IllegalStateException("lost ack"));
+        manager.clear();
+        assertThatThrownBy(manager::clear).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(manager::clear).hasMessage("lost ack");
+        org.assertj.core.api.Assertions.assertThat(manager.getStats().getEvictionCount()).isOne();
+        verify(redisTemplate, org.mockito.Mockito.times(3)).delete(anyCollection());
+    }
 }

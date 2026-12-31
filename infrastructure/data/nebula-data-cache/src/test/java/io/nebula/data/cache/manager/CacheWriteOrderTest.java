@@ -134,10 +134,12 @@ class CacheWriteOrderTest {
         assertThat(local.exists("k")).isFalse();
         if (action.equals("wait")) assertThat(caller.get()).isFalse();
         if (action.equals("cancel")) assertThat(caller).isCancelled();
+        local.set("k", "stale");
         var write = manager.setAsync("k", "new");
         write.cancel(false);
         release.complete(null);
-        assertThat(local.get("k", String.class)).contains("new");
+        // 两参数扩展没有传回实际期限，调用者取消后仍须驱逐旧值。
+        assertThat(local.exists("k")).isFalse();
         verify(notices, times(2)).publishEvict("k");
         verify(backend).deleteAsync("k");
         verify(backend).setAsync("k", "new");

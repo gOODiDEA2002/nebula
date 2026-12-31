@@ -549,4 +549,121 @@ class MultiLevelRedisIntegrationTest {
         assertThat(remote.exists("legacy")).isTrue();
         assertThat(first.exists("legacy")).isFalse();
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scope[1]:", "缓存*?", "end\\", "[]**", "normal:"})
+    void scanTreatsOnlyTheCallerPatternAsGlob(String suffix) {
+        var raw = new StringRedisTemplate(factory);
+        String scope = prefix + suffix;
+        String other = prefix + "scope1:x";
+        raw.opsForValue().set(other, "keep");
+        remote.setKeyPrefix(scope);
+        try {
+            remote.set("x", "a");
+            remote.set("y", "b");
+            assertThat(remote.keys("*")).containsExactlyInAnyOrder("x", "y");
+            assertThat(remote.scan("x*", 1)).containsExactly("x");
+            assertThat(remote.getStats().getSize()).isEqualTo(2);
+            cache.clear();
+            assertThat(raw.hasKey(scope + "x")).isFalse();
+            assertThat(raw.opsForValue().get(other)).isEqualTo("keep");
+        } finally {
+            remote.setKeyPrefix(prefix);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hash", "list", "set", "zset"})
+    void collectionSurvivesBothAnOlderAndANewerScalarLoad(String key) throws Exception {
+        var started = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var pending = CompletableFuture.supplyAsync(() -> cache.getOrSet(key, String.class, () -> {
+            started.complete(null);
+            release.orTimeout(5, TimeUnit.SECONDS).join();
+            return "late";
+        }));
+        started.get(5, TimeUnit.SECONDS);
+        try {
+            switch (key) {
+                case "hash" -> cache.hSet(key, "k", "v");
+                case "list" -> cache.lPush(key, "v");
+                case "set" -> cache.sAdd(key, "v");
+                case "zset" -> cache.zAdd(key, "v", 1);
+            }
+        } finally {
+            release.complete(null);
+        }
+        assertThat(pending.get(5, TimeUnit.SECONDS)).isEqualTo("late");
+        var raw = new StringRedisTemplate(factory);
+        assertThat(raw.type(prefix + key).code()).isEqualTo(key);
+        assertThat(cache.getOrSet(key, String.class, () -> "later")).isEqualTo("later");
+        assertThat(raw.type(prefix + key).code()).isEqualTo(key);
+        assertThat(first.exists(key)).isFalse();
+    }
+
+    @Test
+    void legacySetAndAsyncDoNotPublishUnverifiedCopies() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var writes = new AtomicInteger();
+        var extension = new DefaultCacheManager(template) {
+            @Override public void set(String key, Object value, Duration ttl) {
+                writes.incrementAndGet();
+                if (key.equals("fail")) throw new IllegalArgumentException("rejected");
+                if (!key.equals("skip")) super.set(key, "wrapped-" + value, ttl);
+            }
+            @Override public CompletableFuture<Void> setAsync(String key, Object value) {
+                super.set(key, value, Duration.ofMillis(300));
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        var manager = new MultiLevelCacheManager(first, extension);
+        var events = mock(CacheInvalidationBroadcaster.class);
+        manager.setInvalidationBroadcaster(events);
+        first.set("k", "old");
+        manager.set("k", "value");
+        assertThat(first.exists("k")).isFalse();
+        assertThat(manager.get("k", String.class)).contains("wrapped-value");
+        verify(events).publishEvict("k");
+        manager.set("skip", "value");
+        assertThat(manager.get("skip", String.class)).isEmpty();
+        assertThatThrownBy(() -> manager.set("fail", "value")).hasCauseInstanceOf(IllegalArgumentException.class);
+        assertThat(manager.getOrSet("load", String.class, () -> "v")).isEqualTo("v");
+        assertThat(manager.get("load", String.class)).contains("wrapped-v");
+        assertThat(writes).hasValue(4);
+        manager.setAsync("k", "brief").join();
+        assertThat(first.exists("k")).isFalse();
+        assertThat(remote.getWithTtl("k", String.class).ttlMillis()).isBetween(1L, 300L);
+        assertThat(manager.get("k", String.class)).contains("brief");
+        await().atMost(Duration.ofSeconds(3)).until(() -> !remote.exists("k"));
+        assertThat(manager.get("k", String.class)).isEmpty();
+    }
+
+    @Test
+    void customReadCannotBeBypassedByLocalHitsOrBackfill() {
+        var template = new RedisTemplate<String, Object>();
+        backend(factory, template);
+        var extension = new DefaultCacheManager(template) {
+            @Override public <T> java.util.Optional<T> get(String key, Class<T> type) {
+                return key.equals("hidden") ? java.util.Optional.empty()
+                        : java.util.Optional.of(type.cast("decoded"));
+            }
+        };
+        extension.setKeyPrefix(prefix);
+        var manager = new MultiLevelCacheManager(first, extension, config);
+        remote.set("hidden", "raw");
+        remote.set("shown", "raw");
+        first.set("hidden", "previous");
+        for (boolean writeBack : new boolean[]{true, false}) {
+            config.setL1WriteBackEnabled(writeBack);
+            assertThat(manager.get("hidden", String.class)).isEmpty();
+            assertThat(manager.getAsync("shown", String.class).join()).contains("decoded");
+            assertThat(manager.getOrSet("shown", String.class, () -> "unexpected")).isEqualTo("decoded");
+            assertThat(first.exists("shown")).isFalse();
+        }
+        manager.set("shown", "new");
+        assertThat(first.exists("shown")).isFalse();
+        assertThat(manager.get("shown", String.class)).contains("decoded");
+    }
 }

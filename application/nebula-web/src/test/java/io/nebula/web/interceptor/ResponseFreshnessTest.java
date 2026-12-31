@@ -156,14 +156,18 @@ class ResponseFreshnessTest {
         };
         var unchanged = new DefaultCacheKeyGenerator("unchanged") {};
         CacheKeyGenerator custom = request -> "fixed";
-        CacheKeyGenerator declared = new CacheKeyGenerator() {
+        class Independent implements CacheKeyGenerator {
             public String generateKey(jakarta.servlet.http.HttpServletRequest request) {
                 return "custom-" + full.generateKey(request);
             }
             public boolean includesHeader(String name) { return full.includesHeader(name); }
+        }
+        var declared = new Independent();
+        var stale = new Independent() {
+            public String generateKey(jakarta.servlet.http.HttpServletRequest request) { return "wrong"; }
         };
         try {
-            for (var keys : java.util.List.of(full, partial, custom, declared, explicit, unchanged, legacy, inherited)) {
+            for (var keys : java.util.List.of(full, partial, custom, declared, explicit, unchanged, legacy, inherited, stale)) {
                 var interceptor = new ResponseCacheInterceptor(cache, keys, config);
                 for (String lang : new String[]{"en", "fr", "en"}) {
                     var request = new MockHttpServletRequest("GET", "/");
@@ -188,6 +192,11 @@ class ResponseFreshnessTest {
                 }
             }
             var request = new MockHttpServletRequest("GET", "/");
+            cache.put("wrong", new CachedResponse(200, java.util.Map.of("Vary", "Accept-Language"),
+                    new byte[]{1}, null, null), 60);
+            assertThat(new ResponseCacheInterceptor(cache, stale, config)
+                    .preHandle(request, new MockHttpServletResponse(), handler)).isTrue();
+            assertThat(cache.exists("wrong")).isFalse();
             String key = partial.generateKey(request);
             for (String vary : new String[]{"Accept-Language", "Accept,", "*", "X-Tenant"}) {
                 var old = new CachedResponse(200, java.util.Map.of("vArY", vary), new byte[]{1}, null, null);

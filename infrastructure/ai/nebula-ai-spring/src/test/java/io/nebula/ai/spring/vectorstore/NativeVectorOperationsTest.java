@@ -129,25 +129,93 @@ class NativeVectorOperationsTest {
         verify(client).upsertAsync(eq("generation-2"), anyList());
     }
 
+    private Points.RetrievedPoint stored(Points.PointStruct point) {
+        return Points.RetrievedPoint.newBuilder().setId(point.getId()).putAllPayload(point.getPayloadMap())
+                .setVectors(Points.VectorsOutput.newBuilder().setVector(Points.VectorOutput.newBuilder()
+                        .setDense(point.getVectors().getVector().getDense()))).build();
+    }
+
     @Test
     void acknowledgementLossRechecksTheExactWriteWithoutDeletingOrReplaying() {
         var saved = new AtomicReference<Points.RetrievedPoint>();
+        when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of()));
         when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
         when(client.upsertAsync(eq("test"), anyList())).thenAnswer(call -> {
             List<Points.PointStruct> points = call.getArgument(1);
-            var point = points.getFirst();
-            saved.compareAndSet(null, Points.RetrievedPoint.newBuilder()
-                    .setId(point.getId()).putAllPayload(point.getPayloadMap()).build());
+            saved.compareAndSet(null, stored(points.getFirst()));
             return Futures.immediateFailedFuture(new TimeoutException());
         });
-        when(client.retrieveAsync(eq("test"), anyList(), isNull()))
+        var doc = Document.simple("doc", "first").withMetadata(Map.of("revision", 7));
+        var id = PointIdFactory.id(UUID.fromString(mapper.toPointId(doc.getId())));
+        when(client.retrieveAsync(eq("test"), eq(id), eq(true), eq(true), isNull()))
                 .thenAnswer(call -> Futures.immediateFuture(List.of(saved.get())));
 
-        assertThat(service.update(Document.simple("doc", "first").withMetadata(Map.of("revision", 7)))).isTrue();
+        assertThat(service.update(doc)).isTrue();
+        var original = saved.get();
+        for (var wrong : List.of(original.toBuilder().clearVectors().build(),
+                original.toBuilder().setId(PointIdFactory.id(UUID.randomUUID())).build(),
+                original.toBuilder().putPayload("extra", ValueFactory.value(1)).build(),
+                original.toBuilder().putPayload("revision", ValueFactory.value("7")).build(),
+                original.toBuilder().putPayload("revision", ValueFactory.list(List.of(ValueFactory.value(7)))).build(),
+                original.toBuilder().setVectors(Points.VectorsOutput.newBuilder().setVector(
+                        Points.VectorOutput.newBuilder().setDense(Points.DenseVector.newBuilder().addData(1)))).build())) {
+            saved.set(wrong);
+            assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class)
+                    .hasMessageContaining("结果未知").hasRootCauseInstanceOf(TimeoutException.class);
+        }
+        saved.set(original);
         assertThatThrownBy(() -> service.update(Document.simple("doc", "second")))
                 .isInstanceOf(VectorStoreException.class).hasMessageContaining("结果未知");
-        verify(client, times(2)).upsertAsync(eq("test"), anyList());
+        verify(client, times(8)).upsertAsync(eq("test"), anyList());
+        verify(model, times(8)).embed(anyList(), any(), any());
         verify(client, never()).deleteAsync(anyString(), anyList());
+    }
+
+    @Test
+    void confirmedAndRefusedWritesNeverNeedToReadBackAndNonFiniteVectorsAreNotSent() {
+        when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of()));
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0}))
+                .thenReturn(List.of(new float[]{0, 1})).thenReturn(List.of(new float[]{Float.NaN, 0}));
+        when(client.upsertAsync(eq("test"), anyList())).thenReturn(Futures.immediateFuture(Points.UpdateResult
+                        .newBuilder().setStatus(Points.UpdateStatus.Completed).build()))
+                .thenReturn(Futures.immediateFuture(Points.UpdateResult.newBuilder()
+                        .setStatus(Points.UpdateStatus.ClockRejected).build()));
+        var doc = Document.simple("doc", "fixed");
+        assertThat(service.update(doc)).isTrue();
+        assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class)
+                .hasMessageContaining("更新向量文档失败").hasRootCauseMessage("Qdrant 拒绝更新: ClockRejected");
+        assertThatThrownBy(() -> service.update(doc)).isInstanceOf(VectorStoreException.class)
+                .hasRootCauseMessage("Qdrant 向量包含非有限值");
+        verify(client, times(2)).listAliasesAsync();
+        verify(client, times(2)).upsertAsync(eq("test"), anyList());
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void aliasSwitchAndReadErrorsCannotConfirmAnUncertainWrite() {
+        var first = AliasDescription.newBuilder().setAliasName("test").setCollectionName("first").build();
+        var next = first.toBuilder().setCollectionName("next").build();
+        when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of(first)))
+                .thenReturn(Futures.immediateFuture(List.of(next)));
+        var saved = new AtomicReference<Points.RetrievedPoint>();
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+        when(client.upsertAsync(eq("first"), anyList())).thenAnswer(call -> {
+            List<Points.PointStruct> points = call.getArgument(1);
+            saved.set(stored(points.getFirst()));
+            return Futures.immediateFuture(Points.UpdateResult.newBuilder()
+                    .setStatus(Points.UpdateStatus.WaitTimeout).build());
+        });
+        when(client.retrieveAsync(eq("first"), any(Common.PointId.class), eq(true), eq(true), isNull()))
+                .thenAnswer(call -> Futures.immediateFuture(List.of(saved.get())));
+        var doc = Document.simple("doc", "value");
+        assertThatThrownBy(() -> service.update(doc)).hasMessageContaining("结果未知")
+                .satisfies(e -> assertThat(e.getCause().getSuppressed()[0]).hasMessageContaining("目标集合已切换"));
+        when(client.upsertAsync(eq("next"), anyList())).thenReturn(Futures.immediateFailedFuture(new TimeoutException()));
+        when(client.retrieveAsync(eq("next"), any(Common.PointId.class), eq(true), eq(true), isNull()))
+                .thenReturn(Futures.immediateFailedFuture(new IllegalStateException("read failed")));
+        assertThatThrownBy(() -> service.update(doc)).hasMessageContaining("结果未知")
+                .hasRootCauseInstanceOf(TimeoutException.class)
+                .satisfies(e -> assertThat(e.getCause().getSuppressed()[0]).hasRootCauseMessage("read failed"));
     }
 
     @Test

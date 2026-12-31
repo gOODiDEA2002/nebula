@@ -15,8 +15,8 @@ import java.util.Set;
  * 对齐规则（详细设计 §2.2）：
  * <ul>
  *   <li>状态库没有 → toAdd；</li>
- *   <li>hash 变了，或任一必需 sink 未 DONE → toUpdate；</li>
- *   <li>hash 未变且全 sink DONE → 跳过；</li>
+ *   <li>hash 或格式变了、旧状态缺少格式，或任一必需 sink 未 DONE → toUpdate；</li>
+ *   <li>hash 和已记录格式均未变且全 sink DONE → 跳过；</li>
  *   <li>状态库有、快照没有 → toDelete（快照完整语义）。</li>
  * </ul>
  *
@@ -81,6 +81,8 @@ public class IndexPlanner {
                 toAdd.add(doc);
             } else if (state.getProgress() != null
                     || !Objects.equals(doc.getContentHash(), state.getContentHash())
+                    || state.getIndexedFormat() == null
+                    || !state.getIndexedFormat().equals(doc.getFormat())
                     || !allSinksDone(state, requiredSinkNames)) {
                 toUpdate.add(doc);
             }

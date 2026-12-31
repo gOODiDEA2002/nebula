@@ -201,27 +201,72 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
     }
 
     private Snapshot start(Submission task) {
-        synchronized (task) {
-            Snapshot pending = task.current;
-            if (pending == null || pending.execution().getStatus() != ExecutionStatus.PENDING) {
-                return null;
-            }
-            String id = pending.execution().getExecutionId();
-            if (!(storage instanceof ConditionalAsyncExecutionStorage)) {
-                try {
-                    AsyncRpcExecution found = storage.findById(id);
-                    if (found != null && found.getStatus() != ExecutionStatus.PENDING) {
-                        return null;
-                    }
-                } catch (RuntimeException e) {
-                    log.error("[AsyncRpc] 不能确认启动状态: executionId={}", id, e);
+        String id;
+        RuntimeException firstFailure = null;
+        int reads = 0;
+        while (true) {
+            synchronized (task) {
+                Snapshot pending = task.current;
+                if (pending == null || pending.execution().getStatus() != ExecutionStatus.PENDING) {
                     return null;
                 }
+                if (storage instanceof ConditionalAsyncExecutionStorage) {
+                    return markRunning(task, pending);
+                }
+                id = pending.execution().getExecutionId();
+                if (reads > 0 && startupStopped()) {
+                    break;
+                }
+                AsyncRpcExecution found = null;
+                reads++;
+                try {
+                    found = storage.findById(id);
+                } catch (RuntimeException e) {
+                    if (firstFailure == null) {
+                        firstFailure = e;
+                    }
+                }
+                if (found != null) {
+                    if (!id.equals(found.getExecutionId()) || found.getStatus() == null) {
+                        log.error("[AsyncRpc] 启动读取记录不匹配: executionId={}, stage=start-read, reads={}", id, reads, firstFailure);
+                        return null;
+                    }
+                    if (found.getStatus() != ExecutionStatus.PENDING) {
+                        return null;
+                    }
+                }
+                // 仅首次正常读空时允许沿用已保存的快照。出现异常后必须重新确认待执行状态。
+                if (firstFailure == null || (found != null && !startupStopped())) {
+                    return markRunning(task, pending);
+                }
             }
-            AsyncRpcExecution running = pending.execution().toBuilder()
-                    .status(ExecutionStatus.RUNNING).startTime(LocalDateTime.now()).build();
-            task.current = write(pending, running);
-            return task.current;
+            // 退避时释放任务锁，允许同一存储的其他管理器取消任务。
+            if (reads > RETRY_DELAYS_MS.length || startupStopped() || !pauseBeforeRetry(reads - 1)) {
+                break;
+            }
+        }
+        log.error("[AsyncRpc] 启动状态待核对: executionId={}, stage=start-read, reads={}", id, reads, firstFailure);
+        return null;
+    }
+
+    private boolean startupStopped() {
+        return timedCalls.isClosed() || Thread.currentThread().isInterrupted();
+    }
+
+    private Snapshot markRunning(Submission task, Snapshot pending) {
+        AsyncRpcExecution running = pending.execution().toBuilder()
+                .status(ExecutionStatus.RUNNING).startTime(LocalDateTime.now()).build();
+        task.current = write(pending, running);
+        return task.current;
+    }
+
+    private static boolean pauseBeforeRetry(int retry) {
+        try {
+            Thread.sleep(RETRY_DELAYS_MS[retry]);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -271,13 +316,8 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
             } catch (RuntimeException e) {
                 failure = e;
             }
-            if (attempt < RETRY_DELAYS_MS.length) {
-                try {
-                    Thread.sleep(RETRY_DELAYS_MS[attempt]);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
+            if (attempt < RETRY_DELAYS_MS.length && !pauseBeforeRetry(attempt)) {
+                break;
             }
         }
         String stage = update.getMetadata() == null ? "state-write"

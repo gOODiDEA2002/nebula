@@ -55,6 +55,7 @@ final class IndexStateFormat {
         DocIndexState probe = new DocIndexState(key);
         probe.setSchemaVersion(2);
         probe.setContentHash("hash");
+        probe.setIndexedFormat("markdown");
         probe.setGeneration(1);
         probe.setChunkIds(List.of("0"));
         probe.setSinkStatus(Map.of("sink", SinkStatus.PENDING));
@@ -65,6 +66,9 @@ final class IndexStateFormat {
         try {
             repository.save(key, probe.copy());
             DocIndexState read = repository.load(key).get(key);
+            if (read != null && !probe.getIndexedFormat().equals(read.getIndexedFormat())) {
+                throw new IllegalStateException("IndexStateRepository 未保存文档格式 indexedFormat，已停止写入");
+            }
             if (read == null || read.getSchemaVersion() != 2 || read.getGeneration() != 1
                     || !probe.getContentHash().equals(read.getContentHash())
                     || !probe.getChunkIds().equals(read.getChunkIds())

@@ -21,6 +21,10 @@ public class DocIndexState {
 
     private String contentHash;
 
+    /** 上次所有后端完成写入时采用的解析格式。旧文档和代际记录没有此字段。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String indexedFormat;
+
     private List<String> chunkIds;
 
     /** sinkName → DONE / PENDING */
@@ -76,6 +80,7 @@ public class DocIndexState {
     public DocIndexState copy() {
         DocIndexState copy = new DocIndexState(docId);
         copy.contentHash = contentHash;
+        copy.indexedFormat = indexedFormat;
         copy.chunkIds = chunkIds != null ? List.copyOf(chunkIds) : null;
         copy.sinkStatus = new LinkedHashMap<>(sinkStatus);
         copy.generation = generation;
@@ -92,6 +97,14 @@ public class DocIndexState {
 
     public void setDocId(String docId) {
         this.docId = docId;
+    }
+
+    public String getIndexedFormat() {
+        return indexedFormat;
+    }
+
+    public void setIndexedFormat(String indexedFormat) {
+        this.indexedFormat = indexedFormat;
     }
 
     public String getContentHash() {

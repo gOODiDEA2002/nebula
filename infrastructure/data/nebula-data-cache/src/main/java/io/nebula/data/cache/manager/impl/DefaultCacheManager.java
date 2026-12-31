@@ -42,7 +42,7 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
      * 缓存 key 前缀(命名空间)。所有 key 统一加此前缀存储，使 clear()/getSize() 能按前缀圈定范围，
      * 避免 KEYS "*" 误删/统计同库其他业务数据。由 CacheProperties.redis.keyPrefix 注入。
      */
-    private String keyPrefix = "nebula:cache:";
+    private volatile String keyPrefix = "nebula:cache:";
     private static final long SCAN_COUNT = 500;
 
     public void setKeyPrefix(String keyPrefix) {
@@ -58,19 +58,31 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     /**
      * 用 SCAN 游标(非阻塞)收集匹配 pattern 的 key，替代阻塞且危险的 KEYS。
      */
-    private Set<String> scanKeys(String pattern) {
+    private Set<String> scanKeys(String prefix, String pattern, boolean strict) {
+        StringBuilder match = new StringBuilder();
+        for (int i = 0; i < prefix.length(); i++) {
+            char ch = prefix.charAt(i);
+            if ("\\*?[]".indexOf(ch) >= 0) match.append('\\');
+            match.append(ch);
+        }
         Set<String> result = new HashSet<>();
-        ScanOptions options = ScanOptions.scanOptions().match(pattern).count(SCAN_COUNT).build();
+        ScanOptions options = ScanOptions.scanOptions().match(match.append(pattern).toString()).count(SCAN_COUNT).build();
         try (Cursor<String> cursor = redisTemplate.scan(options)) {
             while (cursor.hasNext()) {
-                result.add(cursor.next());
+                String key = cursor.next();
+                if (key.startsWith(prefix)) {
+                    result.add(key);
+                } else if (strict) {
+                    throw new IllegalStateException("Redis SCAN 返回了缓存前缀以外的键");
+                }
             }
-        } catch (Exception e) {
-            log.error("SCAN 失败: pattern={}", pattern, e);
+        } catch (RuntimeException e) {
+            if (strict) throw e;
+            log.error("SCAN 失败: pattern={}", match, e);
         }
         return result;
     }
-    
+
     @Override
     public void set(String key, Object value) {
         try {
@@ -723,11 +735,12 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     @Override
     public Set<String> keys(String pattern) {
         // 用 SCAN 游标替代阻塞的 KEYS；在缓存前缀命名空间内匹配调用方 pattern
-        Set<String> raw = scanKeys(buildKey(pattern));
+        String prefix = keyPrefix;
+        Set<String> raw = scanKeys(prefix, pattern, false);
         // 返回给调用方时剥去前缀，保持对外 key 视图一致
         Set<String> result = new HashSet<>(raw.size());
         for (String k : raw) {
-            result.add(k.startsWith(keyPrefix) ? k.substring(keyPrefix.length()) : k);
+            result.add(k.substring(prefix.length()));
         }
         return result;
     }
@@ -745,6 +758,15 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value, Duration ttl) {
         return CompletableFuture.runAsync(() -> setConfirmed(key, value, ttl));
+    }
+
+    /** 仅用于未命中后的自动回填，不能覆盖期间出现的其他值或结构化数据。 */
+    public boolean fillIfAbsent(String key, Object value, Duration ttl) {
+        String physical = buildKey(key);
+        var ops = redisTemplate.opsForValue();
+        Boolean result = ttl == null ? ops.setIfAbsent(physical, value) : ops.setIfAbsent(physical, value, ttl);
+        if (result == null) throw new IllegalStateException("Redis 未确认缓存回填结果");
+        return result;
     }
 
     /** 多级缓存和异步写入需要明确的 SET 结果，普通同步入口仍保留原有容错行为。 */
@@ -773,24 +795,20 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
     
     @Override
     public void clear() {
-        if (keyPrefix == null || keyPrefix.isBlank()) {
-            // 无前缀无法安全区分缓存 key 与业务 key，拒绝执行以免误删同库数据
+        String prefix = keyPrefix;
+        if (prefix.isBlank()) {
             log.error("未配置缓存 key 前缀，clear() 拒绝执行以避免误删同库其他业务数据");
             return;
         }
-        try {
-            // 仅 SCAN + 删除本前缀命名空间下的 key，绝不 KEYS "*" 清全库
-            Set<String> keys = scanKeys(keyPrefix + "*");
-            if (!keys.isEmpty()) {
-                redisTemplate.delete(keys);
-                evictionCount.add(keys.size());
-                log.info("清空缓存(前缀 {}): count={}", keyPrefix, keys.size());
-            }
-        } catch (Exception e) {
-            log.error("清空缓存失败", e);
-        }
+        // 严格扫描完成后才允许删除，避免把部分结果当作清空成功。
+        Set<String> keys = scanKeys(prefix, "*", true);
+        if (keys.isEmpty()) return;
+        Long deleted = redisTemplate.delete(keys);
+        if (deleted == null) throw new IllegalStateException("Redis 未确认清空结果");
+        evictionCount.add(deleted);
+        log.info("清空缓存(前缀 {}): count={}", prefix, deleted);
     }
-    
+
     @Override
     public CacheStats getStats() {
         return new DefaultCacheStats();
@@ -838,7 +856,7 @@ public class DefaultCacheManager implements CacheManager, AsyncTtlCache {
         public long getSize() {
             try {
                 // 仅统计本缓存前缀命名空间, 用 SCAN 而非阻塞 KEYS
-                return scanKeys(keyPrefix + "*").size();
+                return scanKeys(keyPrefix, "*", false).size();
             } catch (Exception e) {
                 log.error("获取缓存大小失败", e);
                 return 0;

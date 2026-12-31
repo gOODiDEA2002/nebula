@@ -382,23 +382,27 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         }
         var expected = convertToSpringDocument(document);
         if (backend instanceof NativeChromaVectorStore chroma) {
-            NativeChromaVectorStore.Replacement replacement;
-            try {
-                replacement = chroma.prepareReplacement(expected);
-            } catch (RuntimeException e) {
-                if (getRootCause(e) instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                throw new VectorStoreException("准备更新 Chroma 文档失败: " + document.getId(), e);
-            }
+            var replacement = prepare("Chroma", document.getId(), () -> chroma.prepareReplacement(expected));
             return updateOnce(document.getId(), replacement::write, replacement::matches, true);
         }
-        return updateOnce(document.getId(), () -> vectorStore.add(List.of(expected)), acknowledged -> {
-            Document actual = get(document.getId());
-            return actual != null && document.getContent().equals(actual.getContent())
-                    && expected.getMetadata().entrySet().stream().allMatch(entry ->
-                            sameValue(entry.getValue(), actual.getMetadata().get(entry.getKey())));
-        }, false);
+        if (backend instanceof NativeQdrantVectorStore qdrant) {
+            var replacement = prepare("Qdrant", document.getId(), () ->
+                    qdrant.prepareReplacement(mapping == null ? expected : mapping.toPointDocument(expected)));
+            return updateOnce(document.getId(), replacement::write, ignored -> replacement.matches(), false);
+        }
+        throw new VectorStoreException("向量后端不支持单文档更新");
+    }
+
+    // 模型调用本身也可能超时。只有真正发起了向量写入，才允许按点回读核验。
+    private <T> T prepare(String backend, String id, Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (RuntimeException e) {
+            if (getRootCause(e) instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new VectorStoreException("准备更新 " + backend + " 文档失败: " + id, e);
+        }
     }
 
     @FunctionalInterface
@@ -443,22 +447,15 @@ public class SpringAIVectorStoreService implements VectorStoreService {
         throw new VectorStoreException("向量文档更新后向量、内容或元数据不符: " + id);
     }
 
-    private static boolean sameValue(Object expected, Object actual) {
-        // Qdrant 返回的整型为 Long，写入端 Integer 与其表达同一个数值。
-        if (expected instanceof Integer number && actual instanceof Long stored) {
-            return number.longValue() == stored;
-        }
-        return Objects.equals(expected, actual);
-    }
-
     private static boolean unknownWriteResult(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof IOException || cause instanceof TimeoutException
+            if (cause instanceof NativeQdrantVectorStore.UnconfirmedWrite
+                    || cause instanceof IOException || cause instanceof TimeoutException
                     || cause instanceof org.springframework.web.client.HttpServerErrorException) {
                 return true;
             }
-            if (cause instanceof io.grpc.StatusRuntimeException rpc) {
-                return switch (rpc.getStatus().getCode()) {
+            if (cause instanceof io.grpc.StatusRuntimeException || cause instanceof io.grpc.StatusException) {
+                return switch (io.grpc.Status.fromThrowable(cause).getCode()) {
                     case UNKNOWN, CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE -> true;
                     default -> false;
                 };

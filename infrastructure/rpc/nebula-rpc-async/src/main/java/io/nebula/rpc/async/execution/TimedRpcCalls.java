@@ -16,7 +16,7 @@ import java.util.concurrent.TimeoutException;
 /** 限时调用独立于等待它的工作线程，避免线程池自阻塞和误中断 CallerRuns 的提交方。 */
 final class TimedRpcCalls implements AutoCloseable {
     private final int limit;
-    private final Map<FutureTask<?>, AsyncRpcInvocation<?>> active = new HashMap<>();
+    private final Map<AsyncRpcInvocation<?>, FutureTask<?>> active = new HashMap<>();
     private volatile boolean closed;
 
     TimedRpcCalls(Executor executor) {
@@ -27,6 +27,10 @@ final class TimedRpcCalls implements AutoCloseable {
         };
     }
 
+    boolean isClosed() {
+        return closed;
+    }
+
     void checkOpen() {
         if (closed) {
             throw new RejectedExecutionException("异步 RPC 执行管理器已关闭");
@@ -35,27 +39,34 @@ final class TimedRpcCalls implements AutoCloseable {
 
     <T> T invoke(AsyncRpcInvocation<T> invocation) throws Exception {
         var metadata = RpcContext.getAll();
-        var task = new FutureTask<>(invocation);
+        var task = new FutureTask<>(() -> {
+            try {
+                RpcContext.setAll(metadata);
+                return invocation.call();
+            } finally {
+                // 在 FutureTask 发布结果或异常前释放名额。取消不代表业务已经退出。
+                release(invocation);
+            }
+        });
         synchronized (active) {
             checkOpen();
             if (active.size() >= limit) {
                 throw new RejectedExecutionException("异步 RPC 限时调用并发名额已满");
             }
-            active.put(task, invocation);
+            active.put(invocation, task);
             try {
                 Thread.ofVirtual().name("async-rpc-call").start(() -> {
                     try {
-                        RpcContext.setAll(metadata);
                         task.run();
                     } finally {
-                        // cancel(true) 可能早于业务实际退出，不能在 Future.done() 中释放名额。
-                        synchronized (active) {
-                            active.remove(task);
+                        // 启动前被取消时，任务体不会执行。
+                        if (task.isCancelled()) {
+                            release(invocation);
                         }
                     }
                 });
             } catch (RuntimeException | Error failure) {
-                active.remove(task);
+                active.remove(invocation);
                 throw failure;
             }
         }
@@ -79,14 +90,22 @@ final class TimedRpcCalls implements AutoCloseable {
         }
     }
 
+    private void release(AsyncRpcInvocation<?> invocation) {
+        synchronized (active) {
+            active.remove(invocation);
+        }
+    }
+
     @Override
     public void close() {
+        Map<AsyncRpcInvocation<?>, FutureTask<?>> pending;
         synchronized (active) {
             closed = true;
-            active.forEach((task, invocation) -> {
-                invocation.cancel();
-                task.cancel(true);
-            });
+            pending = Map.copyOf(active);
         }
+        pending.forEach((invocation, task) -> {
+            invocation.cancel();
+            task.cancel(true);
+        });
     }
 }

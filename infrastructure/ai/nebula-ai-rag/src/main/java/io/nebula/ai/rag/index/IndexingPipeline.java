@@ -173,6 +173,7 @@ public class IndexingPipeline {
                 report.recordDeleted();
             } else {
                 state.setContentHash(doc.getContentHash());
+                state.setIndexedFormat(doc.getFormat());
                 state.setChunkIds(ids);
                 state.setGeneration(state.getGeneration() + 1);
                 state.setProgress(null);

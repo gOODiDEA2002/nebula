@@ -14,7 +14,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
-import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -45,6 +44,7 @@ public class MultiLevelCacheManager implements CacheManager {
     private final CacheManager l1Cache;    // 本地缓存（L1）
     private final CacheManager l2Cache;    // 远程缓存（L2）
     private final MultiLevelCacheConfig config;
+    private final BackendMethods methods;
     
     private final CacheWriteOrder<Load> writes = new CacheWriteOrder<>();
     // 按进入顺序保存本线程拥有的加载，末项是发起下一次嵌套调用的父加载。
@@ -119,6 +119,7 @@ public class MultiLevelCacheManager implements CacheManager {
         this.l1Cache = l1Cache;
         this.l2Cache = l2Cache;
         this.config = config;
+        this.methods = METHODS.get(l2Cache.getClass());
         Arrays.setAll(stripes, i -> new Stripe());
         
         log.info("MultiLevelCacheManager initialized with L1: {}, L2: {}", 
@@ -160,7 +161,20 @@ public class MultiLevelCacheManager implements CacheManager {
             if (config.isL2WriteEnabled()) {
                 try {
                     if (l2Cache instanceof DefaultCacheManager redis) {
-                        redis.setConfirmed(key, value, duration);
+                        if (!methods.confirmedWrite()) {
+                            // 旧扩展可能转换、拒绝或吞掉写入，不能直接发布调用方原值。
+                            redis.set(key, value, duration);
+                            invalidateCopies(key);
+                            return;
+                        }
+                        if (publication != null && methods.nativeFill()) {
+                            if (!redis.fillIfAbsent(key, value, duration)) {
+                                evictCopy(key);
+                                return;
+                            }
+                        } else {
+                            redis.setConfirmed(key, value, duration);
+                        }
                     } else {
                         l2Cache.set(key, value, duration);
                     }
@@ -200,7 +214,7 @@ public class MultiLevelCacheManager implements CacheManager {
         
         try {
             // 先从L1缓存获取
-            if (config.isL1ReadEnabled()) {
+            if (config.isL1ReadEnabled() && !requiresCustomRead()) {
                 Optional<T> l1Result = l1Cache.get(key, type);
                 if (l1Result.isPresent()) {
                     l1HitCount++;
@@ -233,10 +247,21 @@ public class MultiLevelCacheManager implements CacheManager {
         }
     }
     
+    private boolean requiresCustomRead() {
+        return config.isL2ReadEnabled() && !methods.snapshot();
+    }
+
     private <T> Optional<T> readRemote(String key, Class<T> type, boolean recovering) {
-        boolean writeBack = config.isL1ReadEnabled() && config.isL1WriteBackEnabled();
-        if (!(l2Cache instanceof DefaultCacheManager redis) || (!recovering && !writeBack)) {
+        boolean writeBack = config.isL1ReadEnabled() && config.isL1WriteBackEnabled() && methods.snapshot();
+        if (!(l2Cache instanceof DefaultCacheManager redis)) {
             return l2Cache.get(key, type);
+        }
+        if (recovering ? !methods.strictSnapshot() : !writeBack) {
+            Optional<T> value = redis.get(key, type);
+            if (recovering && value.isEmpty()) {
+                throw new IllegalStateException("自定义读取无法确认缓存未命中");
+            }
+            return value;
         }
         Stripe stripe = stripe(key);
         long version = stripe.version;
@@ -269,6 +294,10 @@ public class MultiLevelCacheManager implements CacheManager {
     }
 
     private void storeLocal(String key, Object value, Duration duration, long version, long start) {
+        if (requiresCustomRead()) {
+            evictCopy(key);
+            return;
+        }
         updateLocal(key, version, () -> {
             Duration ttl = getL1Duration(duration);
             if (config.isL2WriteEnabled() && duration != null) {
@@ -657,31 +686,31 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public long increment(String key) {
-        return changeCounter(key, () -> l2Cache.increment(key));
+        return changeRemote(key, () -> l2Cache.increment(key));
     }
     
     @Override
     public long increment(String key, long delta) {
-        return changeCounter(key, () -> l2Cache.increment(key, delta));
+        return changeRemote(key, () -> l2Cache.increment(key, delta));
     }
     
     @Override
     public long decrement(String key) {
-        return changeCounter(key, () -> l2Cache.decrement(key));
+        return changeRemote(key, () -> l2Cache.decrement(key));
     }
     
     @Override
     public long decrement(String key, long delta) {
-        return changeCounter(key, () -> l2Cache.decrement(key, delta));
+        return changeRemote(key, () -> l2Cache.decrement(key, delta));
     }
     
-    private long changeCounter(String key, LongSupplier operation) {
+    private <T> T changeRemote(String key, Supplier<T> operation) {
         try (var turn = writes.reserveMutation(key)) {
             turn.await();
             try {
-                return operation.getAsLong();
+                return operation.get();
             } finally {
-                // 0 可能是计数结果，也可能表示远端操作结果不明。两种情况都不能保留旧副本。
+                // 变更结果不明时也不能保留旧副本。
                 invalidateCopies(key);
             }
         }
@@ -691,22 +720,18 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public void hSet(String key, String field, Object value) {
-        l2Cache.hSet(key, field, value);
-        try {
-            evictLocal(key);
-        } finally {
-            broadcastEvict(key);
-        }
+        changeRemote(key, () -> {
+            l2Cache.hSet(key, field, value);
+            return null;
+        });
     }
     
     @Override
     public void hMSet(String key, Map<String, Object> fields) {
-        l2Cache.hMSet(key, fields);
-        try {
-            evictLocal(key);
-        } finally {
-            broadcastEvict(key);
-        }
+        changeRemote(key, () -> {
+            l2Cache.hMSet(key, fields);
+            return null;
+        });
     }
     
     @Override
@@ -721,13 +746,7 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public long hDelete(String key, String... fields) {
-        long result = l2Cache.hDelete(key, fields);
-        try {
-            evictLocal(key);
-        } finally {
-            broadcastEvict(key);
-        }
-        return result;
+        return changeRemote(key, () -> l2Cache.hDelete(key, fields));
     }
     
     @Override
@@ -747,29 +766,29 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public long hIncrement(String key, String field, long delta) {
-        return l2Cache.hIncrement(key, field, delta);
+        return changeRemote(key, () -> l2Cache.hIncrement(key, field, delta));
     }
     
     // ========== List操作（委托给L2缓存） ==========
     
     @Override
     public long lPush(String key, Object... values) {
-        return l2Cache.lPush(key, values);
+        return changeRemote(key, () -> l2Cache.lPush(key, values));
     }
     
     @Override
     public long rPush(String key, Object... values) {
-        return l2Cache.rPush(key, values);
+        return changeRemote(key, () -> l2Cache.rPush(key, values));
     }
     
     @Override
     public <T> Optional<T> lPop(String key, Class<T> type) {
-        return l2Cache.lPop(key, type);
+        return changeRemote(key, () -> l2Cache.lPop(key, type));
     }
     
     @Override
     public <T> Optional<T> rPop(String key, Class<T> type) {
-        return l2Cache.rPop(key, type);
+        return changeRemote(key, () -> l2Cache.rPop(key, type));
     }
     
     @Override
@@ -786,12 +805,12 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public long sAdd(String key, Object... values) {
-        return l2Cache.sAdd(key, values);
+        return changeRemote(key, () -> l2Cache.sAdd(key, values));
     }
     
     @Override
     public long sRem(String key, Object... values) {
-        return l2Cache.sRem(key, values);
+        return changeRemote(key, () -> l2Cache.sRem(key, values));
     }
     
     @Override
@@ -813,12 +832,12 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public boolean zAdd(String key, Object value, double score) {
-        return l2Cache.zAdd(key, value, score);
+        return changeRemote(key, () -> l2Cache.zAdd(key, value, score));
     }
     
     @Override
     public long zAdd(String key, Map<Object, Double> values) {
-        return l2Cache.zAdd(key, values);
+        return changeRemote(key, () -> l2Cache.zAdd(key, values));
     }
     
     @Override
@@ -860,40 +879,52 @@ public class MultiLevelCacheManager implements CacheManager {
     
     // ========== 异步操作 ==========
 
-    // Redis 基类新增 TTL 能力后，旧扩展可能只覆盖了两参数方法。由声明层级决定优先级，
-    // 不在 Redis 基类内部反向调用旧入口，否则旧扩展调用 super 时会递归。
-    private static final ClassValue<Boolean> USE_ASYNC_TTL = new ClassValue<>() {
+    // 新增的确认和快照方法不能越过旧子类的覆盖。每个入口独立判断其声明层级。
+    private record BackendMethods(boolean confirmedWrite, boolean nativeFill, boolean snapshot,
+                                  boolean strictSnapshot, boolean asyncTtl) {}
+
+    private static final ClassValue<BackendMethods> METHODS = new ClassValue<>() {
         @Override
-        protected Boolean computeValue(Class<?> type) {
-            if (java.lang.reflect.Proxy.isProxyClass(type)) {
-                return false;
-            }
-            Class<?> userClass = ClassUtils.getUserClass(type);
-            if (!DefaultCacheManager.class.isAssignableFrom(userClass)) {
-                return true;
+        protected BackendMethods computeValue(Class<?> type) {
+            Class<?> user = ClassUtils.getUserClass(type);
+            boolean timed = AsyncTtlCache.class.isAssignableFrom(user) && !java.lang.reflect.Proxy.isProxyClass(type);
+            if (!DefaultCacheManager.class.isAssignableFrom(user)) {
+                return new BackendMethods(false, false, true, false, timed);
             }
             try {
-                var legacy = userClass.getMethod("setAsync", String.class, Object.class);
-                var timed = userClass.getMethod("setAsync", String.class, Object.class, Duration.class);
-                return legacy.getDeclaringClass().isAssignableFrom(timed.getDeclaringClass());
-            } catch (NoSuchMethodException | SecurityException e) {
-                return false;
+                Class<?> writer = user.getMethod("set", String.class, Object.class, Duration.class).getDeclaringClass();
+                Class<?> confirmed = user.getMethod("setConfirmed", String.class, Object.class, Duration.class).getDeclaringClass();
+                Class<?> reader = user.getMethod("get", String.class, Class.class).getDeclaringClass();
+                Class<?> snapshot = user.getMethod("getWithTtl", String.class, Class.class).getDeclaringClass();
+                Class<?> strict = user.getMethod("getWithTtlConfirmed", String.class, Class.class).getDeclaringClass();
+                Class<?> legacy = user.getMethod("setAsync", String.class, Object.class).getDeclaringClass();
+                Class<?> async = user.getMethod("setAsync", String.class, Object.class, Duration.class).getDeclaringClass();
+                return new BackendMethods(writer.isAssignableFrom(confirmed), confirmed == DefaultCacheManager.class,
+                        reader.isAssignableFrom(snapshot), reader.isAssignableFrom(strict),
+                        timed && legacy.isAssignableFrom(async));
+            } catch (ReflectiveOperationException | SecurityException e) {
+                return new BackendMethods(false, false, false, false, false);
             }
         }
     };
-    
+
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
         checkBusinessValue(value);
         Duration ttl = config.getDefaultTtl();
+        boolean writeRemote = config.isL2WriteEnabled();
         return mutateAsync(key, () -> {
-            if (!config.isL2WriteEnabled()) {
+            if (!writeRemote) {
                 return CompletableFuture.completedFuture(null);
             }
-            return l2Cache instanceof AsyncTtlCache backend && USE_ASYNC_TTL.get(backend.getClass())
+            return l2Cache instanceof AsyncTtlCache backend && methods.asyncTtl()
                     ? backend.setAsync(key, value, ttl) : l2Cache.setAsync(key, value);
         }, (ignored, start) -> {
-            storeLocal(key, value, ttl, start.version(), start.nanos());
+            if (writeRemote && !methods.asyncTtl()) {
+                evictCopy(key);
+            } else {
+                storeLocal(key, value, ttl, start.version(), start.nanos());
+            }
             return null;
         });
     }

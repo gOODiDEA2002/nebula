@@ -144,4 +144,46 @@ class CacheCompatibilityTest {
         cache.clear();
         assertThat(local.get("k", String.class)).contains("old");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void confirmedOverridesStayInControlOfReadsAndWrites() {
+        RedisTemplate<String, Object> template = mock(RedisTemplate.class);
+        var calls = new AtomicInteger();
+        class Wrapped extends DefaultCacheManager {
+            Wrapped() { super(template); }
+            @Override public void set(String key, Object value, Duration ttl) { fail("legacy"); }
+            @Override public <T> java.util.Optional<T> get(String key, Class<T> type) {
+                throw new AssertionError("legacy");
+            }
+        }
+        var backend = new Wrapped() {
+            @Override public void setConfirmed(String key, Object value, Duration ttl) { calls.incrementAndGet(); }
+            @Override public <T> Snapshot<T> getWithTtl(String key, Class<T> type) {
+                return new Snapshot<>(java.util.Optional.of(type.cast("safe")), 10000);
+            }
+        };
+        var manager = new MultiLevelCacheManager(local, backend);
+        manager.set("k", "v");
+        assertThat(calls).hasValue(1);
+        assertThat(manager.get("other", String.class)).contains("safe");
+        verifyNoInteractions(template);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedClearInvalidatesCopiesWithoutHidingScanFailure() {
+        RedisTemplate<String, Object> template = mock(RedisTemplate.class);
+        var failure = new IllegalStateException("scan interrupted");
+        when(template.scan(any(org.springframework.data.redis.core.ScanOptions.class))).thenThrow(failure);
+        var manager = new MultiLevelCacheManager(local, new DefaultCacheManager(template));
+        var events = mock(io.nebula.data.cache.sync.CacheInvalidationBroadcaster.class);
+        manager.setInvalidationBroadcaster(events);
+        local.set("k", "stale");
+        assertThatThrownBy(manager::clear).hasCause(failure);
+        assertThat(local.exists("k")).isFalse();
+        verify(events).publishClear();
+        assertThatThrownBy(manager::clearL2).isSameAs(failure);
+        verify(template, never()).delete(anyCollection());
+    }
 }

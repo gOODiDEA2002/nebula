@@ -7,10 +7,13 @@ import io.nebula.ai.rag.chunking.DocumentChunk;
 import io.nebula.ai.rag.index.IndexSinkException;
 import io.nebula.ai.rag.index.VectorStoreIndexSink;
 import io.nebula.ai.spring.config.VectorStoreProperties;
+import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chroma.vectorstore.ChromaApi;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -201,6 +204,50 @@ class NativeVectorStoreIntegrationTest {
                 client.deleteCollectionAsync(collection + "-control").get();
             }
             assertThat(service.collectionExists()).isFalse();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @EnabledIfEnvironmentVariable(named = "NEBULA_TEST_QDRANT_PORT", matches = "[0-9]+")
+    void qdrantVerifiesOnlyExactVectorsAfterLostAcknowledgement(boolean mapped) throws Exception {
+        int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
+        try (var client = spy(new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false)
+                .withTimeout(Duration.ofSeconds(30)).build()))) {
+            var store = QdrantVectorStoreFactory.create(client, model, collection, false,
+                    mapped, "integration.nebula", "source_id");
+            var service = service(store);
+            service.createCollection(4);
+            try {
+                String id = mapped ? "original" : UUID.randomUUID().toString();
+                var doc = Document.simple(id, "fixed").withMetadata(Map.of("revision", 7, "long", 42L,
+                        "tags", List.of("a", "b"), "nested", Map.of("enabled", true, "data", new int[]{2, 3}),
+                        "value", 0.25f, "score", 0.75d));
+                var point = PointIdFactory.id(UUID.fromString(mapped
+                        ? new QdrantPointIdMapper("integration.nebula").toPointId(id) : id));
+                when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+                assertThat(service.add(doc)).isTrue();
+                var old = client.retrieveAsync(collection, point, true, true, null).get().getFirst();
+                assertThat(service.update(doc)).isTrue();
+                var updated = client.retrieveAsync(collection, point, true, true, null).get().getFirst();
+                assertThat(updated.getPayloadMap()).isEqualTo(old.getPayloadMap());
+                assertThat(updated.getVectors()).isEqualTo(old.getVectors());
+                clearInvocations(client, model);
+                when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{0, 1, 0, 0}))
+                        .thenReturn(List.of(new float[]{0, 1, 0, 0})).thenReturn(List.of(new float[]{0, 2, 0, 0}));
+                doThrow(new RuntimeException(new java.io.IOException("未发送"))).doAnswer(call -> {
+                    ((java.util.concurrent.Future<?>) call.callRealMethod()).get();
+                    throw new RuntimeException(new java.io.IOException("确认丢失"));
+                }).when(client).upsertAsync(eq(collection), anyList());
+                assertThatThrownBy(() -> service.update(doc)).hasMessageContaining("结果未知");
+                assertThat(service.update(doc)).isTrue();
+                assertThatThrownBy(() -> service.update(doc)).hasMessageContaining("结果未知");
+                verify(client, times(3)).upsertAsync(eq(collection), anyList());
+                verify(client, times(3)).retrieveAsync(eq(collection), eq(point), eq(true), eq(true), isNull());
+                verify(model, times(3)).embed(anyList(), any(), any());
+            } finally {
+                client.deleteCollectionAsync(collection).get();
+            }
         }
     }
 

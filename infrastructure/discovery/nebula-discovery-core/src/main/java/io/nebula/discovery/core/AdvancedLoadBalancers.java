@@ -49,30 +49,30 @@ class WeightedRoundRobinLoadBalancer implements LoadBalancer {
     private Round nextRound(List<ServiceInstance> instances, Round last) {
         // 只保存当轮的数值和位置，注册中心可原地修改实例。
         var nodes = LinkedHashMap.<InstanceKey, Score>newLinkedHashMap(instances.size());
-        boolean resume = last != null;
+        boolean weightsChanged = false;
+        long total = 0;
         int index = 0;
         for (ServiceInstance instance : instances) {
             if (instance.isAvailable()) {
                 var key = new InstanceKey(instance.getClusterName(), instance.getInstanceId(),
                         instance.getIp(), instance.getPort());
                 var score = new Score(Math.max(1, (int) instance.getWeight()), index);
-                if (resume) {
-                    Score previous = last.nodes.get(key);
-                    resume = previous != null && previous.weight == score.weight;
-                    if (resume) score.current = previous.current;
+                Score previous = last == null ? null : last.nodes.get(key);
+                if (previous != null) {
+                    weightsChanged |= previous.weight != score.weight;
+                    score.current = previous.current;
                 }
+                total += score.weight;
                 nodes.put(key, score);
             }
             index++;
         }
         if (nodes.isEmpty()) return null;
-        // 任一权重变化或成员退出都要丢弃整组旧分数，单纯换序则继续。
-        resume = resume && last.nodes.size() == nodes.size();
+        // 只有持续在线的节点改权时才重置。成员减少后历史分差最多保留一轮的额度。
+        boolean reset = weightsChanged || nodes.size() == 1;
         Score winner = null;
-        long total = 0;
         for (Score score : nodes.values()) {
-            score.current = score.weight + (resume ? score.current : 0L);
-            total += score.weight;
+            score.current = score.weight + (reset ? 0L : Math.clamp(score.current, -total, total));
             if (winner == null || score.current > winner.current) winner = score;
         }
         winner.current -= total;

@@ -99,4 +99,33 @@ class WeightedRoundRobinLoadBalancerTest {
                         .weight(weights[i]).healthy(true).enabled(true).build())
                 .toList();
     }
+
+    @Test
+    void flappingMemberDoesNotResetStablePeers() {
+        var nodes = pool("orders", "green", 1, 1, 1);
+        for (int changing : new int[]{2, 0, 1}) {
+            var strategy = new WeightedRoundRobinLoadBalancer();
+            var counts = new int[3];
+            for (int i = 0; i < 600; i++) {
+                nodes.get(changing).setHealthy(i % 2 == 0);
+                var winner = strategy.choose(nodes);
+                assertThat(winner.isAvailable()).isTrue();
+                counts[nodes.indexOf(winner)]++;
+            }
+            nodes.get(changing).setHealthy(true);
+            if (changing == 2) assertThat(counts).containsExactly(300, 200, 100);
+            for (int i = 0; i < 3; i++) {
+                if (i != changing) assertThat(counts[i]).isPositive();
+            }
+        }
+    }
+
+    @Test
+    void removalOfHeavyNodeBoundsHistoricalScores() {
+        var nodes = pool("orders", "green", 1000, 2, 1);
+        for (int i = 0; i < 160; i++) balancer.choose(nodes);
+        nodes.getFirst().setHealthy(false);
+        long hits = IntStream.range(0, 60).filter(i -> balancer.choose(nodes) == nodes.getLast()).count();
+        assertThat(hits).isBetween(19L, 21L);
+    }
 }

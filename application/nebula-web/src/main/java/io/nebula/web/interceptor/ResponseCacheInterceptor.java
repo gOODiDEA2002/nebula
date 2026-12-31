@@ -2,7 +2,6 @@ package io.nebula.web.interceptor;
 
 import io.nebula.web.autoconfigure.WebProperties;
 import io.nebula.web.cache.CacheKeyGenerator;
-import io.nebula.web.cache.DefaultCacheKeyGenerator;
 import io.nebula.web.cache.CachedResponse;
 import io.nebula.web.cache.ResponseCache;
 import io.nebula.web.cache.ResponseCacheable;
@@ -185,7 +184,6 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
     // 旧子类改写键算法后，父类声明的请求头可能已不在实际键中。
     private static boolean headerDeclarationApplies(CacheKeyGenerator generator) {
         if (java.lang.reflect.Proxy.isProxyClass(generator.getClass())) return false;
-        if (!(generator instanceof DefaultCacheKeyGenerator)) return true;
         Class<?> type = org.springframework.util.ClassUtils.getUserClass(generator);
         try {
             Class<?> algorithm = type.getMethod("generateKey", HttpServletRequest.class).getDeclaringClass();
