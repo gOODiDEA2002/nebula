@@ -55,8 +55,8 @@ final class StreamRecovery {
         return new Page((String) page.get(0), (Long) page.get(1), Long.valueOf(1).equals(page.get(2)), deliveries);
     }
 
-    <T> Message<T> decode(String stream, Delivery delivery, RedisMessageSerializer serializer) {
-        Message<T> message = serializer.deserialize(delivery.body());
+    <T> Message<T> decode(String stream, Delivery delivery, RedisMessageSerializer serializer, Class<T> payloadType) {
+        Message<T> message = serializer.deserialize(delivery.body(), payloadType);
         Map<String, String> headers = message.getHeaders();
         headers.put("_recordId", delivery.recordId());
         headers.put("_streamKey", stream);

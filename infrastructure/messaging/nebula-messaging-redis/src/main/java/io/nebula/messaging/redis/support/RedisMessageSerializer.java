@@ -70,6 +70,9 @@ public class RedisMessageSerializer {
      * @return 消息对象
      */
     public <T> Message<T> deserialize(String json, Class<T> payloadType) {
+        if (payloadType == null || payloadType == Object.class) {
+            return deserialize(json);
+        }
         try {
             return objectMapper.readValue(json,
                     objectMapper.getTypeFactory().constructParametricType(Message.class, payloadType));

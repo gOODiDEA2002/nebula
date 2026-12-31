@@ -121,6 +121,7 @@ class CreateIndexMappingTest {
     @SuppressWarnings("unchecked")
     private CreateIndexRequest captureRequest(IndexMapping mapping) throws Exception {
         CreateIndexResponse response = mock(CreateIndexResponse.class);
+        when(response.acknowledged()).thenReturn(true);
         when(indicesClient.create(any(Function.class))).thenReturn(response);
 
         searchService.createIndex("test-index", mapping);

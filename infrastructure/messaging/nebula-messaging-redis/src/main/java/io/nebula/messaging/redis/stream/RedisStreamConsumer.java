@@ -74,9 +74,9 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
     @Override
     public synchronized void subscribe(String topic, MessageHandler<T> handler) {
         StreamKeys keys = new StreamKeys(buildStreamKey(topic));
+        var info = new StreamSubscriptionInfo(topic, keys, handler);
         recovery.initialize(keys);
         unsubscribe(topic);
-        var info = new StreamSubscriptionInfo(topic, keys, handler);
         subscriptions.put(topic, info);
         try {
             if (!paused.get()) {
@@ -199,7 +199,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
 
     private void decode(String stream, Delivery delivery, List<Message<T>> messages) {
         try {
-            messages.add(recovery.decode(stream, delivery, serializer));
+            messages.add(recovery.decode(stream, delivery, serializer, null));
         } catch (RuntimeException e) {
             log.error("Stream 消息反序列化失败，保留待确认记录: stream={}, id={}", stream, delivery.recordId(), e);
         }
@@ -338,6 +338,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
         private final String topic;
         private final StreamKeys keys;
         private final MessageHandler<T> handler;
+        private final Class<T> payloadType;
         private final AtomicBoolean polling = new AtomicBoolean();
         private volatile Subscription subscription;
         private String cursor = "";
@@ -346,6 +347,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
             this.topic = topic;
             this.keys = keys;
             this.handler = handler;
+            this.payloadType = handler.getMessageType();
         }
 
         void listen() {
@@ -406,7 +408,7 @@ public class RedisStreamConsumer<T> implements MessageConsumer<T> {
             stats.incrementProcessing();
             long start = System.currentTimeMillis();
             try {
-                Message<T> message = recovery.decode(keys.stream(), delivery, serializer);
+                Message<T> message = recovery.decode(keys.stream(), delivery, serializer, payloadType);
                 handler.handle(message);
                 String disposition = message.getHeaders().get("_disposition");
                 if (disposition != null && !"ack".equals(disposition)) {

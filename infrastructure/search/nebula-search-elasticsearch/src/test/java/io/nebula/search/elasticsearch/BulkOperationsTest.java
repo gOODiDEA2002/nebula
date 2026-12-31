@@ -4,6 +4,7 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.ErrorCause;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
+import co.elastic.clients.elasticsearch.core.bulk.OperationType;
 import io.nebula.search.core.model.BulkResult;
 import io.nebula.search.elasticsearch.config.ElasticsearchProperties;
 import io.nebula.search.elasticsearch.service.ElasticsearchSearchService;
@@ -117,9 +118,9 @@ class BulkOperationsTest {
         // Mock 响应
         BulkResponse bulkResponse = mock(BulkResponse.class);
         List<BulkResponseItem> items = Arrays.asList(
-            createSuccessItem("1"),
-            createSuccessItem("2"),
-            createSuccessItem("3")
+            deletedItem("1"),
+            deletedItem("2"),
+            deletedItem("3")
         );
         when(bulkResponse.items()).thenReturn(items);
 
@@ -152,7 +153,7 @@ class BulkOperationsTest {
         // 先创建所有的 item，避免在 when() 调用中创建
         BulkResponseItem item1 = createSuccessItem("1");
         BulkResponseItem item2 = createSuccessItem("2");
-        BulkResponseItem item3 = createSuccessItem("1");
+        BulkResponseItem item3 = deletedItem("1");
 
         BulkResponse indexResponse = mock(BulkResponse.class);
         when(indexResponse.items()).thenReturn(Arrays.asList(item1, item2));
@@ -211,6 +212,50 @@ class BulkOperationsTest {
 
     // ========== Helper Methods ==========
 
+    @Test
+    void deleteChecksOperationIdentityAndDocumentLevelNotFound() throws IOException {
+        var response = mock(BulkResponse.class);
+        var removed = deletedItem("a");
+        var missing = deletedItem("b");
+        when(missing.status()).thenReturn(404);
+        when(missing.result()).thenReturn("not_found");
+        var failed = createFailureItem("c", "index_not_found_exception");
+        when(failed.operationType()).thenReturn(OperationType.Delete);
+        when(response.items()).thenReturn(List.of(removed, missing, failed));
+        when(response.errors()).thenReturn(true);
+        when(elasticsearchClient.bulk(any(Function.class))).thenReturn(response);
+
+        var result = searchService.bulkDeleteDocuments("index", List.of("a", "b", "c"));
+        assertThat(result.getFailureCount()).isOne();
+        assertThat(result.getSuccessfulIds()).containsExactly("a", "b");
+        assertThat(result.getErrors()).containsExactly("c: index_not_found_exception");
+    }
+
+    @Test
+    void truncatedAndMismatchedDeleteResponsesStayUnconfirmed() throws IOException {
+        var response = mock(BulkResponse.class);
+        var removed = deletedItem("a");
+        when(response.items()).thenReturn(List.of(removed));
+        when(elasticsearchClient.bulk(any(Function.class))).thenReturn(response);
+        var truncated = searchService.bulkDeleteDocuments("index", List.of("a", "b"));
+        assertThat(truncated.isSuccess()).isFalse();
+        assertThat(truncated.getFailureCount()).isOne();
+        assertThat(truncated.getSuccessfulIds()).containsExactly("a");
+        var mismatch = searchService.bulkDeleteDocuments("index", List.of("b"));
+        assertThat(mismatch.getFailureCount()).isOne();
+        assertThat(mismatch.getSuccessfulIds()).isEmpty();
+        when(removed.operationType()).thenReturn(OperationType.Index);
+        assertThat(searchService.bulkDeleteDocuments("index", List.of("a")).getFailureCount()).isOne();
+    }
+
+    private BulkResponseItem deletedItem(String id) {
+        BulkResponseItem item = createSuccessItem(id);
+        when(item.operationType()).thenReturn(OperationType.Delete);
+        when(item.status()).thenReturn(200);
+        when(item.result()).thenReturn("deleted");
+        return item;
+    }
+
     private BulkResponseItem createSuccessItem(String id) {
         BulkResponseItem item = mock(BulkResponseItem.class);
         lenient().when(item.id()).thenReturn(id);
@@ -254,4 +299,3 @@ class BulkOperationsTest {
         public void setContent(String content) { this.content = content; }
     }
 }
-

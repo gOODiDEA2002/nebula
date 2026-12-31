@@ -3,10 +3,9 @@ package io.nebula.data.persistence.config;
 import com.baomidou.mybatisplus.core.handlers.MetaObjectHandler;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ibatis.reflection.MetaObject;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.LocalDateTime;
-import java.util.Objects;
-import java.util.function.Supplier;
 
 /**
  * 默认元数据处理器
@@ -25,6 +24,13 @@ public class DefaultMetaObjectHandler implements MetaObjectHandler {
     private static final String VERSION = "version";
     private static final String DELETED = "deleted";
     
+    private AuditUserProvider auditUserProvider;
+
+    @Autowired(required = false)
+    public void setAuditUserProvider(AuditUserProvider provider) {
+        this.auditUserProvider = provider;
+    }
+
     @Override
     public void insertFill(MetaObject metaObject) {
         log.debug("开始插入填充...");
@@ -38,7 +44,7 @@ public class DefaultMetaObjectHandler implements MetaObjectHandler {
         this.strictInsertFill(metaObject, UPDATED_AT, LocalDateTime.class, LocalDateTime.now());
         
         // 填充创建者（如果有用户上下文的话）
-        this.fillValIfNullByName(CREATE_BY, getCurrentUserId(), metaObject, false);
+        fillUserIfAbsent(metaObject, CREATE_BY);
         
         // 填充版本号
         this.strictInsertFill(metaObject, VERSION, Integer.class, 1);
@@ -58,74 +64,23 @@ public class DefaultMetaObjectHandler implements MetaObjectHandler {
         this.strictUpdateFill(metaObject, UPDATED_AT, LocalDateTime.class, LocalDateTime.now());
         
         // 填充更新者（如果有用户上下文的话）
-        this.fillValIfNullByName(UPDATE_BY, getCurrentUserId(), metaObject, true);
+        fillUserIfAbsent(metaObject, UPDATE_BY);
         
         log.debug("更新填充完成");
     }
-    
-    /**
-     * 填充值，如果字段值为null
-     * 
-     * @param fieldName  字段名
-     * @param fieldVal   字段值
-     * @param metaObject 元对象
-     * @param isFill     是否填充
-     */
-    private void fillValIfNullByName(String fieldName, Object fieldVal, MetaObject metaObject, boolean isFill) {
-        // 1. 没有 get 方法
-        if (!metaObject.hasSetter(fieldName)) {
+
+    private void fillUserIfAbsent(MetaObject entity, String field) {
+        if (auditUserProvider == null || !entity.hasSetter(field) || entity.getValue(field) != null) {
             return;
         }
-        // 2. 如果用户有手动设置的值
-        Object userSetValue = metaObject.getValue(fieldName);
-        if (Objects.nonNull(userSetValue)) {
+        Long userId = auditUserProvider.currentUserId();
+        if (userId == null) {
             return;
         }
-        // 3. field 类型相同时设置
-        if (isFill) {
-            metaObject.setValue(fieldName, fieldVal);
-        } else {
-            this.setFieldValByName(fieldName, fieldVal, metaObject);
+        Class<?> type = entity.getSetterType(field);
+        if (type != long.class && !type.isInstance(userId)) {
+            throw new IllegalArgumentException("审计字段 " + field + " 无法接收 Long 类型用户 ID: " + type.getName());
         }
-    }
-    
-    /**
-     * 获取当前用户ID
-     * 这里返回默认值，实际项目中应该从用户上下文中获取
-     * 
-     * @return 用户ID
-     */
-    private Long getCurrentUserId() {
-        // TODO: 从Spring Security上下文或其他用户上下文中获取当前用户ID
-        // 这里返回系统默认值
-        return 1L;
-    }
-    
-    /**
-     * 获取当前用户名
-     * 这里返回默认值，实际项目中应该从用户上下文中获取
-     * 
-     * @return 用户名
-     */
-    private String getCurrentUsername() {
-        // TODO: 从Spring Security上下文或其他用户上下文中获取当前用户名
-        // 这里返回系统默认值
-        return "system";
-    }
-    
-    /**
-     * 安全地获取值
-     * 
-     * @param supplier 值供应器
-     * @param <T>      值类型
-     * @return 值
-     */
-    private <T> T safeGet(Supplier<T> supplier) {
-        try {
-            return supplier.get();
-        } catch (Exception e) {
-            log.warn("获取值失败", e);
-            return null;
-        }
+        entity.setValue(field, userId);
     }
 }

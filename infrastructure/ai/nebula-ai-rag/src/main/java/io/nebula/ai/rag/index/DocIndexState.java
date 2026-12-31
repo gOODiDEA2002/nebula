@@ -28,6 +28,27 @@ public class DocIndexState {
 
     private int schemaVersion = 1;
 
+    private IndexGenerationBinding binding;
+
+    public IndexGenerationBinding getBinding() {
+        return binding;
+    }
+
+    public void setBinding(IndexGenerationBinding binding) {
+        this.binding = binding;
+    }
+
+    /** 第 2 版仅在写入或删除未完成时记录，完成后仍共用 chunkIds。 */
+    private IndexProgress progress;
+
+    public IndexProgress getProgress() {
+        return progress;
+    }
+
+    public void setProgress(IndexProgress progress) {
+        this.progress = progress;
+    }
+
     public DocIndexState() {
     }
 
@@ -45,6 +66,8 @@ public class DocIndexState {
         copy.sinkStatus = new LinkedHashMap<>(sinkStatus);
         copy.generation = generation;
         copy.schemaVersion = schemaVersion;
+        copy.binding = binding;
+        copy.progress = progress; // 不可变快照
         return copy;
     }
 

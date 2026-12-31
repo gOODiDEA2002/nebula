@@ -13,6 +13,7 @@ import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.data.redis.listener.Topic;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -208,6 +209,7 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
      * 创建消息监听器
      */
     private MessageListener createMessageListener(String topic, MessageHandler<T> handler) {
+        Class<T> payloadType = handler.getMessageType();
         return (message, pattern) -> {
             if (paused.get()) {
                 log.debug("消费者已暂停，忽略消息");
@@ -218,8 +220,8 @@ public class RedisMessageConsumer<T> implements MessageConsumer<T> {
             long startTime = System.currentTimeMillis();
 
             try {
-                String json = new String(message.getBody());
-                Message<T> msg = serializer.deserialize(json);
+                String json = new String(message.getBody(), StandardCharsets.UTF_8);
+                Message<T> msg = serializer.deserialize(json, payloadType);
 
                 log.debug("收到消息: topic={}, messageId={}", topic, msg.getId());
                 handler.handle(msg);

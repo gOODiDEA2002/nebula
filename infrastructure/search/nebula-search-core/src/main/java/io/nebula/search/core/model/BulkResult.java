@@ -8,6 +8,8 @@ public class BulkResult {
     private int successCount;
     private int failureCount;
     private List<String> errors;
+    /** 仅在适配器可逐项确认时提供。 */
+    private List<String> successfulIds = List.of();
     
     public BulkResult() {}
     
@@ -26,4 +28,7 @@ public class BulkResult {
     
     public List<String> getErrors() { return errors; }
     public void setErrors(List<String> errors) { this.errors = errors; }
+
+    public List<String> getSuccessfulIds() { return successfulIds; }
+    public void setSuccessfulIds(List<String> ids) { successfulIds = List.copyOf(ids); }
 }

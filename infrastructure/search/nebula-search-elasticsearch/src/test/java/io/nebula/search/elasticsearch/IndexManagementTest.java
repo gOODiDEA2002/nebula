@@ -190,5 +190,12 @@ class IndexManagementTest {
     
     // TODO: testUpdateIndexSettings() - 测试更新索引设置
     // 需要实现 ElasticsearchSearchService.updateIndexSettings() 方法
-}
 
+    @Test
+    void checkedLookupPropagatesTransportErrors() throws IOException {
+        when(indicesClient.exists(any(Function.class))).thenThrow(new IOException("timeout"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> searchService.indexExistsChecked("index"))
+                .isInstanceOf(IllegalStateException.class).hasCauseInstanceOf(IOException.class);
+        assertThat(searchService.indexExists("index")).isFalse();
+    }
+}

@@ -61,6 +61,17 @@ class SearchServiceCollectionSwitcherTest {
     }
 
     @Test
+    void incompleteAcknowledgementsAndAmbiguousAliasesStopReindex() {
+        when(searchService.createIndex(anyString(), any())).thenReturn(IndexResult.error("chunks-g1", "denied"));
+        assertThatThrownBy(() -> switcher.prepare("chunks-g1")).hasMessageContaining("denied");
+        when(searchService.switchAlias("chunks", "chunks-g2")).thenReturn(null);
+        assertThatThrownBy(() -> switcher.switchTo("chunks", "chunks-g2")).hasMessageContaining("未确认");
+        when(searchService.resolveAlias("chunks")).thenReturn(List.of("chunks-g1", "chunks-g2"), List.of(" "));
+        assertThatThrownBy(() -> switcher.resolveCurrent("chunks")).hasMessageContaining("chunks-g2");
+        assertThatThrownBy(() -> switcher.resolveCurrent("chunks")).hasMessageContaining("chunks");
+    }
+
+    @Test
     void name_alignsWithSink() {
         assertThat(switcher.name()).isEqualTo(SearchServiceIndexSink.NAME);
     }

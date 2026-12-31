@@ -68,6 +68,7 @@ class VectorStoreIndexSinkTest {
         VectorStoreService vectorStore = mock(VectorStoreService.class);
         VectorStoreIndexSink sink = new VectorStoreIndexSink(vectorStore);
 
+        when(vectorStore.deleteAll(anyList())).thenReturn(2);
         sink.delete("doc-1", List.of("doc-1#0", "doc-1#1"));
 
         verify(vectorStore).deleteAll(List.of("doc-1#0", "doc-1#1"));

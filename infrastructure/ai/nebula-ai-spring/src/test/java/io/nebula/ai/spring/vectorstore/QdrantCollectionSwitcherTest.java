@@ -46,7 +46,7 @@ class QdrantCollectionSwitcherTest {
         when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of(
                 AliasDescription.newBuilder().setAliasName("vec").setCollectionName("vec-g1").build())));
         when(client.updateAliasesAsync(anyList()))
-                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().build()));
+                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().setResult(true).build()));
 
         switcher.switchTo("vec", "vec-g2");
 
@@ -67,7 +67,7 @@ class QdrantCollectionSwitcherTest {
     void switchTo_missingAlias_onlyCreates() {
         when(client.listAliasesAsync()).thenReturn(Futures.immediateFuture(List.of()));
         when(client.updateAliasesAsync(anyList()))
-                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().build()));
+                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().setResult(true).build()));
 
         switcher.switchTo("vec", "vec-g1");
 
@@ -107,7 +107,7 @@ class QdrantCollectionSwitcherTest {
         when(client.listCollectionAliasesAsync("vec-g1"))
                 .thenReturn(Futures.immediateFuture(List.of()));
         when(client.deleteCollectionAsync("vec-g1"))
-                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().build()));
+                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().setResult(true).build()));
 
         switcher.drop("vec-g1");
 
@@ -126,7 +126,7 @@ class QdrantCollectionSwitcherTest {
     void prepare_createsCollectionWithConfiguredDimensionAndDistance() {
         when(client.collectionExistsAsync("vec-g1")).thenReturn(Futures.immediateFuture(false));
         when(client.createCollectionAsync(eq("vec-g1"), org.mockito.ArgumentMatchers.any(VectorParams.class)))
-                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().build()));
+                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.newBuilder().setResult(true).build()));
 
         switcher.prepare("vec-g1");
 

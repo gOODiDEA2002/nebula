@@ -42,7 +42,8 @@ public class IndexPlanner {
             DocIndexState state = states.get(doc.getId());
             if (state == null) {
                 toAdd.add(doc);
-            } else if (!Objects.equals(doc.getContentHash(), state.getContentHash())
+            } else if (state.getProgress() != null
+                    || !Objects.equals(doc.getContentHash(), state.getContentHash())
                     || !allSinksDone(state, requiredSinkNames)) {
                 toUpdate.add(doc);
             }
@@ -58,6 +59,9 @@ public class IndexPlanner {
     }
 
     private boolean allSinksDone(DocIndexState state, Set<String> requiredSinkNames) {
+        if (!requiredSinkNames.containsAll(state.getSinkStatus().keySet())) {
+            return false;
+        }
         for (String sinkName : requiredSinkNames) {
             if (state.getSinkStatus().get(sinkName) != SinkStatus.DONE) {
                 return false;

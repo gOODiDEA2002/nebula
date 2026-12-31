@@ -9,6 +9,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,7 +36,7 @@ public class FileIndexStateRepository implements IndexStateRepository {
     private final Object writeLock = new Object();
 
     public FileIndexStateRepository(String stateFile) {
-        this.file = Path.of(stateFile);
+        this.file = Path.of(stateFile).toAbsolutePath();
     }
 
     @Override
@@ -71,16 +73,25 @@ public class FileIndexStateRepository implements IndexStateRepository {
     }
 
     private Map<String, Map<String, DocIndexState>> readAll() {
-        if (!Files.exists(file)) {
+        if (Files.notExists(file)) {
             return new LinkedHashMap<>();
         }
         try {
             String json = Files.readString(file, StandardCharsets.UTF_8);
-            if (json == null || json.isBlank()) {
-                return new LinkedHashMap<>();
+            if (json.isBlank()) {
+                throw new IllegalStateException("索引状态文件为空: " + file);
             }
             Map<String, Map<String, DocIndexState>> parsed = JsonUtils.fromJson(json, TYPE);
-            return parsed == null ? new LinkedHashMap<>() : parsed;
+            if (parsed == null) {
+                throw new IllegalStateException("索引状态文件无效: " + file);
+            }
+            parsed.forEach((source, documents) -> {
+                if (documents == null || documents.entrySet().stream().anyMatch(entry ->
+                        entry.getValue() == null || !entry.getKey().equals(entry.getValue().getDocId()))) {
+                    throw new IllegalStateException("索引状态分区损坏: " + file + "，数据源 " + source);
+                }
+            });
+            return parsed;
         } catch (IOException e) {
             throw new IllegalStateException("读取索引状态文件失败: " + file + ", " + e.getMessage(), e);
         }
@@ -88,10 +99,15 @@ public class FileIndexStateRepository implements IndexStateRepository {
 
     private void writeAll(Map<String, Map<String, DocIndexState>> all) {
         try {
-            if (file.getParent() != null) {
-                Files.createDirectories(file.getParent());
+            Files.createDirectories(file.getParent());
+            Path temp = Files.createTempFile(file.getParent(), ".nebula-index-", ".tmp");
+            try {
+                Files.writeString(temp, JsonUtils.toPrettyJson(all), StandardCharsets.UTF_8,
+                        StandardOpenOption.WRITE, StandardOpenOption.SYNC);
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
             }
-            Files.writeString(file, JsonUtils.toPrettyJson(all), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new IllegalStateException("写入索引状态文件失败: " + file + ", " + e.getMessage(), e);
         }

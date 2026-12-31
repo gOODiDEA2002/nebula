@@ -80,7 +80,9 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
                     .setSize(vectorDimension)
                     .setDistance(distance)
                     .build();
-            await(client.createCollectionAsync(physicalName, params), physicalName);
+            if (!await(client.createCollectionAsync(physicalName, params), physicalName).getResult()) {
+                throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
+            }
         }
     }
 
@@ -108,7 +110,9 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
                         .setAliasName(logicalName)
                         .build())
                 .build());
-        await(client.updateAliasesAsync(operations), physicalName);
+        if (!await(client.updateAliasesAsync(operations), physicalName).getResult()) {
+            throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
+        }
     }
 
     @Override
@@ -129,7 +133,9 @@ public class QdrantCollectionSwitcher implements CollectionSwitcher {
             throw new IllegalStateException("拒绝删除向量集合 " + physicalName
                     + ": 仍被别名指向 " + pointingAliases);
         }
-        await(client.deleteCollectionAsync(physicalName), physicalName);
+        if (!await(client.deleteCollectionAsync(physicalName), physicalName).getResult()) {
+            throw new IllegalStateException("Qdrant 未确认操作: " + physicalName);
+        }
     }
 
     private void requireNotAlias(String physicalName) {

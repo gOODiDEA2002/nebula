@@ -3,10 +3,14 @@ package io.nebula.ai.rag.index;
 import io.nebula.ai.rag.chunking.DocumentChunk;
 import io.nebula.ai.rag.chunking.pack.PackOptions;
 import io.nebula.ai.rag.retriever.RagSearchDocument;
+import io.nebula.search.core.CheckedIndexLookup;
 import io.nebula.search.core.SearchService;
+import io.nebula.search.core.model.BulkResult;
+import io.nebula.search.core.model.IndexResult;
 import io.nebula.search.core.model.DocumentResult;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 /**
@@ -52,7 +56,7 @@ public class SearchServiceIndexSink implements IndexSink {
         if (chunks == null || chunks.isEmpty()) {
             return;
         }
-        ensureIndex();
+        ensureIndex(docId);
         List<String> succeeded = new ArrayList<>(chunks.size());
         for (DocumentChunk chunk : chunks) {
             try {
@@ -79,17 +83,36 @@ public class SearchServiceIndexSink implements IndexSink {
         if (chunkIds == null || chunkIds.isEmpty()) {
             return;
         }
-        if (!searchService.indexExists(indexName)) {
+        if (!CheckedIndexLookup.exists(searchService, indexName)) {
             // 索引都不存在，自然没有要删的块，静默成功
             return;
         }
-        searchService.bulkDeleteDocuments(indexName, chunkIds);
+        BulkResult result = searchService.bulkDeleteDocuments(indexName, chunkIds);
+        if (result == null) {
+            throw new IndexSinkException(NAME, docId, List.of(), "批量删除结果为空", null);
+        }
+        List<String> ids = result.getSuccessfulIds();
+        boolean countsAgree = result.getTotalCount() == chunkIds.size()
+                && result.getFailureCount() == chunkIds.size() - result.getSuccessCount();
+        boolean idsAgree = ids.size() == result.getSuccessCount()
+                && new HashSet<>(ids).size() == ids.size() && new HashSet<>(chunkIds).containsAll(ids);
+        if (result.isSuccess() && countsAgree && result.getFailureCount() == 0
+                && (ids.isEmpty() || idsAgree) && (result.getErrors() == null || result.getErrors().isEmpty())) {
+            return;
+        }
+        // 明细与汇总矛盾时不能据此缩小重试范围，尤其不能将报错的整批标成已删除。
+        List<String> partial = countsAgree && idsAgree && result.getFailureCount() > 0 ? ids : List.of();
+        throw new IndexSinkException(NAME, docId, partial, "批量删除未全部确认: " + result.getErrors(), null);
     }
 
-    private void ensureIndex() {
-        if (!searchService.indexExists(indexName)) {
-            searchService.createIndex(indexName,
+    private void ensureIndex(String docId) {
+        if (!CheckedIndexLookup.exists(searchService, indexName)) {
+            IndexResult result = searchService.createIndex(indexName,
                     RagSearchDocument.defaultMapping(analyzer, searchAnalyzer));
+            if (result == null || !result.isSuccess() || !result.isAcknowledged()) {
+                throw new IndexSinkException(NAME, docId, List.of(),
+                        "创建索引失败: " + (result == null ? "结果为空" : result.getErrorMessage()), null);
+            }
         }
     }
 

@@ -221,7 +221,7 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
                 // 创建同步调用的Callable，包装Throwable为RuntimeException
                 Callable<Object> callable = () -> {
                     try {
-                        return handleSyncRpcCallWithMethod(targetMethod, args);
+                        return handleSyncRpcCall(targetMethod, args);
                     } catch (Throwable t) {
                         throw new RuntimeException("RPC调用失败", t);
                     }
@@ -296,37 +296,6 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
             }
         }
         
-        /**
-         * 处理同步RPC调用（指定方法版本）
-         * 
-         * 与 handleSyncRpcCall 类似，但使用指定的方法而非原始方法
-         */
-        private Object handleSyncRpcCallWithMethod(Method method, Object[] args) throws Throwable {
-            // 延迟获取RpcClient实例
-            io.nebula.rpc.core.client.RpcClient client = getRpcClient();
-
-            if (client == null) {
-                throw new IllegalStateException(
-                        "未找到RpcClient实例，请确保已正确配置RPC客户端");
-            }
-
-            String serviceName = getServiceName();
-
-            log.debug("执行RPC调用: service={}, method={}", serviceName, method.getName());
-
-            try {
-                if (StringUtils.hasText(serviceName)) {
-                    RpcContextHolder.setServiceName(serviceName);
-                }
-                return client.call(interfaceClass, method.getName(), args);
-            } finally {
-                RpcContextHolder.clear();
-            }
-        }
-
-        /**
-         * 处理同步RPC调用（原有逻辑）
-         */
         private Object handleSyncRpcCall(Method method, Object[] args) throws Throwable {
             // 延迟获取RpcClient实例（此时所有Bean都已初始化）
             io.nebula.rpc.core.client.RpcClient client = getRpcClient();
@@ -348,7 +317,7 @@ public class RpcClientFactoryBean implements FactoryBean<Object>, ApplicationCon
                 if (StringUtils.hasText(serviceName)) {
                     RpcContextHolder.setServiceName(serviceName);
                 }
-                return client.call(interfaceClass, method.getName(), args);
+                return client.callWithMethod(interfaceClass, method, args);
             } finally {
                 // 清理 ThreadLocal
                 RpcContextHolder.clear();

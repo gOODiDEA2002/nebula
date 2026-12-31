@@ -25,7 +25,7 @@ abstract class RedisFixture {
     final RedisMessagingProperties properties = new RedisMessagingProperties();
     final RedisMessageSerializer serializer = new RedisMessageSerializer();
     final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    final List<RedisStreamConsumer<String>> consumers = new ArrayList<>();
+    final List<RedisStreamConsumer<?>> consumers = new ArrayList<>();
     LettuceConnectionFactory factory;
     StringRedisTemplate redis;
     StreamMessageListenerContainer<String, ObjectRecord<String, String>> listener;
@@ -48,7 +48,11 @@ abstract class RedisFixture {
     }
 
     RedisStreamConsumer<String> consumer() {
-        var consumer = new RedisStreamConsumer<String>(redis, properties, serializer, listener, executor);
+        return typedConsumer();
+    }
+
+    <T> RedisStreamConsumer<T> typedConsumer() {
+        var consumer = new RedisStreamConsumer<T>(redis, properties, serializer, listener, executor);
         consumers.add(consumer);
         return consumer;
     }

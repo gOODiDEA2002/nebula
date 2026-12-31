@@ -141,10 +141,11 @@ public interface IService<T> extends com.baomidou.mybatisplus.extension.service.
     boolean saveOrUpdateBatch(Collection<T> entityList);
     
     /**
-     * 批量插入（忽略已存在的记录）
-     * 
-     * @param entityList 实体列表
-     * @return 是否成功
+     * 按输入顺序逐条插入，仅跳过主键或唯一索引冲突，保留已有行。其他异常回滚整批。
+     * 需要同一数据源的写事务和能立即返回影响行数的执行器。
+     *
+     * @param entityList 实体列表，允许为空
+     * @return 全部插入或跳过时返回 true，包括空输入和全部重复
      */
     @Transactional(rollbackFor = Exception.class)
     boolean saveBatchIgnore(Collection<T> entityList);
@@ -200,10 +201,11 @@ public interface IService<T> extends com.baomidou.mybatisplus.extension.service.
      * 批量操作（大数据量时自动分批处理）
      * 
      * @param entityList  实体列表
-     * @param batchSize   批次大小
-     * @param processor   处理函数
+     * @param batchSize   每批大小，必须为正数
+     * @param processor   处理函数，输入为空时调用一次
      * @param <R>         返回值类型
-     * @return 操作结果
+     * @return 第一批的处理结果
+     * @throws IllegalArgumentException 批次大小非正数
      */
     @Transactional(rollbackFor = Exception.class)
     <R> R batchProcess(Collection<T> entityList, int batchSize, Function<Collection<T>, R> processor);

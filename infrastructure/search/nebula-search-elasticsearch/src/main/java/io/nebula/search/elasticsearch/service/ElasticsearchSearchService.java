@@ -2,6 +2,8 @@ package io.nebula.search.elasticsearch.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.Result;
+import co.elastic.clients.elasticsearch._types.SortOptions;
+import co.elastic.clients.elasticsearch._types.SortOrder;
 import co.elastic.clients.elasticsearch._types.Time;
 import co.elastic.clients.elasticsearch._types.aggregations.Aggregate;
 import co.elastic.clients.elasticsearch._types.aggregations.Aggregation;
@@ -13,9 +15,10 @@ import co.elastic.clients.elasticsearch._types.query_dsl.QueryBuilders;
 import co.elastic.clients.elasticsearch.core.*;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
+import co.elastic.clients.elasticsearch.core.bulk.OperationType;
 import co.elastic.clients.elasticsearch.core.search.*;
 import co.elastic.clients.elasticsearch.indices.*;
-import co.elastic.clients.transport.endpoints.BooleanResponse;
+import io.nebula.search.core.CheckedIndexLookup;
 import io.nebula.search.core.SearchService;
 import io.nebula.search.core.model.*;
 import io.nebula.search.core.query.AggregationQuery;
@@ -38,7 +41,7 @@ import java.util.stream.Collectors;
  *
  * @author nebula
  */
-public class ElasticsearchSearchService implements SearchService {
+public class ElasticsearchSearchService implements SearchService, CheckedIndexLookup {
 
     private static final Logger logger = LoggerFactory.getLogger(ElasticsearchSearchService.class);
 
@@ -77,7 +80,8 @@ public class ElasticsearchSearchService implements SearchService {
                 return c;
             });
 
-            return IndexResult.success(actualIndexName);
+            return response.acknowledged() ? IndexResult.success(actualIndexName)
+                    : IndexResult.error(actualIndexName, "Elasticsearch 未确认索引操作");
 
         } catch (Exception e) {
             logger.error("Failed to create index: {}", e.getMessage(), e);
@@ -146,7 +150,8 @@ public class ElasticsearchSearchService implements SearchService {
             String actualIndexName = getActualIndexName(indexName);
             
             DeleteIndexResponse response = client.indices().delete(d -> d.index(actualIndexName));
-            return IndexResult.success(actualIndexName);
+            return response.acknowledged() ? IndexResult.success(actualIndexName)
+                    : IndexResult.error(actualIndexName, "Elasticsearch 未确认索引操作");
             
         } catch (Exception e) {
             logger.error("Failed to delete index: {}", e.getMessage(), e);
@@ -157,14 +162,19 @@ public class ElasticsearchSearchService implements SearchService {
     @Override
     public boolean indexExists(String indexName) {
         try {
-            String actualIndexName = getActualIndexName(indexName);
-            
-            BooleanResponse response = client.indices().exists(e -> e.index(actualIndexName));
-            return response.value();
-            
+            return indexExistsChecked(indexName);
         } catch (Exception e) {
             logger.error("Failed to check index existence: {}", e.getMessage(), e);
             return false;
+        }
+    }
+
+    @Override
+    public boolean indexExistsChecked(String indexName) {
+        try {
+            return client.indices().exists(e -> e.index(getActualIndexName(indexName))).value();
+        } catch (IOException e) {
+            throw new IllegalStateException("无法检查索引 " + indexName, e);
         }
     }
 
@@ -354,30 +364,48 @@ public class ElasticsearchSearchService implements SearchService {
             BulkResponse response = client.bulk(b -> b
                 .operations(operations)
                 .timeout(t -> t.time(properties.getBulkTimeout().toMillis() + "ms")));
-            
-            BulkResult result = new BulkResult();
-            result.setTotalCount(response.items().size());
-            result.setSuccessCount((int) response.items().stream()
-                .filter(item -> item.error() == null).count());
-            result.setFailureCount((int) response.items().stream()
-                .filter(item -> item.error() != null).count());
-            result.setErrors(response.items().stream()
-                .filter(item -> item.error() != null)
-                .map(item -> item.error().reason())
-                .collect(Collectors.toList()));
-            result.setSuccess(true);
-            return result;
-            
+            return deletionResult(ids, response);
         } catch (Exception e) {
             logger.error("Failed to bulk delete: {}", e.getMessage(), e);
             BulkResult result = new BulkResult();
             result.setTotalCount(ids.size());
-            result.setSuccessCount(0);
             result.setFailureCount(ids.size());
-            result.setErrors(List.of(e.getMessage()));
-            result.setSuccess(false);
+            result.setErrors(List.of(Objects.toString(e.getMessage(), e.getClass().getSimpleName())));
             return result;
         }
+    }
+
+    // Bulk API 按请求顺序返回结果。缺项、错位或非文档级 404 都不能证明目标已删除。
+    private BulkResult deletionResult(List<String> ids, BulkResponse response) {
+        List<BulkResponseItem> items = response.items();
+        List<String> confirmed = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            BulkResponseItem item = i < items.size() ? items.get(i) : null;
+            if (item == null || item.operationType() != OperationType.Delete || !id.equals(item.id())) {
+                errors.add("删除回执与请求不匹配，ID=" + id);
+            } else if (item.error() != null) {
+                errors.add(id + ": " + item.error().reason());
+            } else if ((item.status() == 200 && "deleted".equals(item.result()))
+                    || (item.status() == 404 && "not_found".equals(item.result()))) {
+                confirmed.add(id);
+            } else {
+                errors.add("无法确认删除，ID=" + id + "，状态=" + item.status());
+            }
+        }
+        boolean complete = items.size() == ids.size() && !(response.errors() && errors.isEmpty());
+        if (!complete) {
+            errors.add("批量删除回执数量或错误标记不一致");
+        }
+        BulkResult result = new BulkResult();
+        result.setSuccess(complete);
+        result.setTotalCount(ids.size());
+        result.setSuccessCount(confirmed.size());
+        result.setFailureCount(ids.size() - confirmed.size());
+        result.setSuccessfulIds(confirmed);
+        result.setErrors(errors);
+        return result;
     }
 
     @Override
@@ -402,12 +430,13 @@ public class ElasticsearchSearchService implements SearchService {
 
     @Override
     public <T> SearchResult<T> search(SearchQuery query, Class<T> clazz) {
+        SearchSpec spec = prepareSearch(query, true);
         try {
-            String actualIndexName = getActualIndexName(query.getIndices()[0]);
             
             SearchResponse<T> response = client.search(s -> s
-                .index(actualIndexName)
-                .query(buildSearchQuery(query))
+                .index(spec.indices())
+                .query(spec.query())
+                .sort(spec.sort())
                 .from(query.getFrom())
                 .size(query.getSize()), clazz);
             
@@ -539,12 +568,12 @@ public class ElasticsearchSearchService implements SearchService {
 
     @Override
     public long count(SearchQuery query) {
+        SearchSpec spec = prepareSearch(query, false);
         try {
-            String actualIndexName = getActualIndexName(query.getIndices()[0]);
             
             CountResponse response = client.count(c -> c
-                .index(actualIndexName)
-                .query(buildSearchQuery(query)));
+                .index(spec.indices())
+                .query(spec.query()));
             
             return response.count();
             
@@ -556,12 +585,13 @@ public class ElasticsearchSearchService implements SearchService {
 
     @Override
     public <T> ScrollResult<T> scrollSearch(SearchQuery query, Class<T> clazz) {
+        SearchSpec spec = prepareSearch(query, true);
         try {
-            String actualIndexName = getActualIndexName(query.getIndices()[0]);
             
             SearchResponse<T> response = client.search(s -> s
-                .index(actualIndexName)
-                .query(buildSearchQuery(query))
+                .index(spec.indices())
+                .query(spec.query())
+                .sort(spec.sort())
                 .from(query.getFrom())
                 .size(query.getSize())
                 .scroll(t -> t.time(properties.getScrollTimeout().toMillis() + "ms")), clazz);
@@ -657,7 +687,7 @@ public class ElasticsearchSearchService implements SearchService {
     public IndexResult switchAlias(String aliasName, String targetIndexName) {
         try {
             // resolveAlias 返回的是去前缀的逻辑名(与调用方传入口径一致)
-            List<String> currentIndices = resolveAlias(aliasName);
+            List<String> currentIndices = resolveAliasChecked(aliasName);
             String actualAlias = getActualIndexName(aliasName);
             String actualTarget = getActualIndexName(targetIndexName);
 
@@ -672,8 +702,9 @@ public class ElasticsearchSearchService implements SearchService {
             actions.add(co.elastic.clients.elasticsearch.indices.update_aliases.Action.of(
                     a -> a.add(add -> add.index(actualTarget).alias(actualAlias))));
 
-            client.indices().updateAliases(u -> u.actions(actions));
-            return IndexResult.success(actualAlias);
+            UpdateAliasesResponse response = client.indices().updateAliases(u -> u.actions(actions));
+            return response.acknowledged() ? IndexResult.success(actualAlias)
+                    : IndexResult.error(actualAlias, "Elasticsearch 未确认别名切换");
         } catch (Exception e) {
             logger.error("Failed to switch alias {} -> {}: {}", aliasName, targetIndexName,
                     e.getMessage(), e);
@@ -689,6 +720,16 @@ public class ElasticsearchSearchService implements SearchService {
     @Override
     public List<String> resolveAlias(String aliasName) {
         try {
+            return resolveAliasChecked(aliasName);
+        } catch (RuntimeException e) {
+            logger.error("Failed to resolve alias {}: {}", aliasName, e.getMessage(), e);
+            return List.of();
+        }
+    }
+
+    @Override
+    public List<String> resolveAliasChecked(String aliasName) {
+        try {
             String actualAlias = getActualIndexName(aliasName);
             co.elastic.clients.elasticsearch.indices.GetAliasResponse response =
                     client.indices().getAlias(g -> g.name(actualAlias));
@@ -700,11 +741,9 @@ public class ElasticsearchSearchService implements SearchService {
                 // 别名不存在: 返回空列表, 不作为错误
                 return List.of();
             }
-            logger.error("Failed to resolve alias {}: {}", aliasName, e.getMessage(), e);
-            return List.of();
-        } catch (Exception e) {
-            logger.error("Failed to resolve alias {}: {}", aliasName, e.getMessage(), e);
-            return List.of();
+            throw e;
+        } catch (IOException e) {
+            throw new IllegalStateException("无法查询别名 " + aliasName, e);
         }
     }
 
@@ -731,12 +770,61 @@ public class ElasticsearchSearchService implements SearchService {
         return actualName;
     }
 
-    private Query buildSearchQuery(SearchQuery query) {
-        if (query.getQueryBuilder() != null) {
-            return QueryConverter.convert(query.getQueryBuilder());
+    private record SearchSpec(List<String> indices, Query query, List<SortOptions> sort) {}
+
+    /** 在发送前统一验证，避免远端异常处理把本地参数错误吞成空结果或计数 0。 */
+    private SearchSpec prepareSearch(SearchQuery query, boolean includeSort) {
+        if (query == null || query.getIndices() == null || query.getIndices().length == 0) {
+            throw new IllegalArgumentException("至少指定一个查询索引");
         }
-        return QueryBuilders.matchAll().build()._toQuery();
+        List<String> indices = new ArrayList<>();
+        for (String index : query.getIndices()) {
+            if (index == null || index.isBlank()) {
+                throw new IllegalArgumentException("查询索引名不能为空");
+            }
+            indices.add(getActualIndexName(index));
+        }
+        Query main = query.getQueryBuilder() == null ? null : QueryConverter.convertStrict(query.getQueryBuilder());
+        Query effective;
+        if (query.getFilterBuilder() != null) {
+            Query filter = QueryConverter.convertStrict(query.getFilterBuilder());
+            // 保留主查询原有的 should 匹配规则，独立过滤不能改写它的 bool 子句。
+            effective = Query.of(q -> q.bool(b -> {
+                if (main != null) b.must(main);
+                return b.filter(filter);
+            }));
+        } else {
+            effective = main != null ? main : QueryBuilders.matchAll().build()._toQuery();
+        }
+        List<SortOptions> sort = includeSort && query.getSort() != null
+                ? query.getSort().stream().map(this::parseSort).toList() : List.of();
+        return new SearchSpec(indices, effective, sort);
     }
 
-
+    private SortOptions parseSort(Map<String, Object> item) {
+        if (item == null || item.size() != 1) {
+            throw new IllegalArgumentException("每个排序项必须包含一个字段");
+        }
+        Map.Entry<String, Object> entry = item.entrySet().iterator().next();
+        String field = entry.getKey();
+        if (field == null || field.isBlank()) {
+            throw new IllegalArgumentException("排序字段不能为空");
+        }
+        Object value = entry.getValue();
+        if (value instanceof Map<?, ?> options && options.size() == 1) {
+            value = options.get("order");
+        }
+        if (!(value instanceof String direction)) {
+            throw new IllegalArgumentException("排序项应为方向字符串或仅含 order 的对象: " + field);
+        }
+        SortOrder order = switch (direction.toLowerCase(Locale.ROOT)) {
+            case "asc" -> SortOrder.Asc;
+            case "desc" -> SortOrder.Desc;
+            default -> throw new IllegalArgumentException("排序方向应为 asc 或 desc: " + field);
+        };
+        if ("_score".equals(field)) {
+            return SortOptions.of(s -> s.score(score -> score.order(order)));
+        }
+        return SortOptions.of(s -> s.field(f -> f.field(field).order(order)));
+    }
 }

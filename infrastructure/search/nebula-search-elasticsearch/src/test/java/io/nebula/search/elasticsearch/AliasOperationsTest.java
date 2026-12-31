@@ -57,8 +57,10 @@ class AliasOperationsTest {
     @SuppressWarnings("unchecked")
     void switchAlias_existingAlias_removesOldAndAddsNewInOneRequest() throws Exception {
         ElasticsearchSearchService spy = spy(service);
-        doReturn(List.of("chunks-g1")).when(spy).resolveAlias("chunks");
-        when(indicesClient.updateAliases(any(Function.class))).thenReturn(mock(UpdateAliasesResponse.class));
+        doReturn(List.of("chunks-g1")).when(spy).resolveAliasChecked("chunks");
+        UpdateAliasesResponse response = mock(UpdateAliasesResponse.class);
+        when(response.acknowledged()).thenReturn(true);
+        when(indicesClient.updateAliases(any(Function.class))).thenReturn(response);
 
         IndexResult result = spy.switchAlias("chunks", "chunks-g2");
 
@@ -79,8 +81,10 @@ class AliasOperationsTest {
     @SuppressWarnings("unchecked")
     void switchAlias_missingAlias_onlyAdds() throws Exception {
         ElasticsearchSearchService spy = spy(service);
-        doReturn(List.of()).when(spy).resolveAlias("chunks");
-        when(indicesClient.updateAliases(any(Function.class))).thenReturn(mock(UpdateAliasesResponse.class));
+        doReturn(List.of()).when(spy).resolveAliasChecked("chunks");
+        UpdateAliasesResponse response = mock(UpdateAliasesResponse.class);
+        when(response.acknowledged()).thenReturn(true);
+        when(indicesClient.updateAliases(any(Function.class))).thenReturn(response);
 
         spy.switchAlias("chunks", "chunks-g1");
 

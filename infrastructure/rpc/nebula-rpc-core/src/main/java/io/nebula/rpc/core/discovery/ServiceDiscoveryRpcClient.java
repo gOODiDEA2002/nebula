@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
 import org.springframework.util.StringUtils;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -69,6 +70,15 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
     
     @Override
     public <T> T call(Class<?> serviceClass, String methodName, Object... args) {
+        return invoke(serviceClass, methodName, null, args);
+    }
+
+    @Override
+    public <T> T callWithMethod(Class<?> serviceClass, Method method, Object... args) {
+        return invoke(serviceClass, method.getName(), method, args);
+    }
+
+    private <T> T invoke(Class<?> serviceClass, String methodName, Method method, Object[] args) {
         // 优先从 ThreadLocal 获取服务名（由 RpcClientFactoryBean 设置）
         String serviceName = io.nebula.rpc.core.context.RpcContextHolder.getServiceName();
         
@@ -87,10 +97,13 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
             // 目标地址随本次请求传递，不改写共享 delegate 的状态，避免并发串地址
             if (delegateClient instanceof ConfigurableRpcClient configurable) {
                 String target = resolveTargetAddress(delegateClient, instance);
-                return configurable.callWithTarget(target, serviceClass, methodName, args);
+                return method == null
+                        ? configurable.callWithTarget(target, serviceClass, methodName, args)
+                        : configurable.callWithTargetAndMethod(target, serviceClass, method, args);
             }
             // 非可配置客户端：无目标寻址能力，直接调用
-            return delegateClient.call(serviceClass, methodName, args);
+            return method == null ? delegateClient.call(serviceClass, methodName, args)
+                    : delegateClient.callWithMethod(serviceClass, method, args);
 
         } catch (Exception e) {
             log.error("RPC调用失败: serviceName={}, instance={}, method={}", 
@@ -116,7 +129,7 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
                     }
                     
                     // RPC调用
-                    return call(serviceClass, method.getName(), methodArgs);
+                    return callWithMethod(serviceClass, method, methodArgs);
                 }
         );
     }
@@ -290,6 +303,12 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
                 setTargetAddress(targetAddress);
                 return call(serviceClass, methodName, args);
             }
+        }
+
+        /** 同时传递本次请求的目标和签名，默认保留原客户端的寻址逻辑。 */
+        default <T> T callWithTargetAndMethod(String targetAddress, Class<?> serviceClass,
+                                              Method method, Object... args) {
+            return callWithTarget(targetAddress, serviceClass, method.getName(), args);
         }
     }
     

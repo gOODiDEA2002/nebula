@@ -591,6 +591,7 @@ public class RagAutoConfiguration {
         @ConditionalOnMissingBean(IndexingPipeline.class)
         IndexingPipeline indexingPipeline(ObjectProvider<StructureParser> parsers,
                                           ObjectProvider<IndexSink> sinks,
+                                          ObjectProvider<ReindexTarget> targets,
                                           IndexStateRepository stateRepository,
                                           IndexPlanner indexPlanner,
                                           RagProperties properties) {
@@ -604,8 +605,10 @@ public class RagAutoConfiguration {
             log.info("配置 Nebula IndexingPipeline - 解析器: {}, 写目标: {}",
                     parserList.stream().map(StructureParser::format).toList(),
                     sinkList.stream().map(IndexSink::name).toList());
+            List<ReindexTarget> reindexTargets = properties.getIndexing().getReindex().isEnabled()
+                    ? targets.orderedStream().toList() : List.of();
             return new IndexingPipeline(parserList, packOptions, sinkList, stateRepository,
-                    indexPlanner);
+                    indexPlanner, reindexTargets);
         }
     }
 

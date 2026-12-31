@@ -5,7 +5,14 @@ import io.nebula.ai.core.embedding.EmbeddingService;
 import io.nebula.ai.core.model.SearchRequest;
 import io.nebula.ai.core.model.SearchResult;
 import io.nebula.ai.core.vectorstore.VectorStoreService;
+import io.nebula.ai.rag.index.CollectionSwitcher;
 import io.nebula.ai.rag.index.DocIndexState;
+import io.nebula.ai.rag.index.InMemoryIndexStateRepository;
+import io.nebula.ai.rag.index.IndexingPipeline;
+import io.nebula.ai.rag.index.IndexSink;
+import io.nebula.ai.rag.index.IndexTargetFactory;
+import io.nebula.ai.rag.index.SinkStatus;
+import io.nebula.ai.rag.index.VectorStoreIndexSink;
 import io.nebula.ai.rag.index.DocumentSource;
 import io.nebula.ai.rag.index.IndexStateRepository;
 import io.nebula.ai.rag.index.ReindexPipeline;
@@ -29,6 +36,8 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * 版本化重灌装配条件矩阵（R3 §7、§8）
@@ -41,6 +50,54 @@ class RagReindexConditionTest {
             .withConfiguration(AutoConfigurations.of(RagAutoConfiguration.class))
             .withUserConfiguration(MockServices.class)
             .withPropertyValues("nebula.ai.rag.enabled=true");
+
+    @Test
+    void incrementalUsesConfiguredFactoryForAnExistingGeneration() {
+        var repository = new InMemoryIndexStateRepository();
+        var generation = new DocIndexState("src");
+        generation.setGeneration(1);
+        generation.setContentHash("0");
+        repository.save("src#generation", generation);
+        var document = new DocIndexState("d");
+        document.setChunkIds(List.of("d#0"));
+        document.setSinkStatus(Map.of(VectorStoreIndexSink.NAME, SinkStatus.DONE));
+        repository.save("src@g1", document);
+        var switcher = mock(CollectionSwitcher.class);
+        var factory = mock(IndexTargetFactory.class);
+        var physical = mock(IndexSink.class);
+        when(switcher.name()).thenReturn(VectorStoreIndexSink.NAME);
+        when(factory.name()).thenReturn(VectorStoreIndexSink.NAME);
+        when(physical.name()).thenReturn(VectorStoreIndexSink.NAME);
+        when(switcher.physicalName("vec", 1)).thenReturn("vec-g1");
+        when(switcher.resolveCurrent("vec")).thenReturn("vec-g1");
+        when(factory.sinkFor("vec-g1")).thenReturn(physical);
+        runner.withBean(DocumentSource.class, () -> new SourceAndState().documentSource())
+                .withBean(IndexStateRepository.class, () -> repository)
+                .withBean(ReindexTarget.class, () -> new ReindexTarget(switcher, factory, "vec"))
+                .withPropertyValues("nebula.ai.rag.indexing.enabled=true",
+                        "nebula.ai.rag.indexing.reindex.enabled=true",
+                        "nebula.ai.rag.indexing.reindex.vector-alias=vec")
+                .run(ctx -> {
+                    assertThat(ctx).hasSingleBean(ReindexPipeline.class);
+                    var report = ctx.getBean(IndexingPipeline.class).run(ctx.getBean(DocumentSource.class));
+                    assertThat(report.getDeleted()).isOne();
+                    verify(physical).delete("d", List.of("d#0"));
+                    assertThat(repository.load("src@g1")).isEmpty();
+                });
+    }
+
+    @Test
+    void incompatibleBackendSetsFailBeforeAnyRebuild() {
+        runner.withUserConfiguration(SourceAndState.class, SearchServiceBean.class)
+                .withPropertyValues("nebula.ai.rag.indexing.enabled=true",
+                        "nebula.ai.rag.indexing.reindex.enabled=true",
+                        "nebula.ai.rag.indexing.reindex.search-alias=chunks")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure()).hasRootCauseMessage(
+                            "增量和重建后端不一致，请绑定相同的 ReindexTarget: [vector-store] / [search-service]");
+                });
+    }
 
     @Test
     void reindexDisabledByDefault_registersNothing() {

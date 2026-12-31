@@ -73,7 +73,13 @@ public class HttpRpcController {
             }
 
             // 通过反射调用方法（支持接口/实现类参数类型兼容匹配）
-            Method method = findMethod(serviceImpl.getClass(), request.getMethodName(), request.getParameterTypes());
+            int arity = request.getParameters() == null ? 0 : request.getParameters().length;
+            if (request.getParameterTypes() != null && request.getParameterTypes().length != arity) {
+                return ResponseEntity.badRequest()
+                        .body(RpcResponse.error(request.getRequestId(), "参数数量与签名不符"));
+            }
+            Method method = findMethod(serviceImpl.getClass(), request.getMethodName(),
+                    request.getParameterTypes(), arity);
             if (method == null) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(RpcResponse.error(request.getRequestId(), "方法未找到: " + request.getMethodName()));
@@ -107,7 +113,10 @@ public class HttpRpcController {
      * 2. 名称 + 参数数量匹配（类型名对不上或缺失时兜底）。
      */
     Method findMethod(Class<?> clazz, String methodName, String[] parameterTypes) {
-        int paramCount = parameterTypes != null ? parameterTypes.length : -1;
+        return findMethod(clazz, methodName, parameterTypes, parameterTypes == null ? -1 : parameterTypes.length);
+    }
+
+    private Method findMethod(Class<?> clazz, String methodName, String[] parameterTypes, int paramCount) {
 
         // 策略1: 方法名 + 参数数量 + 声明参数类型名逐一精确匹配（仅按名字比对，不加载类）
         if (parameterTypes != null) {
@@ -135,7 +144,7 @@ public class HttpRpcController {
         int count = 0;
         for (Method m : clazz.getMethods()) {
             if (!m.getName().equals(methodName)) continue;
-            if (paramCount >= 0 && m.getParameterCount() != paramCount) continue;
+            if (m.isBridge() || (paramCount >= 0 && m.getParameterCount() != paramCount)) continue;
             candidate = m;
             count++;
         }
@@ -144,8 +153,8 @@ public class HttpRpcController {
             log.debug("名称匹配成功: method={}", methodName);
             return candidate;
         } else if (count > 1) {
-            log.warn("名称匹配到多个同名方法，返回最后一个: method={}, count={}", methodName, count);
-            return candidate;
+            log.warn("RPC 请求签名无法区分重载: method={}, count={}", methodName, count);
+            return null;
         }
 
         log.warn("方法未找到: class={}, method={}", clazz.getSimpleName(), methodName);
@@ -168,11 +177,6 @@ public class HttpRpcController {
 
         Class<?>[] rawTypes = method.getParameterTypes();
         Type[] genericTypes = method.getGenericParameterTypes();
-
-        if (parameters.length != rawTypes.length) {
-            log.warn("参数数量不匹配: expected={}, actual={}", rawTypes.length, parameters.length);
-            return parameters;
-        }
 
         Object[] converted = new Object[parameters.length];
         for (int i = 0; i < parameters.length; i++) {

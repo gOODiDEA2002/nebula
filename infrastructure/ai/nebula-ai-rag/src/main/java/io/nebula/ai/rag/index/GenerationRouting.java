@@ -1,0 +1,135 @@
+package io.nebula.ai.rag.index;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/** 增量和重建使用同一个源级代际记录。文档分区中的 generation 仍是该文档的更新次数。 */
+final class GenerationRouting {
+    private GenerationRouting() {}
+
+    static String partition(String source, long generation) {
+        return generation == 0 ? source : source + ReindexPipeline.INGEST_PARTITION_INFIX + generation;
+    }
+
+    static IndexGenerationState load(IndexStateRepository repo, String source) {
+        var partition = repo.load(source + ReindexPipeline.GENERATION_PARTITION_SUFFIX);
+        DocIndexState encoded = partition.get(source);
+        IndexGenerationState state = new IndexGenerationState(source);
+        if (partition.isEmpty()) {
+            return state;
+        }
+        if (encoded == null || !source.equals(encoded.getDocId())) {
+            throw new IllegalStateException("代际记录与数据源不匹配: " + source);
+        }
+        long active = encoded.getGeneration();
+        String buildingValue = encoded.getContentHash();
+        long building;
+        try {
+            building = buildingValue == null && encoded.getSchemaVersion() == 1
+                    ? 0 : Long.parseLong(buildingValue);
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("在建代际无效: " + source, e);
+        }
+        if (active < 0 || building < 0 || (building != 0 && building <= active)
+                || encoded.getSchemaVersion() < 1 || encoded.getSchemaVersion() > 2
+                || (encoded.getSchemaVersion() == 2 && (encoded.getBinding() == null
+                || encoded.getBinding().targets().isEmpty() || (building == 0 && encoded.getBinding().switching())))) {
+            throw new IllegalStateException("代际记录不完整或版本无效: " + source);
+        }
+        state.setActiveGeneration(active);
+        state.setBuildingGeneration(building);
+        state.setSchemaVersion(encoded.getSchemaVersion());
+        state.setBinding(encoded.getBinding());
+        return state;
+    }
+
+    static void save(IndexStateRepository repo, IndexGenerationState state) {
+        DocIndexState encoded = new DocIndexState(state.getSourceName());
+        encoded.setGeneration(state.getActiveGeneration());
+        encoded.setContentHash(Long.toString(state.getBuildingGeneration()));
+        encoded.setBinding(state.getBinding());
+        encoded.setSchemaVersion(state.getBinding() == null ? 1 : 2);
+        repo.save(state.getSourceName() + ReindexPipeline.GENERATION_PARTITION_SUFFIX, encoded);
+    }
+
+    static void requireNames(List<ReindexTarget> targets, Set<String> names) {
+        Set<String> configured = new java.util.LinkedHashSet<>();
+        for (ReindexTarget target : targets) {
+            if (!configured.add(target.name())) {
+                throw new IllegalArgumentException("重建后端名称重复: " + target.name());
+            }
+        }
+        if (configured.isEmpty() || !configured.equals(names)) {
+            throw new IllegalStateException("增量和重建后端不一致，请绑定相同的 ReindexTarget: "
+                    + names + " / " + configured);
+        }
+    }
+
+    // 兼容同时担任切换器和工厂的手工写入端。普通手工管线必须显式提供重建目标。
+    static List<ReindexTarget> infer(List<IndexSink> sinks, IndexGenerationBinding binding) {
+        List<ReindexTarget> result = new ArrayList<>();
+        for (IndexSink sink : sinks) {
+            if (binding != null && binding.targets().containsKey(sink.name())
+                    && sink instanceof CollectionSwitcher switcher && sink instanceof IndexTargetFactory factory) {
+                result.add(new ReindexTarget(switcher, factory, binding.targets().get(sink.name()).alias()));
+            }
+        }
+        return result;
+    }
+
+    /** 仅当所有后端仍指向已提交的活动代，才允许补录旧状态、续跑或继续增量。 */
+    static IndexGenerationBinding inspect(IndexGenerationState state, List<ReindexTarget> targets, long next) {
+        IndexGenerationBinding recorded = state.getBinding();
+        if (recorded != null) {
+            requireNames(targets, recorded.targets().keySet());
+        }
+        List<String> mismatches = new ArrayList<>();
+        Map<String, IndexGenerationBinding.Destination> verified = new LinkedHashMap<>();
+        for (ReindexTarget target : targets) {
+            String alias = target.getLogicalName();
+            CollectionSwitcher switcher = target.getSwitcher();
+            String actual;
+            try {
+                actual = switcher.resolveCurrent(alias);
+            } catch (RuntimeException e) {
+                mismatches.add("后端 " + target.name() + " 无法核对别名 " + alias + ": " + e.getMessage());
+                continue;
+            }
+            var old = recorded == null ? null : recorded.targets().get(target.name());
+            String expected = state.getActiveGeneration() > 0
+                    ? switcher.physicalName(alias, state.getActiveGeneration())
+                    : old == null ? actual : old.active();
+            String building = next == 0 ? null : switcher.physicalName(alias, next);
+            if (!Objects.equals(expected, actual) || (building != null && building.equals(actual))
+                    || (old != null && (!alias.equals(old.alias()) || !Objects.equals(expected, old.active())
+                    || !Objects.equals(old.building(), state.getBuildingGeneration() == 0 ? null : building)))) {
+                mismatches.add("后端 " + target.name() + " 别名 " + alias
+                        + " 实际=" + actual + "，预期=" + expected + "，在建=" + building + "，记录=" + old);
+            }
+            if (verified.put(target.name(), new IndexGenerationBinding.Destination(alias, actual, building)) != null) {
+                throw new IllegalArgumentException("重建后端名称重复: " + target.name());
+            }
+        }
+        if (!mismatches.isEmpty()) {
+            throw new IllegalStateException(String.join(" | ", mismatches));
+        }
+        return new IndexGenerationBinding(false, verified);
+    }
+
+    static List<IndexSink> bind(List<ReindexTarget> targets, IndexGenerationBinding binding, boolean building) {
+        List<IndexSink> sinks = new ArrayList<>();
+        for (ReindexTarget target : targets) {
+            var dest = binding.targets().get(target.name());
+            IndexSink sink = target.getFactory().sinkFor(building ? dest.building() : dest.active());
+            if (!target.name().equals(sink.name())) {
+                throw new IllegalStateException("写入端与后端名称不一致: " + target.name() + " / " + sink.name());
+            }
+            sinks.add(sink);
+        }
+        return sinks;
+    }
+}

@@ -8,7 +8,7 @@ package io.nebula.ai.rag.index;
  * 故 R3 另立源级别的代际状态。
  * <p>
  * 持久化复用 {@link IndexStateRepository}，以分区键 {@code <sourceName>#generation} 承载，
- * 编解码见 {@code ReindexPipeline}（无需改状态库接口，守 Y1）。
+ * 编解码见 {@code GenerationRouting}（无需改状态库接口，守 Y1）。
  *
  * @author Nebula Framework
  * @since 2.1.1
@@ -27,6 +27,16 @@ public class IndexGenerationState {
     /** schema 版本，首版 = 1 */
     private int schemaVersion = 1;
 
+    private IndexGenerationBinding binding;
+
+    public IndexGenerationBinding getBinding() {
+        return binding;
+    }
+
+    public void setBinding(IndexGenerationBinding binding) {
+        this.binding = binding;
+    }
+
     public IndexGenerationState() {
     }
 
@@ -39,6 +49,7 @@ public class IndexGenerationState {
         copy.activeGeneration = activeGeneration;
         copy.buildingGeneration = buildingGeneration;
         copy.schemaVersion = schemaVersion;
+        copy.binding = binding;
         return copy;
     }
 

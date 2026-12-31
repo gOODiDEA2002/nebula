@@ -71,7 +71,11 @@ public class VectorStoreIndexSink implements IndexSink {
         if (chunkIds == null || chunkIds.isEmpty()) {
             return;
         }
-        vectorStoreService.deleteAll(chunkIds);
+        int deleted = vectorStoreService.deleteAll(chunkIds);
+        if (deleted != chunkIds.size()) {
+            throw new IndexSinkException(NAME, docId, List.of(),
+                    "向量删除确认数不匹配，期望 " + chunkIds.size() + "，实际 " + deleted, null);
+        }
     }
 
     private Document toDocument(String docId, DocumentChunk chunk) {
