@@ -23,7 +23,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -167,23 +166,29 @@ class AsyncRpcPolicyTest {
 
     @Test
     void deadlineDuringBackoffPreventsNextAttempt() throws Exception {
-        var clock = new AtomicLong();
-        var thread = new AtomicReference<Thread>();
+        var clock = new AsyncRpcInvocation.Clock() {
+            private volatile long now;
+
+            @Override
+            public long nanoTime() {
+                return now;
+            }
+
+            @Override
+            public void sleep(long millis) {
+                // 模拟退避时被挂起，恢复执行时恰好到达截止时间。
+                now = TimeUnit.SECONDS.toNanos(1);
+            }
+        };
         var calls = new AtomicInteger();
-        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
-            var target = new AsyncRpcExecutionManager(storage, pool, mapper, clock::get);
-            String id = submit(target, "timed", () -> {
-                calls.incrementAndGet();
-                thread.set(Thread.currentThread());
-                throw new RpcNotDispatchedException("暂无实例", null);
-            });
-            await().pollDelay(0, TimeUnit.MILLISECONDS).pollInterval(1, TimeUnit.MILLISECONDS).until(() ->
-                    thread.get() != null && thread.get().getState() == Thread.State.TIMED_WAITING);
-            clock.set(TimeUnit.SECONDS.toNanos(1));
-            pool.submit(() -> {}).get(3, TimeUnit.SECONDS);
-            assertThat(calls).hasValue(1);
-            assertThat(records.get(id).getStatus()).isEqualTo(ExecutionStatus.TIMEOUT);
-        }
+        var target = new AsyncRpcExecutionManager(storage, Runnable::run, mapper, clock);
+        String id = submit(target, "timed", () -> {
+            calls.incrementAndGet();
+            throw new RpcNotDispatchedException("暂无实例", null);
+        });
+        assertThat(calls).hasValue(1);
+        assertThat(records.get(id).getStatus()).isEqualTo(ExecutionStatus.TIMEOUT);
+        assertThat(records.get(id).getMetadata()).containsEntry("stopReason", "timeout");
     }
 
     @Test

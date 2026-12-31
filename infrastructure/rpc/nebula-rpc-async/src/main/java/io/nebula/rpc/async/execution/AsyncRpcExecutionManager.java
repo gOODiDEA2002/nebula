@@ -17,7 +17,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.function.LongSupplier;
 
 /**
  * 异步RPC执行管理器
@@ -33,7 +32,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
     private final AsyncExecutionStorage storage;
     private final Executor rpcExecutor;
     private final TimedRpcCalls timedCalls;
-    private final LongSupplier nanoTime;
+    private final AsyncRpcInvocation.Clock clock;
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, Submission> active;
     private static final int[] RETRY_DELAYS_MS = {100, 500};
@@ -47,8 +46,8 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
     }
 
     AsyncRpcExecutionManager(AsyncExecutionStorage storage, Executor rpcExecutor, ObjectMapper objectMapper,
-                             LongSupplier nanoTime) {
-        this.nanoTime = nanoTime;
+                             AsyncRpcInvocation.Clock clock) {
+        this.clock = clock;
         this.storage = storage;
         this.rpcExecutor = rpcExecutor;
         this.timedCalls = new TimedRpcCalls(rpcExecutor);
@@ -90,7 +89,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
             Callable<T> callable) {
         
         timedCalls.checkOpen();
-        var invocation = new AsyncRpcInvocation<>(method, callable, nanoTime);
+        var invocation = new AsyncRpcInvocation<>(method, callable, clock);
         AsyncRpcExecution pending = createExecution(interfaceClass, method, args);
         String id = pending.getExecutionId();
         Snapshot initial;

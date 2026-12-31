@@ -10,21 +10,29 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.LongSupplier;
 
 /** 单次执行的业务尝试。仅管理器持有存储，迟到的调用无权写回结果。 */
 final class AsyncRpcInvocation<T> implements Callable<T> {
+    @FunctionalInterface
+    interface Clock {
+        long nanoTime();
+
+        default void sleep(long millis) throws InterruptedException {
+            Thread.sleep(millis);
+        }
+    }
+
     private final Callable<T> business;
     private final AsyncRpc annotation;
     private final long timeoutNanos;
-    private final LongSupplier nanoTime;
+    private final Clock clock;
     private long started;
     private volatile long attempts;
     private volatile boolean cancelled;
     private String stopReason = "non-retryable";
 
-    AsyncRpcInvocation(Method method, Callable<T> business, LongSupplier nanoTime) {
-        this.nanoTime = nanoTime;
+    AsyncRpcInvocation(Method method, Callable<T> business, Clock clock) {
+        this.clock = clock;
         this.business = business;
         annotation = method.getAnnotation(AsyncRpc.class);
         long seconds = annotation == null ? 0 : annotation.timeout();
@@ -36,7 +44,7 @@ final class AsyncRpcInvocation<T> implements Callable<T> {
     }
 
     void start() {
-        started = nanoTime.getAsLong();
+        started = clock.nanoTime();
     }
 
     boolean timed() {
@@ -44,7 +52,7 @@ final class AsyncRpcInvocation<T> implements Callable<T> {
     }
 
     long remainingNanos() {
-        return timed() ? timeoutNanos - (nanoTime.getAsLong() - started) : Long.MAX_VALUE;
+        return timed() ? timeoutNanos - (clock.nanoTime() - started) : Long.MAX_VALUE;
     }
 
     void cancel() {
@@ -86,7 +94,7 @@ final class AsyncRpcInvocation<T> implements Callable<T> {
                     stopReason = "insufficient-time-for-backoff";
                     throw failure;
                 }
-                Thread.sleep(delayMillis);
+                clock.sleep(delayMillis);
                 delayMillis = Math.min(1000, delayMillis * 2);
             }
         }
