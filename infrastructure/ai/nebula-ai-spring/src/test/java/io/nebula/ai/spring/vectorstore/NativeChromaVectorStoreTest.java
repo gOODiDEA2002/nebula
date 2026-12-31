@@ -25,6 +25,7 @@ class NativeChromaVectorStoreTest {
 
     private final ChromaApi api = mock(ChromaApi.class);
     private final EmbeddingModel model = mock(EmbeddingModel.class);
+    private final VectorStoreProperties properties = new VectorStoreProperties();
     private SpringAIVectorStoreService service;
 
     @BeforeEach
@@ -33,7 +34,7 @@ class NativeChromaVectorStoreTest {
                 .thenReturn(new ChromaApi.Collection("collection-id", "books", Map.of()));
         var backend = new NativeChromaVectorStore(api, model, "books", false);
         backend.afterPropertiesSet();
-        service = new SpringAIVectorStoreService(backend, mock(EmbeddingService.class), new VectorStoreProperties());
+        service = new SpringAIVectorStoreService(backend, mock(EmbeddingService.class), properties);
     }
 
     @Test
@@ -78,7 +79,9 @@ class NativeChromaVectorStoreTest {
         var reads = ArgumentCaptor.forClass(GetEmbeddingsRequest.class);
         var deletes = ArgumentCaptor.forClass(ChromaApi.DeleteEmbeddingsRequest.class);
         var order = inOrder(api);
-        order.verify(api, times(3)).getEmbeddings(any(), any(), eq("collection-id"), reads.capture());
+        // 每页之间还会核对集合 ID，按顺序消费前三页并单独断言读取总次数。
+        verify(api, times(4)).getEmbeddings(any(), any(), eq("collection-id"), any());
+        order.verify(api, calls(3)).getEmbeddings(any(), any(), eq("collection-id"), reads.capture());
         order.verify(api).deleteEmbeddings(any(), any(), eq("collection-id"), deletes.capture());
         order.verify(api).getEmbeddings(any(), any(), eq("collection-id"), reads.capture());
         var where = deletes.getValue().where();
@@ -127,6 +130,97 @@ class NativeChromaVectorStoreTest {
         assertThat(service.deleteByFilter(filter)).isOne();
         assertThat(service.deleteByFilter(filter)).isZero();
         verify(api, times(3)).deleteEmbeddings(any(), any(), any(), any());
+    }
+
+    @Test
+    void absentAndUnavailableAreDistinctAndExplicitCreationNeverWrites() {
+        clearInvocations(api);
+        assertThatThrownBy(() -> service.createCollection(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.createCollection(2)).hasMessageContaining("不支持");
+        verifyNoInteractions(api, model);
+
+        when(api.getCollection(any(), any(), any())).thenReturn(null)
+                .thenThrow(new IllegalStateException("权限不足"))
+                .thenReturn(new ChromaApi.Collection("new-id", "books", Map.of()));
+        assertThat(service.collectionExists()).isFalse();
+        assertThatThrownBy(service::collectionExists).hasRootCauseMessage("权限不足");
+        assertThatThrownBy(service::collectionExists).hasMessageContaining("切换");
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void queryPreservesDistanceOrderAndPassesTypedFilter() {
+        when(api.queryCollection(eq("SpringAiTenant"), eq("SpringAiDatabase"), eq("collection-id"), any()))
+                .thenReturn(new ChromaApi.QueryResponse(List.of(List.of("z", "a")), null,
+                        List.of(List.of("甲", "乙")), List.of(List.of(Map.of(), Map.of())), List.of(List.of(3d, 3d))));
+        var vector = List.of(1d, -2d);
+        var results = service.searchByVector(vector, 2, Map.of("revision", 7));
+        assertThat(results.getDocumentIds()).containsExactly("z", "a");
+        assertThat(results.getTotalFound()).isEqualTo(2);
+        assertThat(results.getMinScore()).isEqualTo(-2d);
+        service.searchByVector(vector, 2);
+
+        var requests = ArgumentCaptor.forClass(ChromaApi.QueryRequest.class);
+        verify(api, times(2)).queryCollection(any(), any(), any(), requests.capture());
+        var request = requests.getAllValues().getFirst();
+        assertThat(request.queryEmbeddings().getFirst()).containsExactly(1f, -2f);
+        assertThat(request.nResults()).isEqualTo(2);
+        assertThat(request.where()).isEqualTo(Map.of("revision", Map.of("$eq", 7)));
+        assertThat(requests.getValue().where()).isNull();
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void countIsReadOnlyAndAbortsOnTargetChangeOrRepeatedPage() {
+        when(api.countEmbeddings(any(), any(), eq("collection-id"))).thenReturn(2147483648L);
+        assertThat(service.count()).isEqualTo(2147483648L);
+        assertThat(service.count(Map.of())).isEqualTo(2147483648L);
+        when(api.getEmbeddings(any(), any(), any(), any())).thenReturn(ids("a"));
+        assertThatThrownBy(() -> service.count(Map.of("tag", 1))).hasMessageContaining("分页异常");
+        when(api.getCollection(any(), any(), any())).thenReturn(new ChromaApi.Collection("collection-id", "books", Map.of()))
+                .thenReturn(new ChromaApi.Collection("replaced", "books", Map.of()));
+        assertThatThrownBy(() -> service.count(Map.of("tag", 1))).hasMessageContaining("切换");
+        verify(api, never()).deleteEmbeddings(any(), any(), any(), any());
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void clearReportsConfirmedAndUncertainProgressAndRetriesOnlyRemainder() {
+        properties.setClearCollection("books");
+        when(api.countEmbeddings(any(), any(), any())).thenReturn(3L, 1L, 1L, 0L);
+        when(api.getEmbeddings(any(), any(), any(), any())).thenReturn(ids("a", "b"), ids("c"), ids("c"));
+        when(api.deleteEmbeddings(any(), any(), any(), any())).thenReturn(200, 503, 200);
+        assertThatThrownBy(service::clear).hasMessageContaining("已确认删除 2")
+                .hasMessageContaining("未确认批次 1").hasMessageContaining("503");
+        assertThat(service.clear()).isTrue();
+        var pages = ArgumentCaptor.forClass(GetEmbeddingsRequest.class);
+        verify(api, times(3)).getEmbeddings(any(), any(), eq("collection-id"), pages.capture());
+        assertThat(pages.getAllValues()).allSatisfy(page -> {
+            assertThat(page.offset()).isZero();
+            assertThat(page.limit()).isEqualTo(512);
+            assertThat(page.include()).isEmpty();
+        });
+        var batches = ArgumentCaptor.forClass(ChromaApi.DeleteEmbeddingsRequest.class);
+        verify(api, times(3)).deleteEmbeddings(any(), any(), eq("collection-id"), batches.capture());
+        assertThat(batches.getAllValues()).extracting(ChromaApi.DeleteEmbeddingsRequest::ids)
+                .containsExactly(List.of("a", "b"), List.of("c"), List.of("c"));
+        verify(api, never()).deleteCollection(any(), any(), any());
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void clearStopsOnNoProgressOrChangedCollectionBeforeDelete() {
+        properties.setClearCollection("books");
+        when(api.countEmbeddings(any(), any(), any())).thenReturn(1L);
+        when(api.getEmbeddings(any(), any(), any(), any())).thenReturn(ids("a"));
+        when(api.deleteEmbeddings(any(), any(), any(), any())).thenReturn(200);
+        assertThatThrownBy(service::clear).hasMessageContaining("清空数量不符");
+        var current = new ChromaApi.Collection("collection-id", "books", Map.of());
+        when(api.getCollection(any(), any(), any())).thenReturn(current, current,
+                new ChromaApi.Collection("new-id", "books", Map.of()));
+        assertThatThrownBy(service::clear).hasMessageContaining("切换");
+        verify(api, times(1)).deleteEmbeddings(any(), any(), any(), any());
+        verifyNoInteractions(model);
     }
 
     private GetEmbeddingResponse ids(String... ids) {

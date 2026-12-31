@@ -160,9 +160,10 @@ class RabbitMQMessageProducerTest {
 
     @Test
     void orderedShardDoesNotBecomeQueue() throws Exception {
+        when(channel.waitForConfirms(5000L)).thenReturn(true);
         assertThat(producer.sendOrderedMessage("t", "v", "shard").isSuccess()).isTrue();
         verify(channel, never()).queueDeclare(anyString(), anyBoolean(), anyBoolean(), anyBoolean(), any());
-        verify(channel).basicPublish(eq("t"), eq("t"), any(), any());
+        verify(channel).basicPublish(eq("t"), eq("t"), eq(true), any(), any());
     }
 
     @Test

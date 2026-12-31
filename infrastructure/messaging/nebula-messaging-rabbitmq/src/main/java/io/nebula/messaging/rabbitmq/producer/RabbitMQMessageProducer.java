@@ -1,27 +1,34 @@
 package io.nebula.messaging.rabbitmq.producer;
 
-import io.nebula.messaging.core.producer.MessageProducer;
-import io.nebula.messaging.core.message.Message;
-import io.nebula.messaging.core.serializer.MessageSerializer;
-import io.nebula.messaging.rabbitmq.config.RabbitMQProperties;
-import com.rabbitmq.client.Return;
-import io.nebula.messaging.rabbitmq.delay.DelayMessageProducer;
-import io.nebula.messaging.rabbitmq.delay.DelayMessageResult;
+import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
-import com.rabbitmq.client.AMQP;
+import com.rabbitmq.client.Return;
+import io.nebula.messaging.core.message.Message;
+import io.nebula.messaging.core.producer.MessageProducer;
+import io.nebula.messaging.core.serializer.MessageSerializer;
+import io.nebula.messaging.rabbitmq.config.RabbitMQProperties;
+import io.nebula.messaging.rabbitmq.delay.DelayMessageProducer;
+import io.nebula.messaging.rabbitmq.delay.DelayMessageResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.HashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * RabbitMQ 消息生产者实现
@@ -36,6 +43,9 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
     private final MessageSerializer messageSerializer;
     private final DelayMessageProducer delayMessageProducer;
     private final RabbitMQProperties.Producer publisher;
+
+    private volatile OrderedPublisher orderedPublisher;
+    private volatile ThreadPoolExecutor batchExecutor;
 
     private Duration timeout = Duration.ofSeconds(30);
     private volatile boolean started = false;
@@ -56,11 +66,22 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
         this.connection = connection;
         this.messageSerializer = messageSerializer;
         this.delayMessageProducer = delayMessageProducer;
+        initializePublishers();
+    }
+
+    private void initializePublishers() {
+        orderedPublisher = new OrderedPublisher(connection, publisher.getOrderedChannels());
+        int workers = publisher.getBatchConcurrency();
+        batchExecutor = new ThreadPoolExecutor(workers, workers, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(publisher.getBatchQueueCapacity()),
+                Thread.ofPlatform().daemon().name("nebula-rabbit-batch-", 0).factory());
+        batchExecutor.allowCoreThreadTimeOut(true);
     }
 
     @Override
     public SendResult send(Message<T> message) {
-        return doSend(message.getTopic(), message.getQueue(), message.getPayload(), message.getHeaders(), message.getTag());
+        return sendItem(message.getTopic(), message.getQueue(), message.getPayload(), message.getHeaders(),
+                message.getTag(), null);
     }
 
     @Override
@@ -80,7 +101,7 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
 
     @Override
     public SendResult send(String topic, String queue, T payload, Map<String, String> headers) {
-        return doSend(topic, queue, payload, headers, null);
+        return sendItem(topic, queue, payload, headers, null, null);
     }
 
     /**
@@ -88,37 +109,68 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
      *
      * @param tag 指定队列时仅保留为元数据，未指定队列时用于主题路由
      */
-    private SendResult doSend(String topic, String queue, T payload, Map<String, String> headers, String tag) {
+    private SendResult sendItem(String topic, String queue, T payload, Map<String, String> headers,
+                                String tag, String shardKey) {
         long startTime = System.currentTimeMillis();
         String messageId = generateMessageId();
-        boolean direct = queue != null && !queue.isBlank();
-        String routingKey = direct ? queue : tag != null && !tag.isBlank() ? tag : topic;
-        try (Channel channel = connection.createChannel()) {
-            byte[] messageBody = messageSerializer.serialize(payload);
-            AMQP.BasicProperties properties = buildMessageProperties(messageId, headers, tag);
-            if (direct) {
-                publishToQueue(channel, queue, properties, messageBody);
-            } else {
-                declareExchangeIfNotExists(channel, topic);
-                channel.basicPublish(topic, routingKey, properties, messageBody);
+        Exception failure = null;
+        try {
+            OrderedPublisher ordered = orderedPublisher;
+            if (ordered == null) {
+                throw new IllegalStateException("生产者已停止，未发送");
             }
-
-            long elapsedTime = System.currentTimeMillis() - startTime;
-            recordSend(true, elapsedTime);
-            logger.debug("Message sent successfully: topic={}, queue={}, routingKey={}, messageId={}, elapsed={}ms", 
-                topic, queue, routingKey, messageId, elapsedTime);
-            
-            return new RabbitMQSendResult(true, messageId, topic, queue, startTime, elapsedTime, null, null);
-            
+            byte[] body = messageSerializer.serialize(payload);
+            AMQP.BasicProperties properties = buildMessageProperties(messageId, headers, tag);
+            if (orderedPublisher != ordered) {
+                throw new IllegalStateException("生产者已停止，未发送");
+            }
+            if (shardKey != null) {
+                ordered.publish(topic, queue, shardKey, properties, body, publisher.getConfirmTimeout());
+            } else {
+                publishOnce(topic, queue, tag, properties, body);
+            }
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            long elapsedTime = System.currentTimeMillis() - startTime;
-            recordSend(false, elapsedTime);
+            failure = e;
             logger.error("Failed to send message: topic={}, queue={}, messageId={}", topic, queue, messageId, e);
-            return new RabbitMQSendResult(false, messageId, topic, queue, startTime, elapsedTime, 
-                "Failed to send message: " + e.getMessage(), e);
+        }
+        long elapsed = System.currentTimeMillis() - startTime;
+        recordSend(failure == null, elapsed);
+        return new RabbitMQSendResult(failure == null, messageId, topic, queue, startTime, elapsed,
+                failure == null ? null : "Failed to send message: " + failure.getMessage(), failure);
+    }
+
+    private void publishOnce(String topic, String queue, String tag, AMQP.BasicProperties properties, byte[] body)
+            throws IOException, InterruptedException, TimeoutException {
+        Channel channel = connection.createChannel();
+        if (channel == null) {
+            throw new IOException("RabbitMQ 没有可用的发布通道");
+        }
+        try {
+            if (queue != null && !queue.isBlank()) {
+                publishToQueue(channel, queue, properties, body);
+            } else {
+                declareExchangeIfNotExists(channel, topic);
+                channel.basicPublish(topic, tag != null && !tag.isBlank() ? tag : topic, properties, body);
+            }
+        } finally {
+            closeChannel(channel);
+        }
+    }
+
+    static void closeChannel(Channel channel) {
+        try {
+            channel.close();
+        } catch (Exception closeFailure) {
+            // 关闭失败不能改变已完成的发布结果，否则调用方可能重复发送。
+            try {
+                channel.abort();
+            } catch (Exception abortFailure) {
+                closeFailure.addSuppressed(abortFailure);
+            }
+            logger.warn("关闭 RabbitMQ 发布通道失败", closeFailure);
         }
     }
 
@@ -178,14 +230,19 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
 
     @Override
     public SendResult sendOrderedMessage(String topic, T payload, String shardKey) {
-        // RabbitMQ 的顺序消息可以通过单一消费者或分区队列实现
-        // 这里提供基础实现
-        return send(topic, payload);
+        return sendOrderedMessage(topic, null, payload, shardKey);
     }
 
     @Override
     public SendResult sendOrderedMessage(String topic, String queue, T payload, String shardKey) {
-        return send(topic, queue, payload);
+        if (shardKey == null || shardKey.isBlank()) {
+            throw new IllegalArgumentException("分片键不能为空");
+        }
+        String targetQueue = queue == null || queue.isBlank() ? null : queue;
+        if (targetQueue == null && (topic == null || topic.isBlank())) {
+            throw new IllegalArgumentException("消息主题不能为空");
+        }
+        return sendItem(topic, targetQueue, payload, null, null, shardKey);
     }
 
     @Override
@@ -196,19 +253,96 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
 
     @Override
     public BatchSendResult sendBatch(List<Message<T>> messages) {
-        // TODO: 实现批量发送
-        throw new UnsupportedOperationException("Batch send not implemented yet");
+        requireBatch(messages);
+        return sendItems(messages, batchExecutor);
     }
 
     @Override
     public BatchSendResult sendBatch(String topic, List<T> payloads) {
-        // TODO: 实现批量发送
-        throw new UnsupportedOperationException("Batch send not implemented yet");
+        requireBatch(payloads);
+        if (topic == null || topic.isBlank()) {
+            throw new IllegalArgumentException("消息主题不能为空");
+        }
+        return sendBatch(payloads.stream().map(payload -> Message.of(topic, payload)).toList());
+    }
+
+    private static void requireBatch(List<?> items) {
+        if (items == null) {
+            throw new IllegalArgumentException("批量消息列表不能为 null");
+        }
+    }
+
+    private BatchSendResult sendItems(List<Message<T>> messages, ThreadPoolExecutor executor) {
+        long start = System.nanoTime();
+        List<SendResult> results = new ArrayList<>(messages.size());
+        for (Message<T> message : messages) {
+            String reason = null;
+            if (Thread.currentThread().isInterrupted()) {
+                reason = "线程已中断，未发送";
+            } else if (executor.isShutdown()) {
+                reason = "生产者已停止，未发送";
+            } else if (message == null || message.getTopic() == null || message.getTopic().isBlank()
+                    || message.getPayload() == null) {
+                reason = "消息、主题或载荷为空，未发送";
+            }
+            if (reason == null) {
+                results.add(send(message));
+            } else {
+                recordSend(false, 0);
+                results.add(new RabbitMQSendResult(false, generateMessageId(),
+                        message == null ? null : message.getTopic(), message == null ? null : message.getQueue(),
+                        System.currentTimeMillis(), 0, reason, null));
+            }
+        }
+        return new BatchResult(List.copyOf(results), results.stream().filter(r -> !r.isSuccess()).toList(),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
     }
 
     @Override
     public CompletableFuture<BatchSendResult> sendBatchAsync(List<Message<T>> messages) {
-        return CompletableFuture.supplyAsync(() -> sendBatch(messages));
+        ThreadPoolExecutor executor = batchExecutor;
+        try {
+            requireBatch(messages);
+            List<Message<T>> snapshot = messages.stream().map(this::snapshot).toList();
+            BatchTask task = new BatchTask(() -> sendItems(snapshot, executor), new CompletableFuture<>());
+            executor.execute(task);
+            return task.future();
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    private Message<T> snapshot(Message<T> message) {
+        if (message == null) {
+            return null;
+        }
+        return Message.<T>builder().topic(message.getTopic()).queue(message.getQueue()).tag(message.getTag())
+                .headers(new HashMap<>(message.getHeaders())).payload(message.getPayload()).build();
+    }
+
+    private record BatchTask(Supplier<BatchSendResult> action, CompletableFuture<BatchSendResult> future)
+            implements Runnable {
+        @Override
+        public void run() {
+            if (!future.isDone()) {
+                try {
+                    future.complete(action.get());
+                } catch (Throwable failure) {
+                    future.completeExceptionally(failure);
+                }
+            }
+        }
+    }
+
+    private record BatchResult(List<SendResult> results, List<SendResult> failures, long elapsed)
+            implements BatchSendResult {
+        public boolean isAllSuccess() { return failures.isEmpty(); }
+        public int getSuccessCount() { return results.size() - failures.size(); }
+        public int getFailedCount() { return failures.size(); }
+        public int getTotalCount() { return results.size(); }
+        public List<SendResult> getResults() { return results; }
+        public List<SendResult> getFailedResults() { return failures; }
+        public long getElapsedTime() { return elapsed; }
     }
 
     @Override
@@ -233,14 +367,32 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
     }
 
     @Override
-    public void start() {
+    public synchronized void start() {
+        if (orderedPublisher == null) {
+            initializePublishers();
+        }
         started = true;
         logger.info("RabbitMQ Message Producer started");
     }
 
     @Override
     public void stop() {
-        started = false;
+        List<Runnable> pending;
+        synchronized (this) {
+            started = false;
+            OrderedPublisher current = orderedPublisher;
+            if (current == null) {
+                return;
+            }
+            orderedPublisher = null;
+            pending = batchExecutor.shutdownNow();
+            current.close();
+        }
+        // 完成 Future 可能同步调用业务回调，不能占用生命周期锁。
+        for (Runnable runnable : pending) {
+            BatchTask task = (BatchTask) runnable;
+            task.future().completeExceptionally(new RejectedExecutionException("生产者已停止，未发送"));
+        }
         logger.info("RabbitMQ Message Producer stopped");
     }
 
@@ -269,7 +421,7 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
     // 私有方法
 
     private String generateMessageId() {
-        return "MSG_" + System.currentTimeMillis() + "_" + Thread.currentThread().getId();
+        return "MSG_" + UUID.randomUUID();
     }
 
     private void declareExchangeIfNotExists(Channel channel, String exchangeName) throws IOException {
@@ -299,15 +451,23 @@ public class RabbitMQMessageProducer<T> implements MessageProducer<T> {
         // 默认交换机按物理队列名寻址，避免主题交换机上的历史绑定和通配订阅误收。
         channel.basicPublish("", queue, mandatory, properties, body);
         if (confirms) {
-            try {
-                if (!channel.waitForConfirms(timeoutMillis)) {
-                    throw new IOException("RabbitMQ 拒绝确认发布");
-                }
-            } catch (TimeoutException e) {
-                throw new TimeoutException("发布确认超时，发送结果未知");
-            }
+            awaitConfirm(channel, timeoutMillis);
         }
-        Return rejection = returned.get();
+        checkReturn(returned.get());
+    }
+
+    static void awaitConfirm(Channel channel, long timeoutMillis)
+            throws IOException, InterruptedException, TimeoutException {
+        try {
+            if (!channel.waitForConfirms(timeoutMillis)) {
+                throw new IOException("RabbitMQ 拒绝确认发布");
+            }
+        } catch (TimeoutException e) {
+            throw new TimeoutException("发布确认超时，发送结果未知");
+        }
+    }
+
+    static void checkReturn(Return rejection) throws IOException {
         if (rejection != null) {
             throw new IOException("消息被退回: " + rejection.getReplyCode() + " " + rejection.getReplyText());
         }

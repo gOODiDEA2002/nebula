@@ -13,9 +13,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.LongSupplier;
 
 /**
  * 异步RPC执行管理器
@@ -26,10 +28,12 @@ import java.util.concurrent.RejectedExecutionException;
  * @since 2.1.0
  */
 @Slf4j
-public class AsyncRpcExecutionManager {
+public class AsyncRpcExecutionManager implements AutoCloseable {
     
     private final AsyncExecutionStorage storage;
     private final Executor rpcExecutor;
+    private final TimedRpcCalls timedCalls;
+    private final LongSupplier nanoTime;
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, Submission> active;
     private static final int[] RETRY_DELAYS_MS = {100, 500};
@@ -39,8 +43,15 @@ public class AsyncRpcExecutionManager {
             new WeakHashMap<>();
 
     public AsyncRpcExecutionManager(AsyncExecutionStorage storage, Executor rpcExecutor, ObjectMapper objectMapper) {
+        this(storage, rpcExecutor, objectMapper, System::nanoTime);
+    }
+
+    AsyncRpcExecutionManager(AsyncExecutionStorage storage, Executor rpcExecutor, ObjectMapper objectMapper,
+                             LongSupplier nanoTime) {
+        this.nanoTime = nanoTime;
         this.storage = storage;
         this.rpcExecutor = rpcExecutor;
+        this.timedCalls = new TimedRpcCalls(rpcExecutor);
         this.objectMapper = objectMapper;
         if (storage instanceof ConditionalAsyncExecutionStorage) {
             active = new ConcurrentHashMap<>();
@@ -76,6 +87,8 @@ public class AsyncRpcExecutionManager {
             Object[] args,
             Callable<T> callable) {
         
+        timedCalls.checkOpen();
+        var invocation = new AsyncRpcInvocation<>(method, callable, nanoTime);
         AsyncRpcExecution pending = createExecution(interfaceClass, method, args);
         String id = pending.getExecutionId();
         Snapshot initial;
@@ -93,7 +106,7 @@ public class AsyncRpcExecutionManager {
         try {
             rpcExecutor.execute(() -> {
                 try {
-                    executeAsync(task, callable);
+                    executeAsync(task, invocation);
                 } finally {
                     active.remove(id, task);
                 }
@@ -102,7 +115,8 @@ public class AsyncRpcExecutionManager {
             try {
                 synchronized (task) {
                     if (task.current == initial) {
-                        task.current = write(initial, failure(pending, e, "submission"));
+                        var rejected = invocation.terminal(pending, "rejected");
+                        task.current = write(initial, failure(rejected, e, "submission"));
                     }
                 }
             } finally {
@@ -117,20 +131,39 @@ public class AsyncRpcExecutionManager {
         return pending.toBuilder().metadata(new HashMap<>(pending.getMetadata())).build();
     }
 
-    private <T> void executeAsync(Submission task, Callable<T> callable) {
+    private <T> void executeAsync(Submission task, AsyncRpcInvocation<T> invocation) {
         Snapshot running = start(task);
         if (running == null) {
             return;
         }
-        AsyncRpcExecution execution = running.execution();
+        invocation.start();
         T result;
         try {
-            result = callable.call();
+            timedCalls.checkOpen();
+            result = invocation.timed() ? timedCalls.invoke(invocation) : invocation.call();
+            invocation.checkDeadline();
         } catch (Exception e) {
-            log.error("[AsyncRpc] 业务执行失败: executionId={}", execution.getExecutionId(), e);
-            write(running, failure(execution, e, "business"));
+            boolean expired = invocation.remainingNanos() <= 0;
+            String reason = expired ? "timeout" : switch (e) {
+                case RejectedExecutionException rejected -> "rejected";
+                case CancellationException cancelled -> "interrupted";
+                case InterruptedException interrupted -> "interrupted";
+                default -> null;
+            };
+            var execution = invocation.terminal(running.execution(), reason);
+            var failed = failure(execution, e, expired ? "timeout" : "business");
+            if (expired) {
+                failed.setStatus(ExecutionStatus.TIMEOUT);
+                failed.setErrorMessage("异步 RPC 执行超时");
+            }
+            log.error("[AsyncRpc] 业务执行失败: executionId={}, status={}", execution.getExecutionId(), failed.getStatus(), e);
+            write(running, failed);
+            if (e instanceof InterruptedException && !invocation.timed()) {
+                Thread.currentThread().interrupt();
+            }
             return;
         }
+        AsyncRpcExecution execution = invocation.terminal(running.execution(), "success");
         AsyncRpcExecution terminal;
         try {
             terminal = execution.toBuilder().result(objectMapper.writeValueAsString(result))
@@ -138,6 +171,7 @@ public class AsyncRpcExecutionManager {
         } catch (Exception e) {
             terminal = failure(execution, e, "result-encoding");
             terminal.getMetadata().put("businessCompleted", "true");
+            terminal.getMetadata().put("stopReason", "result-encoding");
         }
         if (write(running, terminal) != null) {
             log.info("[AsyncRpc] 已保存终态: executionId={}, status={}", execution.getExecutionId(), terminal.getStatus());
@@ -272,7 +306,13 @@ public class AsyncRpcExecutionManager {
         if (current == null || current.execution().getStatus() != ExecutionStatus.PENDING) {
             return null;
         }
-        AsyncRpcExecution cancelled = current.execution().toBuilder()
+        var metadata = new HashMap<String, String>();
+        if (current.execution().getMetadata() != null) {
+            metadata.putAll(current.execution().getMetadata());
+        }
+        metadata.put("attempts", "0");
+        metadata.put("stopReason", "cancelled");
+        AsyncRpcExecution cancelled = current.execution().toBuilder().metadata(metadata)
                 .status(ExecutionStatus.CANCELLED).finishTime(LocalDateTime.now()).build();
         return write(current, cancelled);
     }
@@ -298,5 +338,10 @@ public class AsyncRpcExecutionManager {
                 .createTime(LocalDateTime.now())
                 .metadata(new HashMap<>())
                 .build();
+    }
+
+    @Override
+    public void close() {
+        timedCalls.close();
     }
 }

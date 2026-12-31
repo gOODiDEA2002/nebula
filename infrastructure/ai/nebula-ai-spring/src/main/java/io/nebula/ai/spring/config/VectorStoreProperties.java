@@ -13,6 +13,9 @@ import org.springframework.stereotype.Component;
 @Data
 @ConfigurationProperties(prefix = "nebula.ai.vector-store")
 public class VectorStoreProperties {
+
+    /** 允许 clear() 操作的专用物理集合全名。默认关闭，调用期间须暂停写入、重建和别名切换。 */
+    private String clearCollection = "";
     
     /**
      * 批处理大小

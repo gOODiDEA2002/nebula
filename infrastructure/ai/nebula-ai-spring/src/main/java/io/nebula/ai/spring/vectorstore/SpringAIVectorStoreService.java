@@ -10,6 +10,7 @@ import io.nebula.ai.spring.config.VectorStoreProperties;
 
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -47,6 +49,9 @@ public class SpringAIVectorStoreService implements VectorStoreService {
     private final VectorStoreProperties properties;
     private final NativeVectorStore nativeStore;
     private final QdrantIdMappingVectorStore mapping;
+
+    @Value("${nebula.ai.rag.indexing.reindex.vector-alias:}")
+    private String reindexAlias = "";
 
     @Autowired
     public SpringAIVectorStoreService(
@@ -326,21 +331,31 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public int deleteByFilter(Map<String, Object> filter) {
-        Map<String, Object> snapshot = filter == null ? Map.of() : new LinkedHashMap<>(filter);
+        var snapshot = validatedFilter(filter);
         if (snapshot.isEmpty()) {
             throw new IllegalArgumentException("向量删除条件不能为空");
         }
+        return execute("无法确认向量删除目标或匹配数量",
+                () -> requireNativeStore().select(snapshot).deleteAndVerify());
+    }
+
+    private static Map<String, Object> validatedFilter(Map<String, Object> filter) {
+        Map<String, Object> snapshot = filter == null ? Map.of() : new LinkedHashMap<>(filter);
         snapshot.forEach((key, value) -> {
             if (key == null || key.isBlank() || key.startsWith("$") || !isScalar(value)) {
-                throw new IllegalArgumentException("不支持的向量删除条件: " + key);
+                throw new IllegalArgumentException("不支持的向量过滤条件: " + key);
             }
         });
+        return snapshot;
+    }
+
+    private static <T> T execute(String message, Supplier<T> operation) {
         try {
-            return requireNativeStore().select(snapshot).deleteAndVerify();
+            return operation.get();
         } catch (IllegalArgumentException | VectorStoreException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new VectorStoreException("无法确认向量删除目标或匹配数量: " + e.getMessage(), e);
+            throw new VectorStoreException(message + ": " + e.getMessage(), e);
         }
     }
 
@@ -476,22 +491,45 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public SearchResult searchByVector(List<Double> vector, int topK) {
-        try {
-            log.debug("执行向量搜索: dimension={}, topK={}", vector.size(), topK);
-
-            // Spring AI VectorStore 主要支持文本搜索
-            // 向量搜索需要使用更低级的API或者先将向量转换为查询
-            throw new VectorStoreException("Spring AI VectorStore 暂不支持直接向量搜索");
-
-        } catch (Exception e) {
-            log.error("向量搜索失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("向量搜索失败: " + e.getMessage(), e);
-        }
+        return searchByVector(vector, topK, Map.of());
     }
 
     @Override
     public SearchResult searchByVector(List<Double> vector, int topK, Map<String, Object> filter) {
-        return searchByVector(vector, topK);
+        if (vector == null || vector.isEmpty() || topK <= 0) {
+            throw new IllegalArgumentException("查询向量不能为空且 topK 必须为正数");
+        }
+        float[] query = new float[vector.size()];
+        int index = 0;
+        for (Double value : vector) {
+            if (value == null || !Float.isFinite(value.floatValue())) {
+                throw new IllegalArgumentException("向量分量超出单精度有限数值范围: " + index);
+            }
+            query[index++] = value.floatValue();
+        }
+        var snapshot = validatedFilter(filter);
+        return execute("向量搜索失败", () -> {
+            var results = requireNativeStore().search(query, topK, snapshot).stream()
+                    .map(this::convertHit).toList();
+            return SearchResult.builder().documents(results).totalFound(results.size())
+                    .timestamp(LocalDateTime.now()).build();
+        });
+    }
+
+    private SearchResult.DocumentResult convertHit(NativeVectorStore.Hit hit) {
+        var row = hit.row();
+        String id = row.id();
+        if (mapping != null) {
+            Object original = row.metadata().get(mapping.getOriginalDocIdField());
+            if (!(original instanceof String businessId) || businessId.isBlank()
+                    || !mapping.toPointId(businessId).equals(row.id())) {
+                throw new VectorStoreException("文档身份冲突: " + row.id());
+            }
+            id = businessId;
+        }
+        verifyId(row, "nebula_id", id);
+        var document = Document.builder().id(id).content(row.content()).metadata(row.metadata()).build();
+        return SearchResult.DocumentResult.fromDocument(document, hit.score());
     }
 
     @Override
@@ -501,26 +539,25 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public long count() {
-        throw new UnsupportedOperationException("Spring AI VectorStore does not support count operation");
+        return count(Map.of());
     }
 
     @Override
     public long count(Map<String, Object> filter) {
-        throw new UnsupportedOperationException("Spring AI VectorStore does not support count with filter");
+        var snapshot = validatedFilter(filter);
+        return execute("向量计数失败", () -> requireNativeStore().select(snapshot).countAndVerify());
     }
 
     @Override
     public boolean clear() {
-        try {
-            log.warn("清空向量存储 - 这是一个危险操作");
-            // Spring AI VectorStore 没有直接的清空方法
-            // 需要根据具体实现来处理
-            throw new VectorStoreException("Spring AI VectorStore 暂不支持清空操作");
-
-        } catch (Exception e) {
-            log.error("清空向量存储失败: {}", e.getMessage(), e);
-            throw new VectorStoreException("清空向量存储失败: " + e.getMessage(), e);
+        var backend = requireNativeStore();
+        String allowed = properties.getClearCollection();
+        if (allowed == null || allowed.isBlank() || !allowed.equals(backend.collection())
+                || allowed.chars().anyMatch(c -> "*?[]{}".indexOf(c) >= 0)) {
+            throw new VectorStoreException("clear-collection 未明确授权当前物理集合: " + backend.collection());
         }
+        backend.clearTarget(reindexAlias).clearAndVerify();
+        return true;
     }
 
     @Override
@@ -542,9 +579,13 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public boolean createCollection(int dimension) {
-        // Spring AI VectorStore 通常在首次使用时自动创建
-        log.info("Spring AI VectorStore 将在首次使用时自动创建集合");
-        return true;
+        if (dimension <= 0) {
+            throw new IllegalArgumentException("集合维度必须为正数");
+        }
+        return execute("创建集合失败", () -> {
+            requireNativeStore().createCollection(dimension, reindexAlias);
+            return true;
+        });
     }
 
     @Override
@@ -555,7 +596,7 @@ public class SpringAIVectorStoreService implements VectorStoreService {
 
     @Override
     public boolean collectionExists() {
-        return isAvailable(); // 简化实现
+        return execute("查询集合失败", () -> requireNativeStore().collectionExists());
     }
 
     /**

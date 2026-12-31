@@ -74,6 +74,12 @@ public class RocketMQProperties {
          * 消息体最大大小（字节），默认 4MB
          */
         private int maxMessageSize = 4 * 1024 * 1024;
+
+        /** 单个事务生产者保留的最大终态条数。 */
+        private int transactionCacheCapacity = 10_000;
+
+        /** 自首次确认起计时，读取不续期。 */
+        private java.time.Duration transactionCacheTtl = java.time.Duration.ofMinutes(30);
     }
 
     /**

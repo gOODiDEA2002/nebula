@@ -1,5 +1,6 @@
 package io.nebula.rpc.async.execution;
 
+import io.nebula.rpc.async.annotation.AsyncRpc;
 import io.nebula.rpc.async.storage.AsyncExecutionStorage;
 import io.nebula.rpc.async.storage.ConditionalAsyncExecutionStorage;
 import io.nebula.rpc.async.storage.ConditionalAsyncExecutionStorage.Snapshot;
@@ -111,7 +112,8 @@ class AsyncRpcExecutionManagerTest {
             return null;
         }).when(storage).save(any());
         var manager = new AsyncRpcExecutionManager(storage, Runnable::run, JsonMapper.builder().build());
-        var pending = manager.submitAsync(TestService.class, method(), null, calls::incrementAndGet);
+        var pending = manager.submitAsync(TestService.class, TestService.class.getMethod("retried"),
+                null, calls::incrementAndGet);
         assertThat(calls).hasValue(1);
         assertThat(attempts).hasValue(2);
         assertThat(writes).extracting(AsyncRpcExecution::getStatus).containsExactly(
@@ -157,6 +159,7 @@ class AsyncRpcExecutionManagerTest {
                 .isInstanceOf(RejectedExecutionException.class);
         assertThat(last.get().getStatus()).isEqualTo(ExecutionStatus.FAILED);
         assertThat(last.get().getFinishTime()).isNotNull();
+        assertThat(last.get().getMetadata()).containsEntry("attempts", "0").containsEntry("stopReason", "rejected");
         org.mockito.Mockito.doThrow(new IllegalStateException("down")).when(storage).save(any());
         assertThatThrownBy(() -> manager.submitAsync(TestService.class, method(), null, () -> "never"))
                 .hasMessage("down");
@@ -287,5 +290,6 @@ class AsyncRpcExecutionManagerTest {
 
     interface TestService {
         String execute(String input);
+        @AsyncRpc(retry = true, timeout = 1) int retried();
     }
 }

@@ -1,5 +1,6 @@
 package io.nebula.rpc.core.discovery;
 
+import io.nebula.rpc.core.client.RpcNotDispatchedException;
 import io.nebula.discovery.core.ServiceDiscovery;
 import io.nebula.discovery.core.ServiceInstance;
 import io.nebula.discovery.core.LoadBalancer;
@@ -87,10 +88,15 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
             serviceName = getServiceName(serviceClass);
         }
         
-        ServiceInstance instance = selectServiceInstance(serviceName);
-        
+        ServiceInstance instance;
+        try {
+            instance = selectServiceInstance(serviceName);
+        } catch (ServiceDiscoveryException e) {
+            throw new IllegalStateException("无法获取服务实例: " + serviceName, e);
+        }
+
         if (instance == null) {
-            throw new RuntimeException("没有可用的服务实例: " + serviceName);
+            throw new RpcNotDispatchedException("没有可用的服务实例: " + serviceName, null);
         }
         
         try {
@@ -105,6 +111,8 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
             return method == null ? delegateClient.call(serviceClass, methodName, args)
                     : delegateClient.callWithMethod(serviceClass, method, args);
 
+        } catch (RpcNotDispatchedException e) {
+            throw e;
         } catch (Exception e) {
             log.error("RPC调用失败: serviceName={}, instance={}, method={}", 
                     serviceName, instance.getAddress(), methodName, e);
@@ -136,8 +144,12 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
     
     @Override
     public String getServiceAddress(String serviceName) {
-        ServiceInstance instance = selectServiceInstance(serviceName);
-        return instance != null ? instance.getAddress() : null;
+        try {
+            ServiceInstance instance = selectServiceInstance(serviceName);
+            return instance != null ? instance.getAddress() : null;
+        } catch (ServiceDiscoveryException e) {
+            return null;
+        }
     }
     
     @Override
@@ -162,7 +174,7 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
      * @param serviceName 服务名称
      * @return 选中的服务实例，如果没有可用实例返回null
      */
-    private ServiceInstance selectServiceInstance(String serviceName) {
+    private ServiceInstance selectServiceInstance(String serviceName) throws ServiceDiscoveryException {
         try {
             // 从服务发现获取服务实例
             List<ServiceInstance> instances = serviceDiscovery.getInstances(serviceName, true);
@@ -198,7 +210,7 @@ public class ServiceDiscoveryRpcClient implements io.nebula.rpc.core.client.RpcC
                 return loadBalancer.choose(cachedInstances);
             }
             
-            return null;
+            throw e;
         }
     }
     

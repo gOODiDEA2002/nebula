@@ -15,16 +15,22 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.*;
 
@@ -57,6 +63,7 @@ class RabbitRoutingIntegrationTest {
 
     @AfterEach
     void close() throws Exception {
+        producer.close();
         consumer.stop();
         try (Connection ignored = connection) {
             for (String queue : List.of(a, b, vip, wildcard)) {
@@ -64,6 +71,133 @@ class RabbitRoutingIntegrationTest {
             }
             admin.exchangeDelete(topic);
         }
+    }
+
+    @Test
+    void batchPreservesRoutesResultsAndIds() throws Exception {
+        bind(a, topic);
+        bind(b, topic);
+        bind(vip, "vip");
+        var batch = producer.sendBatch(List.of(Message.of(topic, "broadcast"),
+                Message.of(" ", "invalid"), Message.of(topic, a, "direct"),
+                Message.of(topic, null, "vip", "tagged")));
+        assertThat(batch.getSuccessCount()).isEqualTo(3);
+        assertThat(batch.getFailedResults()).containsExactly(batch.getResults().get(1));
+        assertThat(producer.getStats().getSentCount()).isEqualTo(4);
+        assertThat(producer.getStats().getFailedCount()).isOne();
+        assertThat(admin.basicGet(a, true).getProps().getMessageId()).isEqualTo(batch.getResults().get(0).getMessageId());
+        assertThat(admin.basicGet(a, true).getProps().getMessageId()).isEqualTo(batch.getResults().get(2).getMessageId());
+        assertBodies(a);
+        assertBodies(b, "broadcast");
+        assertBodies(vip, "tagged");
+    }
+
+    @Test
+    void compareBatchAndEquivalentSingleSends() throws Exception {
+        bind(a, topic);
+        Connection counting = mock(Connection.class, delegatesTo(connection));
+        AtomicInteger channels = new AtomicInteger();
+        doAnswer(call -> {
+            channels.incrementAndGet();
+            return connection.createChannel();
+        }).when(counting).createChannel();
+        producer = new RabbitMQMessageProducer<>(counting, serializer, null);
+        var messages = IntStream.range(0, 100).mapToObj(i ->
+                Message.of(topic, i % 2 == 0 ? a : null, "item-" + i)).toList();
+        producer.send(topic, a, "warmup");
+        assertBodies(a, "warmup");
+        channels.set(0);
+        for (String mode : List.of("single", "batch")) {
+            long start = System.nanoTime();
+            var results = mode.equals("batch") ? producer.sendBatch(messages).getResults()
+                    : messages.stream().map(producer::send).toList();
+            long elapsed = System.nanoTime() - start;
+            assertThat(results).hasSize(messages.size()).allMatch(r -> r.isSuccess());
+            int opened = channels.getAndSet(0);
+            assertThat(opened).isEqualTo(messages.size());
+            for (int i = 0; i < messages.size(); i++) {
+                var received = admin.basicGet(a, true);
+                assertThat(received.getProps().getMessageId()).isEqualTo(results.get(i).getMessageId());
+                assertThat(serializer.deserialize(received.getBody(), String.class)).isEqualTo(messages.get(i).getPayload());
+            }
+            assertBodies(a);
+            System.out.printf("RabbitMQ %s: messages=%d channels=%d elapsedMs=%.3f%n",
+                    mode, results.size(), opened, elapsed / 1_000_000.0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void orderedPublishesReuseOneChannelAndPreserveSequence(boolean direct) throws Exception {
+        bind(a, topic);
+        bind(b, topic);
+        Connection counting = mock(Connection.class, delegatesTo(connection));
+        List<Channel> channels = new ArrayList<>();
+        doAnswer(call -> {
+            Channel channel = connection.createChannel();
+            channels.add(channel);
+            return channel;
+        }).when(counting).createChannel();
+        producer = new RabbitMQMessageProducer<>(counting, serializer, null);
+        String[] sequence = IntStream.range(0, 1000).mapToObj(Integer::toString).toArray(String[]::new);
+        for (String item : sequence) {
+            var result = direct ? producer.sendOrderedMessage(topic, a, item, "same")
+                    : producer.sendOrderedMessage(topic, item, "same");
+            assertThat(result.isSuccess()).as("item=%s error=%s", item, result.getErrorMessage()).isTrue();
+        }
+        assertThat(channels).hasSize(1);
+        producer.stop();
+        assertThat(channels.getFirst().isOpen()).isFalse();
+        assertBodies(a, sequence);
+        assertBodies(b, direct ? new String[0] : sequence);
+    }
+
+    @Test
+    void delayedFirstPublishDoesNotLetSecondOvertakeIt() throws Exception {
+        bind(a, topic);
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        Channel actual = connection.createChannel();
+        Channel paused = mock(Channel.class, delegatesTo(actual));
+        doAnswer(call -> {
+            firstEntered.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            actual.basicPublish("", a, true, call.getArgument(3), call.getArgument(4));
+            return null;
+        }).when(paused).basicPublish(eq(""), eq(a), eq(true), any(), any());
+        Connection proxy = mock(Connection.class, delegatesTo(connection));
+        doReturn(paused).doAnswer(call -> connection.createChannel()).when(proxy).createChannel();
+        producer = new RabbitMQMessageProducer<>(proxy, serializer, null);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(() -> producer.sendOrderedMessage(topic, a, "first", "shard"));
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            var second = workers.submit(() -> {
+                secondStarted.countDown();
+                return producer.sendOrderedMessage("another.topic", a, "second", "shard");
+            });
+            try {
+                assertThat(secondStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> second.get(150, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                assertBodies(a);
+                verify(proxy).createChannel();
+            } finally {
+                release.countDown();
+            }
+            assertThat(first.get(5, TimeUnit.SECONDS).isSuccess()).isTrue();
+            assertThat(second.get(5, TimeUnit.SECONDS).isSuccess()).isTrue();
+        }
+        assertBodies(a, "first", "second");
+    }
+
+    @Test
+    void mandatoryOrderedTopicReportsReturnBeforePositiveConfirm() throws Exception {
+        var result = producer.sendOrderedMessage(topic, "missing", "key");
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getErrorMessage()).contains("NO_ROUTE");
+        bind(a, topic);
+        assertThat(producer.sendOrderedMessage(topic, "next", "key").isSuccess()).isTrue();
+        assertBodies(a, "next");
     }
 
     @Test

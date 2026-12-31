@@ -4,6 +4,8 @@ import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
+import io.nebula.rpc.core.client.RpcNotDispatchedException;
+import io.nebula.rpc.core.context.RpcContextHolder;
 import io.nebula.rpc.grpc.config.GrpcRpcProperties;
 import io.nebula.rpc.grpc.proto.GenericRpcServiceGrpc;
 import io.nebula.rpc.grpc.proto.RpcRequest;
@@ -218,6 +220,56 @@ class GrpcRpcClientLifecycleTest {
             client.close();
             first.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
             second.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void managedCallUsesOneAttemptAndRemainingDeadlineThenRestoresSynchronousPolicy() throws Exception {
+        var attempts = new AtomicInteger();
+        var remaining = new AtomicLong();
+        Server server = start(new GenericRpcServiceGrpc.GenericRpcServiceImplBase() {
+            @Override
+            public void call(RpcRequest request, StreamObserver<RpcResponse> observer) {
+                attempts.incrementAndGet();
+                remaining.set(io.grpc.Context.current().getDeadline().timeRemaining(TimeUnit.MILLISECONDS));
+                observer.onError(Status.UNAVAILABLE.withDescription("Connection refused").asRuntimeException());
+            }
+        }, "");
+        var config = new GrpcRpcProperties.ClientConfig();
+        config.setTarget(address(server));
+        config.setRetryCount(2);
+        config.setRetryInterval(5);
+        var client = new GrpcRpcClient(JsonMapper.builder().build(), config);
+        try {
+            assertThatThrownBy(() -> RpcContextHolder.singleAttempt(() -> TimeUnit.SECONDS.toNanos(3),
+                    () -> client.call(TestRpcService.class, "sayHello", "x")))
+                    .isInstanceOf(RuntimeException.class).isNotInstanceOf(RpcNotDispatchedException.class);
+            assertThat(attempts).hasValue(1);
+            assertThat(remaining.get()).isBetween(1L, 3100L);
+            assertThatThrownBy(() -> client.call(TestRpcService.class, "sayHello", "x"))
+                    .isInstanceOf(RuntimeException.class);
+            assertThat(attempts).hasValue(4);
+            assertThat(remaining.get()).isGreaterThan(3100);
+        } finally {
+            client.close();
+            server.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void transportConnectionRefusalKeepsLocalCause() throws Exception {
+        Server server = echoServer("unused", "");
+        var config = new GrpcRpcProperties.ClientConfig();
+        config.setTarget(address(server));
+        server.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
+        var client = new GrpcRpcClient(JsonMapper.builder().build(), config);
+        try {
+            assertThatThrownBy(() -> RpcContextHolder.singleAttempt(() -> TimeUnit.SECONDS.toNanos(3),
+                    () -> client.call(TestRpcService.class, "sayHello", "x")))
+                    .isInstanceOf(RpcNotDispatchedException.class)
+                    .hasRootCauseInstanceOf(java.net.ConnectException.class);
+        } finally {
+            client.close();
         }
     }
 

@@ -2,12 +2,16 @@ package io.nebula.rpc.http.client;
 
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.ObjectMapper;
+import io.nebula.rpc.core.client.RpcNotDispatchedException;
+import io.nebula.rpc.core.context.RpcContextHolder;
 import io.nebula.rpc.core.discovery.ServiceDiscoveryRpcClient;
 import io.nebula.rpc.core.message.RpcRequest;
 import io.nebula.rpc.core.message.RpcResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.client5.http.HttpHostConnectException;
 import org.springframework.http.MediaType;
 import org.springframework.util.ClassUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 import java.lang.reflect.Method;
@@ -19,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * HTTP RPC 客户端实现
@@ -232,7 +237,7 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                 .parameters(args)
                 .parameterTypes(toTypeNames(method.getParameterTypes()))
                 .timestamp(System.currentTimeMillis())
-                .timeout(30000)
+                .timeout(Math.min(30000, Math.max(1, TimeUnit.NANOSECONDS.toMillis(RpcContextHolder.remainingNanos()))))
                 .version("1.0")
                 .build();
     }
@@ -268,6 +273,10 @@ public class HttpRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
                     .retrieve()
                     .body(RpcResponse.class);
         } catch (Exception e) {
+            if (e instanceof ResourceAccessException && (e.getCause() instanceof HttpHostConnectException
+                    || RpcNotDispatchedException.isConnectionRefused(e.getCause()))) {
+                throw new RpcNotDispatchedException("HTTP RPC 建立连接失败", e);
+            }
             log.error("发送RPC请求失败: requestId={}", request.getRequestId(), e);
             return RpcResponse.exception(request.getRequestId(), e);
         }

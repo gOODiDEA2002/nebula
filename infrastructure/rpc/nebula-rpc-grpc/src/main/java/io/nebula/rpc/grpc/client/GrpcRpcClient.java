@@ -3,8 +3,12 @@ package io.nebula.rpc.grpc.client;
 import tools.jackson.databind.ObjectMapper;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.MetadataUtils;
+import io.nebula.rpc.core.client.RpcNotDispatchedException;
+import io.nebula.rpc.core.context.RpcContextHolder;
 import io.nebula.rpc.core.discovery.ServiceDiscoveryRpcClient;
 import io.nebula.rpc.grpc.config.GrpcRpcProperties;
 import io.nebula.rpc.core.context.RpcContext;
@@ -151,6 +155,9 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
         } catch (Exception e) {
             log.error("gRPC RPC 调用异常: requestId={}, service={}, method={}",
                     requestId, serviceClass.getName(), methodName, e);
+            if (e instanceof RpcNotDispatchedException failure) {
+                throw failure;
+            }
             throw new RuntimeException("gRPC RPC调用失败: " + e.getMessage(), e);
         }
     }
@@ -283,14 +290,16 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
             headers.put(GrpcAuthTokenInterceptor.AUTH_TOKEN_KEY, token);
             baseStub = baseStub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
         }
-        int retryCount = clientConfig.getRetryCount();
+        int retryCount = RpcContextHolder.isSingleAttempt() ? 0 : clientConfig.getRetryCount();
         long retryInterval = clientConfig.getRetryInterval();
 
         Exception lastException = null;
         for (int i = 0; i <= retryCount; i++) {
             try {
                 // 每次调用时附加新deadline的stub，避免deadline过期问题
-                return baseStub.withDeadlineAfter(clientConfig.getRequestTimeout(), TimeUnit.MILLISECONDS)
+                long budget = Math.min(TimeUnit.MILLISECONDS.toNanos(clientConfig.getRequestTimeout()),
+                        RpcContextHolder.remainingNanos());
+                return baseStub.withDeadlineAfter(budget, TimeUnit.NANOSECONDS)
                         .call(request);
             } catch (Exception e) {
                 lastException = e;
@@ -308,6 +317,11 @@ public class GrpcRpcClient implements ServiceDiscoveryRpcClient.ConfigurableRpcC
             }
         }
         
+        if (retryCount == 0 && lastException instanceof StatusRuntimeException status
+                && status.getStatus().getCode() == Status.Code.UNAVAILABLE
+                && RpcNotDispatchedException.isConnectionRefused(status.getCause())) {
+            throw new RpcNotDispatchedException("gRPC 建立连接失败", status);
+        }
         throw new RuntimeException("gRPC RPC调用失败，已重试 " + retryCount + " 次", lastException);
     }
 

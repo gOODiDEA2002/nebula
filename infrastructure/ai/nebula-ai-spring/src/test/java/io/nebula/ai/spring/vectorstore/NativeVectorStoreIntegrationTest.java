@@ -37,13 +37,23 @@ class NativeVectorStoreIntegrationTest {
     void chroma() throws Exception {
         ChromaApi api = spy(ChromaApi.builder().baseUrl(System.getenv("NEBULA_TEST_CHROMA_URL")).build());
         var store = new NativeChromaVectorStore(api, model, collection, true);
+        var service = service(store);
+        assertThat(service.collectionExists()).isFalse();
+        assertThatThrownBy(() -> service.createCollection(4)).isInstanceOf(VectorStoreException.class);
+        assertThat(service.collectionExists()).isFalse();
+        verifyNoInteractions(model);
         store.afterPropertiesSet();
+        var other = new NativeChromaVectorStore(api, model, collection + "-control", true);
         try {
+            other.afterPropertiesSet();
+            exerciseNativeOperations(store, other);
             exercise(store, () -> clearInvocations(api),
                     () -> verify(api, times(8)).getEmbeddings(anyString(), anyString(), anyString(), any()));
         } finally {
             api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection);
+            api.deleteCollection("SpringAiTenant", "SpringAiDatabase", collection + "-control");
         }
+        assertThat(service.collectionExists()).isFalse();
     }
 
     @Test
@@ -52,18 +62,82 @@ class NativeVectorStoreIntegrationTest {
         int port = Integer.parseInt(System.getenv("NEBULA_TEST_QDRANT_PORT"));
         try (QdrantClient client = spy(new QdrantClient(QdrantGrpcClient.newBuilder("127.0.0.1", port, false)
                 .withTimeout(Duration.ofSeconds(30)).build()))) {
-            when(model.dimensions()).thenReturn(4);
-            var store = QdrantVectorStoreFactory.create(client, model, collection, true,
+            var store = QdrantVectorStoreFactory.create(client, model, collection, false,
                     true, "integration.nebula", "source_id");
-            ((InitializingBean) store).afterPropertiesSet();
+            var service = service(store);
+            assertThat(service.collectionExists()).isFalse();
+            assertThat(service.createCollection(4)).isTrue();
             try {
+                assertThat(service.createCollection(4)).isTrue();
+                assertThatThrownBy(() -> service.createCollection(2)).isInstanceOf(VectorStoreException.class);
+                var other = QdrantVectorStoreFactory.create(client, model, collection + "-control", false,
+                        true, "integration.nebula", "source_id");
+                assertThat(service(other).createCollection(4)).isTrue();
+                verifyNoInteractions(model);
+                ((InitializingBean) store).afterPropertiesSet();
+                ((InitializingBean) other).afterPropertiesSet();
+                exerciseNativeOperations(store, other);
+                assertThat(service.createCollection(4)).isTrue();
                 checkScalarEquality(store);
                 exercise(store, () -> clearInvocations(client),
                         () -> verify(client, times(8)).retrieveAsync(eq(collection), anyList(), isNull()));
             } finally {
                 client.deleteCollectionAsync(collection).get();
+                client.deleteCollectionAsync(collection + "-control").get();
             }
+            assertThat(service.collectionExists()).isFalse();
         }
+    }
+
+    private SpringAIVectorStoreService service(VectorStore store) {
+        var properties = new VectorStoreProperties();
+        properties.setBatchSize(256);
+        properties.setBatchDelayMs(0);
+        properties.setRetryEnabled(false);
+        properties.setClearCollection(collection);
+        return new SpringAIVectorStoreService(store, mock(EmbeddingService.class), properties);
+    }
+
+    private void exerciseNativeOperations(VectorStore store, VectorStore control) {
+        var service = service(store);
+        var other = service(control);
+        assertThat(service.collectionExists()).isTrue();
+        assertThat(service.count()).isZero();
+        assertThat(service.clear()).isTrue();
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{1, 0, 0, 0}));
+        other.add(Document.simple("sentinel", "保留"));
+        service.add(Document.simple("closest", "最近").withMetadata(Map.of("type", "a")));
+        when(model.embed(anyList(), any(), any())).thenReturn(List.of(new float[]{-1, 0, 0, 0}));
+        service.add(Document.simple("far", "最远").withMetadata(Map.of("type", "b", "edition", 3)));
+        service.add(Document.simple("tie", "同分").withMetadata(Map.of("type", "b", "edition", 4)));
+        clearInvocations(model);
+
+        var query = List.of(1d, 0d, 0d, 0d);
+        assertThat(service.searchByVector(query, 1).getDocumentIds()).containsExactly("closest");
+        var hits = service.searchByVector(query, 3, Map.of("type", "b"));
+        assertThat(hits.getTotalFound()).isEqualTo(2);
+        assertThat(hits.getDocumentIds()).containsExactlyInAnyOrder("far", "tie");
+        assertThat(hits.getMaxScore()).isNegative().isEqualTo(hits.getMinScore());
+        assertThat(service.searchByVector(query, 2, Map.of("type", "b", "edition", 3)).getDocumentIds())
+                .containsExactly("far");
+        assertThat(service.searchByVector(query, 2, Map.of("type", "c")).getTotalFound()).isZero();
+        assertThatThrownBy(() -> service.searchByVector(List.of(1d, 0d), 1)).isInstanceOf(VectorStoreException.class);
+        verifyNoInteractions(model);
+
+        when(model.embed(anyList(), any(), any())).thenAnswer(call ->
+                Collections.nCopies(((List<?>) call.getArgument(0)).size(), new float[]{0, 1, 0, 0}));
+        service.addAll(IntStream.range(0, 1024).mapToObj(i -> Document.simple("batch-" + i, "批次")).toList());
+        clearInvocations(model);
+        assertThat(service.count()).isEqualTo(1027);
+        assertThat(service.clear()).isTrue();
+        assertThat(service.collectionExists()).isTrue();
+        assertThat(service.count()).isZero();
+        assertThat(other.count()).isOne();
+        assertThat(other.get("sentinel").getContent()).isEqualTo("保留");
+        verifyNoInteractions(model);
+        service.add(Document.simple("rewrite", "清空后重新写入"));
+        assertThat(service.get("rewrite").getContent()).isEqualTo("清空后重新写入");
+        assertThat(service.clear()).isTrue();
     }
 
     private void checkScalarEquality(VectorStore store) {
@@ -76,6 +150,9 @@ class NativeVectorStoreIntegrationTest {
         service.update(Document.simple("string", "字符串").withMetadata(Map.of("value", "11")));
 
         clearInvocations(model);
+        assertThat(service.count(Map.of("tag", "x"))).isOne();
+        assertThat(service.count(Map.of("value", 11L))).isOne();
+        assertThat(service.count(Map.of("value", "11"))).isOne();
         assertThat(service.deleteByFilter(Map.of("tag", "x"))).isOne();
         assertThat(service.deleteByFilter(Map.of("value", 11L))).isOne();
         assertThat(service.getAll(List.of("scalar", "single", "multi", "number", "string")))
@@ -106,6 +183,7 @@ class NativeVectorStoreIntegrationTest {
         assertThat(service.get("control").getContent()).isEqualTo("新值");
         rejectEmbedding.set(false);
 
+        long before = service.count();
         Map<String, Object> filter = Map.of("category", "O'Brien", "revision", 7, "active", true);
         var records = IntStream.range(0, 10_001)
                 .mapToObj(i -> Document.simple("row-" + i, "内容" + i).withMetadata(filter)).toList();
@@ -128,6 +206,11 @@ class NativeVectorStoreIntegrationTest {
 
         assertThat(service.getAll(List.of("row-10000", "missing", "row-0", "row-10000")))
                 .extracting(Document::getContent).containsExactly("内容10000", "内容0", "内容10000");
+        assertThat(service.count()).isEqualTo(before + 10_003);
+        assertThat(service.count(Map.of())).isEqualTo(before + 10_003);
+        assertThat(service.count(filter)).isEqualTo(10_001);
+        assertThat(service.count(Map.of("revision", "7"))).isOne();
+        assertThat(service.count(Map.of("revision", 8))).isZero();
         assertThat(service.deleteByFilter(filter)).isEqualTo(10_001);
         assertThat(service.deleteByFilter(filter)).isZero();
         assertThat(service.exists("row-10000")).isFalse();

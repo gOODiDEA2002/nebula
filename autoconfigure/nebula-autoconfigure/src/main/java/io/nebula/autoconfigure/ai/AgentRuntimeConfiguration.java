@@ -104,12 +104,13 @@ class AgentRuntimeConfiguration {
         return () -> { for (var handle : handles) handle.close(); };
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(AgentModelExecutor.class)
     AgentModelExecutor nebulaAgentModelExecutor(AgentModelGateway gateway, ModelInputMeter meter,
                                                @Qualifier(MODEL_POOL) SourceExecutionPool models, AgentAttemptLedger ledger,
-                                               AgentMetrics metrics) {
-        return new AgentModelExecutor(gateway, meter, models, ledger, metrics);
+                                               AgentMetrics metrics, AgentProperties properties) {
+        var pool = properties.getLedgerPool();
+        return new AgentModelExecutor(gateway, meter, models, ledger, metrics, pool.getConcurrency(), pool.getQueueCapacity());
     }
 
     @Bean
