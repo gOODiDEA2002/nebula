@@ -17,7 +17,7 @@ import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
-import java.util.zip.GZIPInputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
 import java.util.zip.InflaterInputStream;
 import java.net.InetSocketAddress;
 import java.security.SecureRandom;
@@ -90,7 +90,6 @@ public class HttpCrawlerEngine implements CrawlerEngine {
                 .readTimeout(properties.getReadTimeout(), TimeUnit.MILLISECONDS)
                 .writeTimeout(properties.getWriteTimeout(), TimeUnit.MILLISECONDS)
                 .connectionPool(connectionPool)
-                .addNetworkInterceptor(HttpCrawlerEngine::checkEmptyEncodedBody)
                 .followRedirects(properties.isFollowRedirects())
                 .followSslRedirects(properties.isFollowRedirects())
                 .retryOnConnectionFailure(true);
@@ -106,23 +105,6 @@ public class HttpCrawlerEngine implements CrawlerEngine {
         }
 
         return builder.build();
-    }
-
-    // 未声明长度的空响应要在 OkHttp 透明解压前识别。只探测第一个字节，截断的流仍按解码失败处理。
-    private static Response checkEmptyEncodedBody(Interceptor.Chain chain) throws IOException {
-        Response response = chain.proceed(chain.request());
-        ResponseBody body = response.body();
-        if (body == null || body.contentLength() >= 0 || response.header("Content-Encoding") == null) {
-            return response;
-        }
-        try {
-            return body.source().exhausted()
-                    ? response.newBuilder().removeHeader("Content-Encoding").build()
-                    : response;
-        } catch (IOException e) {
-            response.close();
-            throw e;
-        }
     }
 
     /**
@@ -295,7 +277,6 @@ public class HttpCrawlerEngine implements CrawlerEngine {
         builder.header("User-Agent", properties.getRandomUserAgent());
         builder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         builder.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-        // 不指定 Accept-Encoding 时，OkHttp 负责协商和透明解压 gzip。
         builder.header("Connection", "keep-alive");
 
         if (request.getHeaders() != null) {
@@ -329,7 +310,12 @@ public class HttpCrawlerEngine implements CrawlerEngine {
                 builder.get();
         }
 
-        return builder.build();
+        // 显式协商，避免透明解压在完整性校验前消费压缩流。
+        Request built = builder.build();
+        if (built.header("Accept-Encoding") == null && built.header("Range") == null) {
+            return built.newBuilder().header("Accept-Encoding", "gzip").build();
+        }
+        return built;
     }
 
     /**
@@ -396,7 +382,6 @@ public class HttpCrawlerEngine implements CrawlerEngine {
                     || (wire != null && "0".equals(wire.header("Content-Length")))) {
                 content = "";
             } else {
-                // OkHttp 可能只移除最后一层 gzip，仍需检查原始响应是否声明了多层编码。
                 List<String> encodings = (wire == null ? response : wire).headers("Content-Encoding");
                 if (encodings.size() > 1 || (!encodings.isEmpty() && encodings.getFirst().contains(","))) {
                     throw new IOException("不支持多层 Content-Encoding: " + encodings);
@@ -425,13 +410,34 @@ public class HttpCrawlerEngine implements CrawlerEngine {
                 .build();
     }
 
+    private static final class StrictDeflateStream extends InflaterInputStream {
+        StrictDeflateStream(InputStream source) {
+            super(source);
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            int count = super.read(bytes, offset, length);
+            if (count == -1) {
+                if (inf.needsDictionary() || !inf.finished()) {
+                    throw new IOException("deflate 数据不完整或需要预置字典");
+                }
+                if (inf.getRemaining() != 0 || in.read() != -1) {
+                    throw new IOException("deflate 包含多余数据");
+                }
+            }
+            return count;
+        }
+    }
+
     private String readEncodedBody(ResponseBody body, String encoding) throws IOException {
         if (body.source().exhausted()) {
             return "";
         }
         InputStream decoded = switch (encoding.trim().toLowerCase(Locale.ROOT)) {
-            case "gzip" -> new GZIPInputStream(body.byteStream());
-            case "deflate" -> new InflaterInputStream(body.byteStream());
+            case "gzip" -> GzipCompressorInputStream.builder().setInputStream(body.byteStream())
+                    .setDecompressConcatenated(true).get();
+            case "deflate" -> new StrictDeflateStream(body.byteStream());
             default -> throw new IOException("不支持的 Content-Encoding: " + encoding);
         };
         // 继续使用 ResponseBody 的 BOM 和 Content-Type 字符集识别。

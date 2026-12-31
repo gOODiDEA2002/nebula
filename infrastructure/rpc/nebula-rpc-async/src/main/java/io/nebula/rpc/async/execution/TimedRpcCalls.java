@@ -69,6 +69,9 @@ final class TimedRpcCalls implements AutoCloseable {
             }
             throw e;
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
             if (e.getCause() instanceof Exception failure) {
                 throw failure;
             }

@@ -4,19 +4,25 @@ import io.nebula.data.persistence.readwrite.DataSourceContextHolder;
 import io.nebula.data.persistence.readwrite.DataSourceType;
 import io.nebula.data.persistence.readwrite.annotation.ReadDataSource;
 import io.nebula.data.persistence.readwrite.annotation.WriteDataSource;
+import org.aopalliance.intercept.MethodInterceptor;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Pointcut;
 import org.aspectj.lang.reflect.MethodSignature;
+import org.springframework.aop.Advisor;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.aop.support.DefaultPointcutAdvisor;
+import org.springframework.aop.support.StaticMethodMatcherPointcut;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.Order;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionAttributeSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Method;
 
 /**
  * 在事务切面取得连接前统一决定集群和读写角色。
@@ -25,7 +31,7 @@ import java.lang.reflect.AnnotatedElement;
 @Order(1)
 public class ReadWriteDataSourceAspect {
 
-    private final AnnotationTransactionAttributeSource transactions = new AnnotationTransactionAttributeSource(false);
+    private TransactionAttributeSource transactions = new AnnotationTransactionAttributeSource(false);
 
     @Pointcut("@annotation(io.nebula.data.persistence.readwrite.annotation.ReadDataSource) || " +
               "@within(io.nebula.data.persistence.readwrite.annotation.ReadDataSource)")
@@ -56,15 +62,56 @@ public class ReadWriteDataSourceAspect {
         return route(joinPoint);
     }
 
+    // 使用与事务拦截器相同的元数据匹配接口和组合注解，显式路由仍由上面的切面处理。
+    public Advisor inheritedRouteAdvisor(TransactionAttributeSource source) {
+        if (source != null) {
+            transactions = source;
+        }
+        var pointcut = new StaticMethodMatcherPointcut() {
+            @Override
+            public boolean matches(Method method, Class<?> target) {
+                if (!transactions.hasTransactionAttribute(method, target)) {
+                    return false;
+                }
+                Method specific = AopUtils.getMostSpecificMethod(method, target);
+                return !explicit(specific) && !explicit(specific.getDeclaringClass());
+            }
+        };
+        pointcut.setClassFilter(transactions::isCandidateClass);
+        MethodInterceptor guard = invocation -> {
+            if (!DataSourceContextHolder.isRead() && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                return invocation.proceed();
+            }
+            return route(invocation.getMethod(), invocation.getThis().getClass(), invocation::proceed);
+        };
+        var advisor = new DefaultPointcutAdvisor(pointcut, guard);
+        advisor.setOrder(1);
+        return advisor;
+    }
+
+    private static boolean explicit(AnnotatedElement element) {
+        return element.isAnnotationPresent(ReadDataSource.class) || element.isAnnotationPresent(WriteDataSource.class)
+                || element.isAnnotationPresent(org.springframework.transaction.annotation.Transactional.class);
+    }
+
+    @FunctionalInterface
+    private interface Proceed {
+        Object call() throws Throwable;
+    }
+
     private Object route(ProceedingJoinPoint joinPoint) throws Throwable {
-        Class<?> target = joinPoint.getTarget().getClass();
-        var method = AopUtils.getMostSpecificMethod(((MethodSignature) joinPoint.getSignature()).getMethod(), target);
+        return route(((MethodSignature) joinPoint.getSignature()).getMethod(),
+                joinPoint.getTarget().getClass(), joinPoint::proceed);
+    }
+
+    private Object route(Method invoked, Class<?> target, Proceed next) throws Throwable {
+        Method method = AopUtils.getMostSpecificMethod(invoked, target);
         Selection onType = selection(target);
         Selection selected = selection(method);
         if (selected == null || (onType != null && onType.priority() > selected.priority())) {
             selected = onType;
         }
-        var tx = transactions.getTransactionAttribute(method, target);
+        var tx = transactions.getTransactionAttribute(invoked, target);
         int propagation = tx == null ? TransactionDefinition.PROPAGATION_SUPPORTS : tx.getPropagationBehavior();
         boolean independent = propagation == TransactionDefinition.PROPAGATION_REQUIRES_NEW
                 || propagation == TransactionDefinition.PROPAGATION_NOT_SUPPORTED;
@@ -74,7 +121,7 @@ public class ReadWriteDataSourceAspect {
                 && (propagation != TransactionDefinition.PROPAGATION_SUPPORTS
                         || TransactionSynchronizationManager.isActualTransactionActive());
         if (selected == null && !writeTransaction) {
-            return joinPoint.proceed();
+            return next.call();
         }
         String cluster = selected == null ? DataSourceContextHolder.getClusterName() : selected.cluster();
         DataSourceType type = selected == null ? null : selected.type();
@@ -83,7 +130,7 @@ public class ReadWriteDataSourceAspect {
             type = null;
         }
         try (var ignored = DataSourceContextHolder.use(cluster, type, independent)) {
-            return joinPoint.proceed();
+            return next.call();
         }
     }
 

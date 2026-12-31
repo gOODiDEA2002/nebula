@@ -30,10 +30,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ReadWriteRoutingTest {
 
     private ApplicationContextRunner runner() {
+        return runner(Config.class);
+    }
+
+    private ApplicationContextRunner runner(Class<?> configuration) {
         var runner = new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(DataPersistenceAutoConfiguration.class,
                         ReadWriteDataSourceAutoConfiguration.class))
-                .withUserConfiguration(Config.class)
+                .withUserConfiguration(configuration)
                 .withPropertyValues("nebula.data.persistence.enabled=true",
                         "nebula.data.persistence.mapper-packages=probe.nothing",
                         "nebula.data.persistence.primary=defaultmaster",
@@ -189,6 +193,73 @@ class ReadWriteRoutingTest {
     private List<Integer> events(DataSourceManager sources, String name) {
         return new JdbcTemplate(sources.getDataSource(name)).queryForList("select id from events order by id", Integer.class);
     }
+
+    @Test
+    void inheritedReadRouteHonorsTransactionMetadataForBothProxyTypes() {
+        for (Class<?> config : List.of(InterfaceConfig.class, ClassConfig.class)) {
+            runner(config).run(context -> {
+                var writer = context.getBean(Writer.class);
+                var sources = context.getBean(DataSourceManager.class);
+                assertThat(org.springframework.aop.support.AopUtils.isJdkDynamicProxy(writer))
+                        .isEqualTo(config == InterfaceConfig.class);
+                for (String name : sources.getDataSourceNames()) {
+                    new JdbcTemplate(sources.getDataSource(name)).execute("create table events (id int)");
+                }
+                try (var ignored = DataSourceContextHolder.use("other",
+                        io.nebula.data.persistence.readwrite.DataSourceType.READ, false)) {
+                    writer.onInterface();
+                    writer.composed();
+                    assertThatThrownBy(writer::rollback).isInstanceOf(IllegalArgumentException.class);
+                    assertThat(DataSourceContextHolder.isRead()).isTrue();
+                    var tx = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+                    tx.setReadOnly(true);
+                    tx.executeWithoutResult(status -> {
+                        assertThatThrownBy(writer::onInterface).isInstanceOf(IllegalStateException.class);
+                        writer.independent();
+                        assertThat(DataSourceContextHolder.isRead()).isTrue();
+                    });
+                }
+                assertThat(events(sources, "otherreader")).isEmpty();
+                assertThat(events(sources, "othermaster")).containsExactly(1, 2, 4);
+                assertThat(events(sources, "defaultmaster")).isEmpty();
+            });
+        }
+    }
+
+    @Transactional
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface WriteTransaction {}
+
+    interface Writer {
+        @Transactional void onInterface();
+        void composed();
+        void rollback();
+        @Transactional(propagation = Propagation.REQUIRES_NEW) void independent();
+    }
+
+    static class WriterImpl implements Writer {
+        private final JdbcTemplate jdbc;
+        WriterImpl(DataSource ds) { jdbc = new JdbcTemplate(ds); }
+        public void onInterface() { jdbc.update("insert into events values (1)"); }
+        @WriteTransaction public void composed() { jdbc.update("insert into events values (2)"); }
+        @WriteTransaction public void rollback() {
+            jdbc.update("insert into events values (3)");
+            throw new IllegalArgumentException();
+        }
+        public void independent() { jdbc.update("insert into events values (4)"); }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @EnableTransactionManagement
+    @EnableAspectJAutoProxy
+    static class InterfaceConfig {
+        @Bean PlatformTransactionManager manager(DataSource db) { return new DataSourceTransactionManager(db); }
+        @Bean Writer writer(DataSource db) { return new WriterImpl(db); }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @EnableAspectJAutoProxy(proxyTargetClass = true)
+    static class ClassConfig extends InterfaceConfig {}
 
     @TestConfiguration(proxyBeanMethods = false)
     @EnableAspectJAutoProxy(proxyTargetClass = true)

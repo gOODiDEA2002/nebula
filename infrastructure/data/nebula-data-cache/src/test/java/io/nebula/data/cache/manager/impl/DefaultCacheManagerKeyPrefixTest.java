@@ -10,6 +10,9 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.ValueOperations;
 
+import java.util.function.Consumer;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -49,6 +52,20 @@ class DefaultCacheManagerKeyPrefixTest {
         manager.set("orders:1", "v");
 
         verify(valueOps).set(eq("nebula:cache:orders:1"), eq("v"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void asyncCommandsDoNotTreatAnUnconfirmedResultAsSuccess() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.set(eq("nebula:cache:orders:1"), eq("v"), any(Consumer.class))).thenReturn(null, false);
+        when(redisTemplate.delete("nebula:cache:orders:1")).thenReturn(null);
+        assertThatThrownBy(() -> manager.setAsync("orders:1", "v").join())
+                .hasCauseInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> manager.setAsync("orders:1", "v").join())
+                .hasCauseInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> manager.deleteAsync("orders:1").join())
+                .hasCauseInstanceOf(IllegalStateException.class);
     }
 
     @Test

@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
+import org.springframework.data.redis.core.SetSpec;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
@@ -203,19 +204,25 @@ public class DefaultCacheManager implements CacheManager {
     @Override
     public boolean delete(String key) {
         try {
-            Boolean result = redisTemplate.delete(buildKey(key));
-            boolean deleted = Boolean.TRUE.equals(result);
-            if (deleted) {
-                evictionCount.increment();
-                log.debug("删除缓存: key={}", key);
-            }
-            return deleted;
+            return deleteConfirmed(key);
         } catch (Exception e) {
             log.error("删除缓存失败: key={}", key, e);
             return false;
         }
     }
     
+    private boolean deleteConfirmed(String key) {
+        Boolean deleted = redisTemplate.delete(buildKey(key));
+        if (deleted == null) {
+            throw new IllegalStateException("Redis 未确认删除结果");
+        }
+        if (deleted) {
+            evictionCount.increment();
+            log.debug("删除缓存: key={}", key);
+        }
+        return deleted;
+    }
+
     @Override
     public long delete(Collection<String> keys) {
         if (keys == null || keys.isEmpty()) {
@@ -679,7 +686,13 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Void> setAsync(String key, Object value) {
-        return CompletableFuture.runAsync(() -> set(key, value));
+        return CompletableFuture.runAsync(() -> {
+            // 普通 set 不返回结果，使用同一条无条件 SET 的带确认入口。
+            Boolean written = redisTemplate.opsForValue().set(buildKey(key), value, SetSpec::always);
+            if (!Boolean.TRUE.equals(written)) {
+                throw new IllegalStateException("Redis 未确认写入结果");
+            }
+        });
     }
     
     @Override
@@ -689,7 +702,7 @@ public class DefaultCacheManager implements CacheManager {
     
     @Override
     public CompletableFuture<Boolean> deleteAsync(String key) {
-        return CompletableFuture.supplyAsync(() -> delete(key));
+        return CompletableFuture.supplyAsync(() -> deleteConfirmed(key));
     }
     
     @Override

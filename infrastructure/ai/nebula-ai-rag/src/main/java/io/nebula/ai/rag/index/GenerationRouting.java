@@ -35,17 +35,23 @@ final class GenerationRouting {
             throw new IllegalStateException("在建代际无效: " + source, e);
         }
         if (active < 0 || building < 0 || (building != 0 && building <= active)
-                || encoded.getSchemaVersion() < 1 || encoded.getSchemaVersion() > 3
+                || encoded.getSchemaVersion() < 1 || encoded.getSchemaVersion() > 4
                 || (encoded.getSchemaVersion() >= 2 && (encoded.getBinding() == null
                 || encoded.getBinding().targets().isEmpty() || (building == 0 && encoded.getBinding().switching())))) {
             throw new IllegalStateException("代际记录不完整或版本无效: " + source);
         }
         var binding = encoded.getBinding();
         if (binding != null && ((!binding.created().isEmpty() && (encoded.getSchemaVersion() < 3 || building == 0))
-                || (encoded.getSchemaVersion() == 3 && binding.switching()
+                || (encoded.getSchemaVersion() >= 3 && binding.switching()
                 && !binding.created().keySet().equals(binding.targets().keySet())))) {
             throw new IllegalStateException("创建记录与代际状态不一致: " + source);
         }
+        var history = encoded.getGenerationHistory();
+        if ((encoded.getSchemaVersion() == 4) != (history != null)) {
+            throw new IllegalStateException("受管清单与代际版本不一致: " + source);
+        }
+        if (history != null) history.validate(active, building, binding);
+        state.setGenerationHistory(history);
         state.setActiveGeneration(active);
         state.setBuildingGeneration(building);
         state.setSchemaVersion(encoded.getSchemaVersion());
@@ -58,8 +64,21 @@ final class GenerationRouting {
         encoded.setGeneration(state.getActiveGeneration());
         encoded.setContentHash(Long.toString(state.getBuildingGeneration()));
         encoded.setBinding(state.getBinding());
+        encoded.setGenerationHistory(state.getGenerationHistory());
         encoded.setSchemaVersion(state.getBinding() == null ? 1 : Math.max(2, state.getSchemaVersion()));
         repo.save(state.getSourceName() + ReindexPipeline.GENERATION_PARTITION_SUFFIX, encoded);
+    }
+
+    static void checkpoint(IndexStateRepository repo, IndexGenerationState expected) {
+        save(repo, expected);
+        IndexGenerationState stored = load(repo, expected.getSourceName());
+        if (stored.getSchemaVersion() != expected.getSchemaVersion()
+                || stored.getActiveGeneration() != expected.getActiveGeneration()
+                || stored.getBuildingGeneration() != expected.getBuildingGeneration()
+                || !expected.getBinding().equals(stored.getBinding())
+                || !Objects.equals(expected.getGenerationHistory(), stored.getGenerationHistory())) {
+            throw new IllegalStateException("代际进度未完整保存，停止修改索引: " + expected.getSourceName());
+        }
     }
 
     static void requireNames(List<ReindexTarget> targets, Set<String> names) {

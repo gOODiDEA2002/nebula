@@ -17,11 +17,11 @@ import org.springframework.web.servlet.DispatcherServlet;
 import org.springframework.web.util.WebUtils;
 
 import java.io.IOException;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /** 仅在控制器显式声明响应可共享、请求无身份凭据且内容完整时缓存。 */
 public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
@@ -36,9 +36,18 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
     private final ResponseCache responseCache;
     private final CacheKeyGenerator keyGenerator;
     private final WebProperties.Cache config;
+    private final LongSupplier clock;
+
+    private record Pending(String key, long startMillis) {}
 
     public ResponseCacheInterceptor(ResponseCache responseCache, CacheKeyGenerator keyGenerator,
                                     WebProperties.Cache config) {
+        this(responseCache, keyGenerator, config, System::currentTimeMillis);
+    }
+
+    ResponseCacheInterceptor(ResponseCache responseCache, CacheKeyGenerator keyGenerator,
+                             WebProperties.Cache config, LongSupplier clock) {
+        this.clock = clock;
         this.responseCache = responseCache;
         this.keyGenerator = keyGenerator;
         this.config = config;
@@ -55,19 +64,24 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
         CachedResponse cached;
         try {
             key = keyGenerator.generateKey(request);
+            if (key == null) {
+                return true;
+            }
             cached = responseCache.get(key);
         } catch (RuntimeException e) {
             logger.warn("Failed to read response cache: {}", e.getMessage());
             return true;
         }
-        if (cached != null && cached.getSize() <= config.getMaxResponseBodyBytes()) {
-            writeCachedResponse(response, cached);
+        long now = clock.getAsLong();
+        if (cached != null && cached.getSize() <= config.getMaxResponseBodyBytes()
+                && (cached.getExpiresAtMillis() == 0 || now < cached.getExpiresAtMillis())) {
+            writeCachedResponse(response, cached, now);
             return false;
         }
         response.setHeader("X-Cache", "MISS");
         ResponseCapture capture = ResponseCapture.find(response);
         if (capture != null) {
-            request.setAttribute(CACHE_KEY_ATTRIBUTE, key);
+            request.setAttribute(CACHE_KEY_ATTRIBUTE, new Pending(key, now));
             capture.enableCache(config.getMaxResponseBodyBytes());
         }
         return true;
@@ -85,7 +99,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
     @Override
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response,
                                 Object handler, Exception ex) {
-        if (!(request.getAttribute(CACHE_KEY_ATTRIBUTE) instanceof String key)) {
+        if (!(request.getAttribute(CACHE_KEY_ATTRIBUTE) instanceof Pending pending)) {
             return;
         }
         request.removeAttribute(CACHE_KEY_ATTRIBUTE);
@@ -96,15 +110,20 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
         }
         ResponseCapture capture = ResponseCapture.find(response);
         if (capture != null) {
-            capture.whenComplete(() -> storeResponse(key, capture));
+            capture.whenComplete(() -> storeResponse(pending, capture));
         }
     }
 
-    private void storeResponse(String key, ResponseCapture response) {
+    private void storeResponse(Pending pending, ResponseCapture response) {
         try {
             if (response.getStatus() < 200 || response.getStatus() >= 300 || response.getStatus() == 206
                     || response.containsHeader("Content-Range") || response.containsHeader("Set-Cookie")
-                    || forbidsCaching(response.getHeaders("Cache-Control")) || hasUnsupportedVary(response)) {
+                    || hasUnsupportedVary(response)) {
+                return;
+            }
+            long now = clock.getAsLong();
+            var freshness = ResponseFreshness.calculate(response, config.getDefaultTtl(), pending.startMillis(), now);
+            if (freshness == null) {
                 return;
             }
             byte[] body = response.completeBody();
@@ -125,9 +144,12 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
             }
             CachedResponse cached = new CachedResponse(response.getStatus(), headers, body,
                     response.getContentType(), response.getCharacterEncoding());
-            responseCache.put(key, cached, config.getDefaultTtl());
+            cached.setCreatedTime(now);
+            cached.setInitialAgeMillis(freshness.initialAgeMillis());
+            cached.setExpiresAtMillis(Math.addExact(now, freshness.ttlSeconds() * 1000L));
+            responseCache.put(pending.key(), cached, freshness.ttlSeconds());
         } catch (RuntimeException e) {
-            logger.warn("Failed to cache response for key: {}, error: {}", key, e.getMessage());
+            logger.warn("Failed to cache response for key: {}, error: {}", pending.key(), e.getMessage());
         }
     }
 
@@ -139,7 +161,7 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 && request.getHeader("Range") == null
                 && CONDITIONAL_HEADERS.stream().noneMatch(name -> request.getHeader(name) != null)
                 && request.getHeader("Authorization") == null && request.getHeader("Cookie") == null
-                && !forbidsCaching(Collections.list(request.getHeaders("Cache-Control")));
+                && !ResponseFreshness.bypass(request);
     }
 
     private boolean hasUnsupportedVary(HttpServletResponse response) {
@@ -153,17 +175,8 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
         return false;
     }
 
-    private boolean forbidsCaching(Iterable<String> headers) {
-        for (String value : headers) {
-            String control = value.toLowerCase(Locale.ROOT);
-            if (control.contains("no-cache") || control.contains("no-store") || control.contains("private")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void writeCachedResponse(HttpServletResponse response, CachedResponse cached) throws IOException {
+    private void writeCachedResponse(HttpServletResponse response, CachedResponse cached, long now)
+            throws IOException {
         response.setStatus(cached.getStatus());
         if (cached.getHeaders() != null) {
             cached.getHeaders().forEach(response::setHeader);
@@ -175,6 +188,8 @@ public class ResponseCacheInterceptor implements AsyncHandlerInterceptor {
                 && !cached.getCharacterEncoding().equalsIgnoreCase(response.getCharacterEncoding())) {
             response.setCharacterEncoding(cached.getCharacterEncoding());
         }
+        long residence = Math.max(0, now - cached.getCreatedTime());
+        response.setHeader("Age", Long.toString((cached.getInitialAgeMillis() + residence) / 1000));
         response.setHeader("X-Cache", "HIT");
         response.setHeader("X-Cache-Time", String.valueOf(cached.getCreatedTime()));
         if (cached.getSize() > 0) {

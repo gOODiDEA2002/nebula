@@ -30,7 +30,7 @@ import static org.mockito.Mockito.when;
 
 @SpringBootTest(classes = HttpRpcAuthTokenRoundTripTest.TestApp.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "nebula.rpc.http.server.auth-token=secret-token")
+        properties = {"nebula.rpc.http.server.auth-token=secret-token", "server.address=127.0.0.1"})
 class HttpRpcOverloadTest {
 
     @RemoteService("overloads")

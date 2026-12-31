@@ -530,26 +530,36 @@ public class MultiLevelCacheManager implements CacheManager {
     
     @Override
     public boolean persist(String key) {
-        boolean l1Result = false;
-        boolean l2Result = false;
-        
         try (var turn = writes.reserveMutation(key)) {
             turn.await();
-            if (config.isL1WriteEnabled()) {
-                l1Result = l1Cache.persist(key);
+            if (!config.isL2WriteEnabled()) {
+                return config.isL1WriteEnabled() && l1Cache.persist(key);
             }
-            
-            if (config.isL2WriteEnabled()) {
-                l2Result = l2Cache.persist(key);
+            try {
+                return l2Cache.persist(key);
+            } finally {
+                invalidateAfterPersist(key);
             }
-            
-            return l1Result || l2Result;
         } catch (Exception e) {
             log.error("Error persisting cache key: {}", key, e);
             return false;
         }
     }
-    
+
+    // 远端键可能已被替换或删除。两项清理分别执行，失败时保留远端操作结果。
+    private void invalidateAfterPersist(String key) {
+        try {
+            evictLocal(key);
+        } catch (RuntimeException e) {
+            log.error("移除过期时间后驱逐本地缓存失败: key={}", key, e);
+        }
+        try {
+            broadcastEvict(key);
+        } catch (RuntimeException e) {
+            log.error("移除过期时间后广播失效失败: key={}", key, e);
+        }
+    }
+
     // ========== 数值操作（委托给L2缓存） ==========
     
     @Override
@@ -768,7 +778,13 @@ public class MultiLevelCacheManager implements CacheManager {
     public CompletableFuture<Boolean> deleteAsync(String key) {
         return mutateAsync(key,
                 () -> config.isL2WriteEnabled() ? l2Cache.deleteAsync(key) : CompletableFuture.completedFuture(false),
-                (deleted, version) -> evictLocal(key) || deleted);
+                (deleted, version) -> {
+                    boolean localDeleted = evictLocal(key);
+                    if (deleted == null) {
+                        throw new IllegalStateException("二级缓存未确认删除结果");
+                    }
+                    return localDeleted || deleted;
+                });
     }
 
     private <T> CompletableFuture<T> mutateAsync(String key, Supplier<CompletableFuture<T>> remote,
@@ -784,6 +800,10 @@ public class MultiLevelCacheManager implements CacheManager {
                 submitted = CompletableFuture.failedFuture(error);
             }
             return submitted.handle((value, error) -> {
+                // runAsync 已包装执行异常，后续清理失败应附加在原始异常上。
+                if (error instanceof CompletionException && error.getCause() != null) {
+                    error = error.getCause();
+                }
                 T result = null;
                 try {
                     if (error == null) {

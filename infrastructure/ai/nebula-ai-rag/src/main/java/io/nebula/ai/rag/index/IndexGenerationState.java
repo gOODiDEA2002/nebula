@@ -28,6 +28,15 @@ public class IndexGenerationState {
     private int schemaVersion = 1;
 
     private IndexGenerationBinding binding;
+    private IndexGenerationHistory generationHistory;
+
+    public IndexGenerationHistory getGenerationHistory() {
+        return generationHistory;
+    }
+
+    public void setGenerationHistory(IndexGenerationHistory generationHistory) {
+        this.generationHistory = generationHistory;
+    }
 
     public IndexGenerationBinding getBinding() {
         return binding;
@@ -50,6 +59,7 @@ public class IndexGenerationState {
         copy.buildingGeneration = buildingGeneration;
         copy.schemaVersion = schemaVersion;
         copy.binding = binding;
+        copy.generationHistory = generationHistory;
         return copy;
     }
 

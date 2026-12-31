@@ -45,13 +45,18 @@ class ReindexPipelineTest {
         // 别名指向新代际
         assertThat(search.current).isEqualTo("search-service-alias-g3");
         assertThat(vector.current).isEqualTo("vector-store-alias-g3");
-        // keep=0 → 清理 g1、g2(均非活动)
-        assertThat(search.existing).containsExactly("search-service-alias-g3");
+        // 旧版只记录了别名指向，不能据此删除未确认归属的 g1、g2。
+        assertThat(search.existing).containsExactly(search.physical(1), search.physical(2), search.physical(3));
         // 代际状态推进
         IndexGenerationState state = pipeline(repo, keep(0), search, vector)
                 .loadGenerationState("src");
         assertThat(state.getActiveGeneration()).isEqualTo(3);
         assertThat(state.getBuildingGeneration()).isZero();
+
+        assertThat(pipeline(repo, keep(0), search, vector).reindex().isSuccessful()).isTrue();
+        for (var store : List.of(search, vector)) {
+            assertThat(store.existing).containsExactly(store.physical(1), store.physical(2), store.physical(4));
+        }
     }
 
     @Test

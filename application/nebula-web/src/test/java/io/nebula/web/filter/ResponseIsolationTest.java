@@ -16,14 +16,18 @@ import org.apache.tomcat.util.descriptor.web.FilterMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.filter.ForwardedHeaderFilter;
 import org.springframework.web.method.HandlerMethod;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URI;
+import java.net.Socket;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,6 +36,7 @@ class ResponseIsolationTest {
     private final DefaultCacheKeyGenerator keys = new DefaultCacheKeyGenerator("test:");
     private final WebProperties.Cache config = new WebProperties.Cache();
     private final DefaultPerformanceMonitor metrics = new DefaultPerformanceMonitor(1000, 64);
+    private final AtomicInteger calls = new AtomicInteger();
     private String base;
 
     @Test
@@ -51,7 +56,76 @@ class ResponseIsolationTest {
         b.addParameter("empty", "");
         assertThat(keys.generateKey(a)).isNotEqualTo(keys.generateKey(b));
         a.addParameter("empty", "");
-        assertThat(keys.generateKey(a)).startsWith("test:v2:").isEqualTo(keys.generateKey(b));
+        assertThat(keys.generateKey(a)).startsWith("test:v3:").isEqualTo(keys.generateKey(b));
+    }
+
+    @Test
+    void effectiveOriginIncludesSchemeAndPortButNotRawForwardingHeaders() throws Exception {
+        var request = new MockHttpServletRequest("GET", "/");
+        request.setServerName("Api.Example");
+        String plain = keys.generateKey(request);
+        request.setServerName("api.example");
+        request.setScheme("HTTP");
+        assertThat(keys.generateKey(request)).isEqualTo(plain);
+        request.setScheme("https");
+        assertThat(keys.generateKey(request)).isNotEqualTo(plain);
+        request.setScheme("http");
+        request.setServerPort(8080);
+        assertThat(keys.generateKey(request)).isNotEqualTo(plain);
+        request.setServerPort(80);
+        request.addHeader("Forwarded", "proto=https;host=other.example:8443");
+        assertThat(keys.generateKey(request)).isEqualTo(plain);
+        new ForwardedHeaderFilter().doFilter(request, new MockHttpServletResponse(), (wrapped, response) -> {
+            var external = new MockHttpServletRequest("GET", "/");
+            external.setScheme("https");
+            external.setServerName("other.example");
+            external.setServerPort(8443);
+            assertThat(keys.generateKey((HttpServletRequest) wrapped))
+                    .isEqualTo(keys.generateKey(external)).isNotEqualTo(plain);
+        });
+        request.setServerPort(0);
+        assertThat(keys.generateKey(request)).isNull();
+        request.setServerPort(80);
+        request.setServerName(" ");
+        assertThat(keys.generateKey(request)).isNull();
+    }
+
+    private String raw(String host, String path) throws IOException {
+        try (var socket = new Socket("127.0.0.1", URI.create(base).getPort())) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("GET /app/" + path + " HTTP/1.1\r\nHost: " + host
+                    + "\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
+            return new String(socket.getInputStream().readAllBytes(), UTF_8);
+        }
+    }
+
+    @Test
+    void tomcatSeparatesHosts(@TempDir Path dir) throws Exception {
+        serve(dir, () -> {
+            for (String host : List.of("a.local", "b.local")) {
+                assertThat(raw(host, "authority")).contains("X-Cache: MISS").endsWith(host);
+            }
+            for (String host : List.of("a.local", "b.local")) {
+                assertThat(raw(host, "authority")).contains("X-Cache: HIT").endsWith(host);
+            }
+            assertThat(calls).hasValue(2);
+        });
+    }
+
+    @Test
+    void tomcatRespectsResponseFreshness(@TempDir Path dir) throws Exception {
+        serve(dir, () -> {
+            for (String path : List.of("stale", "shared-stale")) {
+                assertThat(raw("a.local", path)).contains("X-Cache: MISS");
+                assertThat(raw("a.local", path)).contains("X-Cache: MISS");
+            }
+            assertThat(raw("a.local", "fresh")).contains("X-Cache: MISS");
+            String hit = raw("a.local", "fresh");
+            assertThat(hit).contains("X-Cache: HIT");
+            String age = hit.lines().filter(line -> line.startsWith("Age: ")).findFirst().orElseThrow();
+            assertThat(Long.parseLong(age.substring(5))).isGreaterThanOrEqualTo(7);
+            assertThat(calls).hasValue(5);
+        });
     }
 
     @ResponseCacheable
@@ -162,13 +236,27 @@ class ResponseIsolationTest {
                 monitor.preHandle(req, res, handler);
                 try {
                     if (cache.preHandle(req, res, handler)) {
+                        calls.incrementAndGet();
                         res.setHeader("ETag", "\"v1\"");
                         if ("\"v2\"".equals(req.getHeader("If-Match"))) {
                             res.setStatus(412);
                         } else if ("\"v1\"".equals(req.getHeader("If-None-Match"))) {
                             res.setStatus(304);
                         } else {
-                            res.getWriter().write(req.getParameter("q") + "|" + req.getParameter("sort"));
+                            switch (req.getServletPath()) {
+                                case "/stale" -> res.setHeader("Cache-Control", "max-age=0, must-revalidate");
+                                case "/shared-stale" -> res.setHeader("Cache-Control", "max-age=60, s-maxage=0");
+                                case "/fresh" -> {
+                                    res.setHeader("Cache-Control", "max-age=60");
+                                    res.setHeader("Age", "7");
+                                }
+                            }
+                            if ("/authority".equals(req.getServletPath())) {
+                                res.setContentLength(req.getServerName().length());
+                                res.getWriter().write(req.getServerName());
+                            } else {
+                                res.getWriter().write(req.getParameter("q") + "|" + req.getParameter("sort"));
+                            }
                         }
                         cache.afterCompletion(req, res, handler, null);
                     }

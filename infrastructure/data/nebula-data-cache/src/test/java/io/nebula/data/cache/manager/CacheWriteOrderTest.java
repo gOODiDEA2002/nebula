@@ -162,6 +162,19 @@ class CacheWriteOrderTest {
     }
 
     @Test
+    void localDeleteCannotMaskAnUnconfirmedRemoteDelete() {
+        var backend = mock(CacheManager.class);
+        var manager = new MultiLevelCacheManager(local, backend);
+        var notices = mock(CacheInvalidationBroadcaster.class);
+        manager.setInvalidationBroadcaster(notices);
+        local.set("k", "old");
+        when(backend.deleteAsync("k")).thenReturn(CompletableFuture.completedFuture(null));
+        assertThatThrownBy(() -> manager.deleteAsync("k").join()).hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(local.exists("k")).isFalse();
+        verify(notices).publishEvict("k");
+    }
+
+    @Test
     void independentExplicitWritesCanOverlapButDeleteWaitsForBoth() throws Exception {
         var slow = new LocalCacheManager() {
             @Override public void set(String key, Object value, Duration ttl) {

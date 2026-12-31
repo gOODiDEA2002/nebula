@@ -94,9 +94,11 @@ public class IndexingPipeline {
         GenerationRouting.requireNames(bound, sinkNames);
         var verified = GenerationRouting.inspect(state, bound, state.getBuildingGeneration());
         if (!verified.equals(state.getBinding())) {
-            stateFormat.verify();
+            if (state.getSchemaVersion() >= 3) stateFormat.verifyGeneration();
+            else stateFormat.verify();
             state.setBinding(verified);
-            GenerationRouting.save(stateRepository, state);
+            state.setSchemaVersion(Math.max(2, state.getSchemaVersion()));
+            GenerationRouting.checkpoint(stateRepository, state);
         }
         List<IndexSink> active = state.getActiveGeneration() == 0 ? sinks
                 : GenerationRouting.bind(bound, verified, false);

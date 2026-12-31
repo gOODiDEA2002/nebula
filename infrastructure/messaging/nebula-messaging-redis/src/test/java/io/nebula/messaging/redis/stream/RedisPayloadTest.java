@@ -17,6 +17,7 @@ import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -90,6 +91,52 @@ class RedisPayloadTest extends RedisFixture {
             assertThat(client.getStats().getSuccessCount()).isEqualTo(5);
         } finally {
             client.stop();
+            listeners.destroy();
+        }
+    }
+
+    record Price(BigDecimal amount) {}
+
+    private MessageHandler<Price> prices(CompletableFuture<Message<Price>> delivery) {
+        return new MessageHandler<>() {
+            public void handle(Message<Price> message) { delivery.complete(message); }
+            public Class<Price> getMessageType() { return Price.class; }
+        };
+    }
+
+    @Test
+    void taggedAndOrdinaryDeliveriesHaveIdenticalDecimals() throws Exception {
+        var listeners = new RedisMessageListenerContainer();
+        listeners.setConnectionFactory(factory);
+        listeners.afterPropertiesSet();
+        var pubSub = new RedisMessageConsumer<Price>(listeners, properties, serializer);
+        var stream = this.<Price>typedConsumer();
+        var ordinary = new CompletableFuture<Message<Price>>();
+        var tagged = new CompletableFuture<Message<Price>>();
+        var wildcard = new CompletableFuture<Message<Price>>();
+        var streamed = new CompletableFuture<Message<Price>>();
+        try {
+            pubSub.subscribe(topic, prices(ordinary));
+            pubSub.subscribeWithTag(topic, "ok", prices(tagged));
+            pubSub.subscribeWithTag(topic, "*", prices(wildcard));
+            pubSub.start();
+            stream.subscribeWithTag(topic, "ok", prices(streamed));
+            stream.start();
+            var price = new Price(new BigDecimal("123456789012345.678900"));
+            var message = Message.of(topic, null, "ok", price);
+            var sender = new RedisMessageProducer<Price>(redis, properties, serializer);
+            assertThat(sender.send(message).isSuccess()).isTrue();
+            var legacy = Message.<Price>builder().topic(topic).headers(Map.of("tag", "ok")).payload(price).build();
+            assertThat(new RedisStreamProducer<Price>(redis, properties, serializer).send(legacy).isSuccess()).isTrue();
+            CompletableFuture.allOf(ordinary, tagged, wildcard, streamed).get(4, TimeUnit.SECONDS);
+            assertThat(ordinary.join().getPayload()).isEqualTo(price);
+            assertThat(tagged.join().getPayload()).isEqualTo(price);
+            assertThat(wildcard.join().getPayload()).isEqualTo(price);
+            assertThat(streamed.join().getPayload()).isEqualTo(price);
+            assertThat(streamed.join().getId()).isEqualTo(legacy.getId());
+            await().atMost(timeout).until(() -> pending() == 0);
+        } finally {
+            pubSub.stop();
             listeners.destroy();
         }
     }

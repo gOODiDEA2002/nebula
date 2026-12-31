@@ -1,5 +1,7 @@
 package io.nebula.ai.rag.index;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +31,18 @@ public class DocIndexState {
     private int schemaVersion = 1;
 
     private IndexGenerationBinding binding;
+
+    /** 仅用于源级代际记录，普通文档不额外写入空的清单字段。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private IndexGenerationHistory generationHistory;
+
+    public IndexGenerationHistory getGenerationHistory() {
+        return generationHistory;
+    }
+
+    public void setGenerationHistory(IndexGenerationHistory generationHistory) {
+        this.generationHistory = generationHistory;
+    }
 
     public IndexGenerationBinding getBinding() {
         return binding;
@@ -67,6 +81,7 @@ public class DocIndexState {
         copy.generation = generation;
         copy.schemaVersion = schemaVersion;
         copy.binding = binding;
+        copy.generationHistory = generationHistory;
         copy.progress = progress; // 不可变快照
         return copy;
     }

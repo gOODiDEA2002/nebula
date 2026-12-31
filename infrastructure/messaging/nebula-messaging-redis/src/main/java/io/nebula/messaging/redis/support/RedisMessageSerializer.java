@@ -3,7 +3,6 @@ package io.nebula.messaging.redis.support;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 import io.nebula.messaging.core.exception.MessageSerializationException;
@@ -87,7 +86,8 @@ public class RedisMessageSerializer {
      * 返回 null 表示本订阅明确过滤，信封或业务载荷损坏则抛出异常。
      */
     public <T> Message<T> deserializeTagged(String json, Class<T> payloadType, String tag) {
-        Message<JsonNode> envelope = deserialize(json, JsonNode.class);
+        // Void 跳过载荷。匹配后直接从原文解码，避免中间浮点数丢失精度和小数位数。
+        Message<Void> envelope = deserialize(json, Void.class);
         if (envelope == null || envelope.getTopic() == null || envelope.getTopic().isBlank()) {
             throw new IllegalArgumentException("标签订阅消息缺少主题");
         }
@@ -99,12 +99,7 @@ public class RedisMessageSerializer {
             return null;
         }
 
-        // 此信封仅在本方法中持有，替换唯一的泛型字段后再交给订阅者。
-        @SuppressWarnings("unchecked")
-        Message<T> message = (Message<T>) (Message<?>) envelope;
-        var type = objectMapper.getTypeFactory().constructType(payloadType == null ? Object.class : payloadType);
-        message.setPayload(objectMapper.convertValue(envelope.getPayload(), type));
-        return message;
+        return deserialize(json, payloadType);
     }
 
     /**

@@ -30,8 +30,22 @@ class CacheWriteBackTest {
         local.destroy();
     }
 
+    @Test
+    void disabledRemoteWritesUseOnlyLocalCache() {
+        cache.getConfig().setL2WriteEnabled(false);
+        cache.setAsync("k", "value").join();
+        assertThat(local.get("k", String.class)).contains("value");
+        local.expire("k", Duration.ofSeconds(30));
+        assertThat(cache.persist("k")).isTrue();
+        assertThat(local.getExpire("k")).isEqualTo(Duration.ofSeconds(-1));
+        assertThat(cache.deleteAsync("k").join()).isTrue();
+        verify(remote, never()).persist(anyString());
+        verify(remote, never()).setAsync(anyString(), any());
+        verify(remote, never()).deleteAsync(anyString());
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"increment", "delete", "deleteAsync", "set", "evict", "clear", "remoteClear"})
+    @ValueSource(strings = {"increment", "delete", "deleteAsync", "persist", "set", "evict", "clear", "remoteClear"})
     void invalidationWhileReadingPreventsOldValueFromReturningToLocalCache(String operation) throws Exception {
         CountDownLatch read = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
@@ -45,6 +59,7 @@ class CacheWriteBackTest {
             assertThat(read.await(3, TimeUnit.SECONDS)).isTrue();
             switch (operation) {
                 case "increment" -> cache.increment("k");
+                case "persist" -> cache.persist("k");
                 case "delete" -> cache.delete("k");
                 case "deleteAsync" -> {
                     when(remote.deleteAsync("k")).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(true));

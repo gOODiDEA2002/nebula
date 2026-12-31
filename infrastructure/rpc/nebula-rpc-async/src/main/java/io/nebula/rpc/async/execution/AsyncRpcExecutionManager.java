@@ -142,7 +142,9 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
             timedCalls.checkOpen();
             result = invocation.timed() ? timedCalls.invoke(invocation) : invocation.call();
             invocation.checkDeadline();
-        } catch (Exception e) {
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Exception | Error e) {
             boolean expired = invocation.remainingNanos() <= 0;
             String reason = expired ? "timeout" : switch (e) {
                 case RejectedExecutionException rejected -> "rejected";
@@ -157,7 +159,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
                 failed.setErrorMessage("异步 RPC 执行超时");
             }
             log.error("[AsyncRpc] 业务执行失败: executionId={}, status={}", execution.getExecutionId(), failed.getStatus(), e);
-            write(running, failed);
+            writeTerminal(running, failed, e);
             if (e instanceof InterruptedException && !invocation.timed()) {
                 Thread.currentThread().interrupt();
             }
@@ -168,14 +170,34 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         try {
             terminal = execution.toBuilder().result(objectMapper.writeValueAsString(result))
                     .finishTime(LocalDateTime.now()).status(ExecutionStatus.SUCCESS).build();
-        } catch (Exception e) {
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Exception | Error e) {
             terminal = failure(execution, e, "result-encoding");
             terminal.getMetadata().put("businessCompleted", "true");
             terminal.getMetadata().put("stopReason", "result-encoding");
+            writeTerminal(running, terminal, e);
+            return;
         }
         if (write(running, terminal) != null) {
             log.info("[AsyncRpc] 已保存终态: executionId={}, status={}", execution.getExecutionId(), terminal.getStatus());
         }
+    }
+
+    // 先按原快照记录终态，再将 Error 交还执行器。存储失败不能替换业务错误。
+    private void writeTerminal(Snapshot running, AsyncRpcExecution terminal, Throwable cause) {
+        if (!(cause instanceof Error error)) {
+            write(running, terminal);
+            return;
+        }
+        try {
+            write(running, terminal);
+        } catch (RuntimeException | Error storageFailure) {
+            if (storageFailure != error) {
+                error.addSuppressed(storageFailure);
+            }
+        }
+        throw error;
     }
 
     private Snapshot start(Submission task) {
@@ -203,7 +225,7 @@ public class AsyncRpcExecutionManager implements AutoCloseable {
         }
     }
 
-    private AsyncRpcExecution failure(AsyncRpcExecution execution, Exception e, String stage) {
+    private AsyncRpcExecution failure(AsyncRpcExecution execution, Throwable e, String stage) {
         var metadata = new HashMap<>(execution.getMetadata());
         metadata.put("failureStage", stage);
         return execution.toBuilder().status(ExecutionStatus.FAILED).finishTime(LocalDateTime.now())

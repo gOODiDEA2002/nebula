@@ -2,6 +2,7 @@ package io.nebula.ai.rag.index;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** 在隔离分区验证自定义仓库不会丢弃断点字段。每条管线首次写入前验证一次。 */
@@ -20,18 +21,25 @@ final class IndexStateFormat {
 
         String key = "nebula-check-" + UUID.randomUUID();
         DocIndexState probe = new DocIndexState(key);
-        probe.setSchemaVersion(3);
-        probe.setContentHash("2");
-        probe.setGeneration(1);
+        probe.setSchemaVersion(4);
+        probe.setContentHash("4");
+        probe.setGeneration(3);
         probe.setBinding(new IndexGenerationBinding(true, Map.of("sink",
-                new IndexGenerationBinding.Destination("alias", "g1", "g2")), Map.of("sink", "g2")));
+                new IndexGenerationBinding.Destination("alias", "g3", "g4")), Map.of("sink", "g4")));
+        var pending = new IndexGenerationHistory.Entry(Map.of("sink",
+                new IndexGenerationHistory.Target("alias", "g2")), Set.of("sink"),
+                IndexGenerationHistory.Phase.PARTITION_PENDING);
+        var active = new IndexGenerationHistory.Entry(Map.of("sink",
+                new IndexGenerationHistory.Target("alias", "g3")), Set.of(), IndexGenerationHistory.Phase.RETAINED);
+        probe.setGenerationHistory(new IndexGenerationHistory(1, Map.of(2L, pending, 3L, active)));
         try {
             repository.save(key, probe.copy());
             var read = repository.load(key).get(key);
-            if (read == null || read.getSchemaVersion() != 3 || read.getGeneration() != 1
+            if (read == null || read.getSchemaVersion() != 4 || read.getGeneration() != 3
+                    || !probe.getGenerationHistory().equals(read.getGenerationHistory())
                     || !probe.getContentHash().equals(read.getContentHash())
                     || !probe.getBinding().equals(read.getBinding())) {
-                throw new IllegalStateException("IndexStateRepository 未完整保存第 3 版代际记录，已停止重建");
+                throw new IllegalStateException("IndexStateRepository 未完整保存第 4 版代际记录，已停止重建");
             }
         } finally {
             repository.remove(key, key);

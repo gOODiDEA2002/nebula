@@ -206,7 +206,7 @@ class ActiveGenerationTest {
         b.failCreation = true;
         assertThat(rebuild().isSuccessful()).isFalse();
         assertThat(a.data(1)).isEmpty();
-        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isEqualTo(3);
+        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isEqualTo(4);
         b.failCreation = false;
         assertThat(rebuild().isSuccessful()).isTrue();
         assertThat(a.data(1)).containsEntry("d#0", "first");
@@ -254,7 +254,7 @@ class ActiveGenerationTest {
         assertThat(a.stores).isEmpty();
         b.stores.clear();
         assertThat(rebuild().isSuccessful()).isTrue();
-        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isEqualTo(3);
+        assertThat(repo.load("src#generation").get("src").getSchemaVersion()).isEqualTo(4);
     }
 
     @Test
@@ -384,10 +384,18 @@ class ActiveGenerationTest {
     }
 
     static final class Repository extends InMemoryIndexStateRepository {
+        int reads;
+        public Map<String, DocIndexState> load(String partition) {
+            reads++;
+            return super.load(partition);
+        }
+
         boolean dropSwitching;
         boolean failActivation;
         boolean loseAcknowledgement;
         boolean stripCreated;
+        boolean stripHistory;
+        boolean failRemovalCheckpoint;
         boolean dropConfirmed;
         boolean failCleanup;
 
@@ -398,7 +406,12 @@ class ActiveGenerationTest {
         }
 
         public void save(String partition, DocIndexState s) {
-            if (stripCreated && s.getSchemaVersion() == 3) {
+            if (stripHistory) s.setGenerationHistory(null);
+            if (failRemovalCheckpoint && partition.equals("src#generation")
+                    && s.getGenerationHistory().managed().values().stream().anyMatch(e -> !e.removed().isEmpty())) {
+                throw new IllegalStateException("进度提交失败");
+            }
+            if (stripCreated && s.getSchemaVersion() >= 3) {
                 s.setBinding(new IndexGenerationBinding(s.getBinding().switching(), s.getBinding().targets()));
             }
             if (dropConfirmed && partition.equals("src#generation") && !s.getBinding().created().isEmpty()) return;
@@ -423,6 +436,8 @@ class ActiveGenerationTest {
         boolean createConflict;
         boolean loseReply;
         boolean failDrop;
+        String protectedName;
+        int drops;
 
         Store(String name) { this.name = name; }
         public String name() { return name; }
@@ -439,8 +454,11 @@ class ActiveGenerationTest {
             }
             if (loseReply) throw new IllegalStateException("创建回执丢失");
         }
-        public boolean exists(String physical) { return stores.containsKey(physical); }
+        int checks;
+        public boolean exists(String physical) { checks++; return stores.containsKey(physical); }
         public void drop(String physical) {
+            drops++;
+            if (physical.equals(protectedName)) throw new IllegalStateException("另有别名指向该目标");
             if (failDrop) throw new IllegalStateException("删除失败");
             stores.remove(physical);
         }

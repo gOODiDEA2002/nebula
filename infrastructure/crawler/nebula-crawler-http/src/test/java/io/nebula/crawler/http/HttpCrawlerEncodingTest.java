@@ -94,6 +94,24 @@ class HttpCrawlerEncodingTest {
                 .extracting(CrawlerResponse::isSuccess).containsExactly(true, false);
     }
 
+    @Test
+    void concatenatedStreamsMustBeCompleteAndDictionariesAreNotImplicit() {
+        for (boolean explicit : List.of(false, true)) {
+            for (String path : List.of("double", "second-header", "second-short", "bad-crc", "dict",
+                    "deflate-extra", "gzip-extra")) {
+                var req = request(path);
+                if (explicit) req.addHeader("Accept-Encoding", "gzip, deflate");
+                var result = engine.crawl(req);
+                if (path.equals("double")) {
+                    assertThat(result.getContent()).isEqualTo("Hello NebulaHello Nebula");
+                } else {
+                    assertThat(result.isSuccess()).as(path).isFalse();
+                    assertThat(result.getContent()).isNull();
+                }
+            }
+        }
+    }
+
     private CrawlerRequest request(String path) {
         return CrawlerRequest.builder().url("http://127.0.0.1:" + server.getAddress().getPort() + "/" + path)
                 .retryCount(0).build();
@@ -120,7 +138,7 @@ class HttpCrawlerEncodingTest {
                 String encoding = switch (path) {
                     case "unknown" -> "br";
                     case "multi" -> "gzip, deflate";
-                    case "deflate", "broken-deflate" -> "deflate";
+                    case "deflate", "broken-deflate", "dict", "deflate-extra" -> "deflate";
                     default -> "gzip";
                 };
                 if ("split".equals(path)) {
@@ -141,6 +159,26 @@ class HttpCrawlerEncodingTest {
                     compressed.write(payload);
                 }
                 if (!path.equals("corrupt")) {
+                    payload = bytes.toByteArray();
+                }
+                if (path.startsWith("second-") || path.equals("double")) {
+                    int n = path.equals("second-header") ? 7 : path.equals("second-short") ? payload.length - 2 : payload.length;
+                    bytes.write(payload, 0, n);
+                    payload = bytes.toByteArray();
+                } else if (path.equals("dict")) {
+                    var compressor = new java.util.zip.Deflater();
+                    compressor.setDictionary(payload);
+                    bytes.reset();
+                    try (var out = new DeflaterOutputStream(bytes, compressor)) {
+                        out.write(payload);
+                    } finally {
+                        compressor.end();
+                    }
+                    payload = bytes.toByteArray();
+                } else if (path.equals("bad-crc")) {
+                    payload[payload.length - 8] ^= 1;
+                } else if (path.endsWith("-extra")) {
+                    bytes.write(42);
                     payload = bytes.toByteArray();
                 }
                 if (path.equals("short") || path.equals("chunked-short") || path.equals("broken-deflate")) {

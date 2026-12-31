@@ -278,6 +278,54 @@ class AsyncRpcExecutionManagerTest {
         assertThat(calls).hasValue(1);
     }
 
+    @Test
+    void errorsAreRecordedAndPropagatedWithAndWithoutDeadline() throws Exception {
+        var storage = mock(AsyncExecutionStorage.class);
+        var last = new AtomicReference<AsyncRpcExecution>();
+        doAnswer(invocation -> {
+            last.set(invocation.getArgument(0));
+            return null;
+        }).when(storage).save(any());
+        var calls = new AtomicInteger();
+        var error = new AssertionError("业务断言");
+        try (var manager = new AsyncRpcExecutionManager(storage, Runnable::run, JsonMapper.builder().build())) {
+            for (Method m : List.of(method(), TestService.class.getMethod("retried"))) {
+                assertThatThrownBy(() -> manager.submitAsync(TestService.class, m, null, () -> {
+                    calls.incrementAndGet();
+                    throw error;
+                })).isSameAs(error);
+                assertThat(last.get().getStatus()).isEqualTo(ExecutionStatus.FAILED);
+                assertThat(last.get().getFinishTime()).isNotNull();
+                assertThat(last.get().getMetadata()).containsEntry("failureStage", "business")
+                        .containsEntry("attempts", "1");
+                assertThat(last.get().getErrorStack()).contains("AssertionError");
+            }
+            assertThat(calls).hasValue(2);
+            manager.submitAsync(TestService.class, method(), null, () -> "ok");
+            assertThat(last.get().getStatus()).isEqualTo(ExecutionStatus.SUCCESS);
+        }
+    }
+
+    @Test
+    void resultEncodingErrorPreservesBusinessCompletion() {
+        var storage = mock(AsyncExecutionStorage.class);
+        var last = new AtomicReference<AsyncRpcExecution>();
+        doAnswer(invocation -> {
+            last.set(invocation.getArgument(0));
+            return null;
+        }).when(storage).save(any());
+        var mapper = mock(tools.jackson.databind.ObjectMapper.class);
+        var error = new AssertionError("结果编码断言");
+        when(mapper.writeValueAsString("result")).thenThrow(error);
+        try (var manager = new AsyncRpcExecutionManager(storage, Runnable::run, mapper)) {
+            assertThatThrownBy(() -> manager.submitAsync(TestService.class, method(), null, () -> "result"))
+                    .isSameAs(error);
+            assertThat(last.get().getStatus()).isEqualTo(ExecutionStatus.FAILED);
+            assertThat(last.get().getMetadata()).containsEntry("businessCompleted", "true")
+                    .containsEntry("failureStage", "result-encoding");
+        }
+    }
+
     static class BrokenResult {
         public String getValue() {
             throw new IllegalStateException("编码失败");
