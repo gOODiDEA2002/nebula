@@ -70,5 +70,17 @@ public interface WebSocketEventHandler {
      */
     default void onPong(WebSocketSession session) {
     }
+
+    /**
+     * 会话可写状态变化时调用
+     * <p>
+     * 当底层发送缓冲区跨越写水位线（超过高水位变为不可写，或排空至低水位以下恢复可写）时触发，
+     * 可通过 {@link WebSocketSession#isWritable()} 获取当前可写状态。
+     * </p>
+     *
+     * @param session 会话对象
+     */
+    default void onWritabilityChanged(WebSocketSession session) {
+    }
 }
 

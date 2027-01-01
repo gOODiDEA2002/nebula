@@ -76,6 +76,19 @@ public interface WebSocketSession extends Closeable {
     boolean isOpen();
 
     /**
+     * 检查会话当前是否可写（未触发底层写缓冲区高水位背压）
+     * <p>
+     * 默认实现与 {@link #isOpen()} 一致，保持既有实现向后兼容；
+     * 支持写水位背压的实现（如 Netty）返回底层通道的实际可写状态。
+     * </p>
+     *
+     * @return 是否可写
+     */
+    default boolean isWritable() {
+        return isOpen();
+    }
+
+    /**
      * 发送文本消息
      *
      * @param text 文本内容

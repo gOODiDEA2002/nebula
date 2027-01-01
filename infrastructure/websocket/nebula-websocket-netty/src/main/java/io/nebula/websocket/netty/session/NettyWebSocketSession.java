@@ -87,6 +87,11 @@ public class NettyWebSocketSession implements WebSocketSession {
     }
 
     @Override
+    public boolean isWritable() {
+        return isOpen() && channel.isWritable();
+    }
+
+    @Override
     public void sendText(String text) {
         if (!isOpen()) {
             log.warn("会话已关闭，无法发送消息: sessionId={}", sessionId);
