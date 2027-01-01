@@ -1,7 +1,6 @@
 package io.nebula.examples.agent;
 
 import io.nebula.ai.agent.budget.AgentBudgetSnapshot;
-import io.nebula.ai.agent.budget.ExecutionBudget;
 import io.nebula.ai.agent.context.SourceExecutionPool;
 import io.nebula.ai.agent.model.*;
 import io.nebula.ai.agent.tool.*;
@@ -13,22 +12,17 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.nebula.examples.agent.DocumentMaintenanceFixture.CLOCK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DocumentMaintenanceToolsTest {
     @TempDir Path temp;
-    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-18T00:00:00Z"), ZoneOffset.UTC);
 
     @Test
     void appliesOneExactChangeThenReadVerifiesEffectAndReplayDoesNotWriteAgain() throws Exception {
@@ -227,11 +221,9 @@ class DocumentMaintenanceToolsTest {
                     Set.of(DocumentMaintenanceToolCatalog.READ_SCOPE, DocumentMaintenanceToolCatalog.WRITE_SCOPE),
                     Set.of(ToolCatalogSnapshot.DataClass.DELEGATED));
             owner = ToolEffectOwnerKey.from(identity);
-            var budget = new ExecutionBudget(new ExecutionBudget.Limits(16, 32, 32, 2_000_000, 500_000),
-                    new ExecutionBudget.Deadlines(60_000, 90_000, 120_000, 1), new AtomicLong()::get);
+            var budget = DocumentMaintenanceFixture.budget();
             context = new AgentExecutionContext(identity, budget, new CancellationSignal(), CLOCK, "trace");
-            var profile = new AgentModelProfile("test", "test", 512, 100_000, Duration.ofSeconds(5), 0);
-            var binding = DocumentMaintenanceTask.binding(workspace, effects, CLOCK, profile, faults);
+            var binding = DocumentMaintenanceFixture.binding(workspace, effects, faults);
             var catalog = new ToolCatalogSnapshot(identity, DocumentMaintenanceToolCatalog.REVISION,
                     binding.tools().stream().map(ToolBinding::descriptor).toList());
             pool = new SourceExecutionPool(2, 8);

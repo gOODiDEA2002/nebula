@@ -7,7 +7,6 @@ import io.nebula.ai.agent.context.AgentModelExecutor;
 import io.nebula.ai.agent.context.SourceExecutionPool;
 import io.nebula.ai.agent.model.*;
 import io.nebula.ai.agent.schema.ProtocolJson;
-import io.nebula.ai.agent.tool.ToolBinding;
 import io.nebula.ai.agent.tool.ToolCatalogSnapshot;
 import io.nebula.ai.spring.agent.SpringAiAgentRuntime;
 import io.nebula.examples.agent.port.CharacterModelInputMeter;
@@ -20,22 +19,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
-import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
+import static io.nebula.examples.agent.DocumentMaintenanceFixture.CLOCK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DocumentMaintenanceRuntimeTest {
     @TempDir Path temp;
-    // 功能回归保留有限等待，但不使用 CLI 的短时限衡量 CI 执行速度；超时行为由框架专项测试覆盖。
-    private static final Duration FUNCTIONAL_WAIT = Duration.ofMinutes(2);
-    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-18T00:00:00Z"), ZoneOffset.UTC);
 
     @Test
     void realCliBudgetStartsWithActiveExecutionAndCommitWindows() {
@@ -126,10 +119,8 @@ class DocumentMaintenanceRuntimeTest {
                 Set.of(DocumentMaintenanceToolCatalog.READ_SCOPE, DocumentMaintenanceToolCatalog.WRITE_SCOPE),
                 Set.of(ToolCatalogSnapshot.DataClass.DELEGATED));
         var owner = io.nebula.ai.agent.tool.ToolEffectOwnerKey.from(identity);
-        var budget = new ExecutionBudget(new ExecutionBudget.Limits(16, 32, 32, 2_000_000, 500_000),
-                new ExecutionBudget.Deadlines(300_000, 360_000, 420_000, 1), new AtomicLong()::get);
-        var profile = new AgentModelProfile("test", "test-model", 512, 100_000, FUNCTIONAL_WAIT, 0);
-        var binding = functionalBinding(workspace, effects, profile, DocumentFaults.NONE);
+        var budget = DocumentMaintenanceFixture.budget();
+        var binding = DocumentMaintenanceFixture.binding(workspace, effects, DocumentFaults.NONE);
         Map<String, Object> input = Map.of("instruction", "请更新 Atlas SDK 到 1.x 最新稳定版", "mode", "apply",
                 "explicitModification", true, "product", "Atlas SDK", "path", ExampleWorkspace.DOCUMENT);
         var request = new AgentRunRequest("1.0", runId, "session", "message", DocumentMaintenanceTask.TASK_ID,
@@ -159,17 +150,6 @@ class DocumentMaintenanceRuntimeTest {
         assertThat(visible.status()).isEqualTo("RUNNING");
     }
 
-    private static AgentTaskBinding functionalBinding(ExampleWorkspace workspace, LocalToolEffectStore effects,
-                                                       AgentModelProfile profile, DocumentFaults faults) {
-        var binding = DocumentMaintenanceTask.binding(workspace, effects, CLOCK, profile, faults);
-        var tools = binding.tools().stream().map(tool -> new ToolBinding(tool.descriptor(), tool.source(),
-                tool.planner(), tool.projector(), tool.limits(), FUNCTIONAL_WAIT)).toList();
-        return new AgentTaskBinding(binding.version(), binding.initialPhase(), binding.policy(), binding.toolPolicy(),
-                tools, binding.prompts(), binding.initializer(), binding.inputSchema(), binding.stateSchema(),
-                binding.artifactSchemas(), binding.proposal(), binding.model(), binding.maxRepairs(),
-                binding.leaseDuration(), binding.parallelTools());
-    }
-
     private Result execute(String mode, boolean explicit, String instruction, String suffix) {
         return execute(mode, explicit, instruction, suffix, "Atlas SDK");
     }
@@ -183,10 +163,8 @@ class DocumentMaintenanceRuntimeTest {
         var identity = new ToolCatalogSnapshot.Identity(runId, "app", "service", "user", "scope",
                 Set.of(DocumentMaintenanceToolCatalog.READ_SCOPE, DocumentMaintenanceToolCatalog.WRITE_SCOPE),
                 Set.of(ToolCatalogSnapshot.DataClass.DELEGATED));
-        var budget = new ExecutionBudget(new ExecutionBudget.Limits(16, 32, 32, 2_000_000, 500_000),
-                new ExecutionBudget.Deadlines(300_000, 360_000, 420_000, 1), new AtomicLong()::get);
-        var profile = new AgentModelProfile("test", "test-model", 512, 100_000, FUNCTIONAL_WAIT, 0);
-        var binding = functionalBinding(workspace, effects, profile, DocumentFaults.NONE);
+        var budget = DocumentMaintenanceFixture.budget();
+        var binding = DocumentMaintenanceFixture.binding(workspace, effects, DocumentFaults.NONE);
         Map<String, Object> input = Map.of("instruction", instruction, "mode", mode, "explicitModification", explicit, "product", product,
                 "path", ExampleWorkspace.DOCUMENT);
         var request = new AgentRunRequest("1.0", runId, "session", "message", DocumentMaintenanceTask.TASK_ID,
