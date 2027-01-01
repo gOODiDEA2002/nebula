@@ -41,6 +41,21 @@ public class NettyWebSocketProperties {
     private int maxContentLength = 65536;
 
     /**
+     * 最大 WebSocket 帧载荷长度（字节），同时作用于握手单帧上限与分片帧聚合上限
+     */
+    private int maxFramePayloadLength = 65536;
+
+    /**
+     * 子通道写缓冲区低水位线（字节）
+     */
+    private int writeBufferLowWaterMark = 32768;
+
+    /**
+     * 子通道写缓冲区高水位线（字节）
+     */
+    private int writeBufferHighWaterMark = 65536;
+
+    /**
      * 积压连接数
      */
     private int backlog = 1024;

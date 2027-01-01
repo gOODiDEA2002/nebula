@@ -6,7 +6,6 @@ import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.*;
 import io.netty.handler.codec.http.websocketx.WebSocketServerHandshaker;
 import io.netty.handler.codec.http.websocketx.WebSocketServerHandshakerFactory;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -16,10 +15,24 @@ import lombok.extern.slf4j.Slf4j;
  * </p>
  */
 @Slf4j
-@RequiredArgsConstructor
 public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
 
+    public static final int DEFAULT_MAX_FRAME_PAYLOAD_LENGTH = 65536;
+
     private final String websocketPath;
+    private final int maxFramePayloadLength;
+
+    public HttpRequestHandler(String websocketPath) {
+        this(websocketPath, DEFAULT_MAX_FRAME_PAYLOAD_LENGTH);
+    }
+
+    public HttpRequestHandler(String websocketPath, int maxFramePayloadLength) {
+        if (maxFramePayloadLength <= 0) {
+            throw new IllegalArgumentException("maxFramePayloadLength must be > 0: " + maxFramePayloadLength);
+        }
+        this.websocketPath = websocketPath;
+        this.maxFramePayloadLength = maxFramePayloadLength;
+    }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) throws Exception {
@@ -65,19 +78,23 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
         String webSocketLocation = getWebSocketLocation(request);
         
         WebSocketServerHandshakerFactory factory = new WebSocketServerHandshakerFactory(
-                webSocketLocation, null, true, 65536);
+                webSocketLocation, null, true, maxFramePayloadLength);
         
         WebSocketServerHandshaker handshaker = factory.newHandshaker(request);
         if (handshaker == null) {
             WebSocketServerHandshakerFactory.sendUnsupportedVersionResponse(ctx.channel());
         } else {
             // MW-5: 握手响应写出成功后才沿 pipeline 通知帧处理器注册会话,
-            // 避免 TCP 建连即注册产生幽灵会话
+            // 避免 TCP 建连即注册产生幽灵会话; 升级完成后移除 HTTP 处理器,
+            // 使后续帧解码异常直接传播到 WebSocketFrameHandler。
             String requestUri = request.uri();
             handshaker.handshake(ctx.channel(), request).addListener(future -> {
                 if (future.isSuccess()) {
                     log.debug("WebSocket 握手成功: {}", ctx.channel().remoteAddress());
                     ctx.fireUserEventTriggered(new WebSocketHandshakeCompletedEvent(requestUri));
+                    if (ctx.pipeline().context(this) != null) {
+                        ctx.pipeline().remove(this);
+                    }
                 } else {
                     log.warn("WebSocket 握手失败: {}", ctx.channel().remoteAddress(), future.cause());
                     ctx.close();
